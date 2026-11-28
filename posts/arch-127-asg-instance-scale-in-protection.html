@@ -1,0 +1,383 @@
+---
+title: "AWS Architecture Series #127 — Enabling it on the group protects nothing already running"
+date: '2026-11-28T09:00:00'
+slug: aws-architecture-asg-instance-scale-in-protection
+labels: [AWS, "AWS Architecture Series"]
+verified: '2026-11-28'
+problem: "Instance scale-in protection is the setting that exempted an instance from its maximum lifetime in the previous post, so it is worth knowing precisely what it covers. The answer is narrower than the name suggests and the controls are less connected than they look. The group-level setting is a launch-time default, not a fleet-wide switch: enabling or disabling it does not affect existing instances, so an operator who turns it on to protect a running fleet has protected nothing yet. The protection itself covers scale in and five documented things it does not cover - health check replacement, Spot interruptions, a Capacity Block reservation ending, manual termination through terminate-instance-in-auto-scaling-group, and manual termination from the EC2 console or API. EC2 termination protection covers the last of those and explicitly not the others. And when every instance is protected and a scale-in event arrives, desired capacity is decremented anyway, so the group's target and its actual size diverge with only an activity-history message to say so."
+builds: "A precise reading of what instance scale-in protection does: why the group setting and the instance setting are different things, when protection actually begins, the five terminations it does not stop and which other control covers which, what detaching and reattaching does to the setting, what a warm pool instance inherits, what happens to desired capacity when every instance is protected, and the data-loss case that survives both protections."
+verified_claims:
+  - claim: "By default, instance scale-in protection is disabled when you create an Auto Scaling group. This means that Amazon EC2 Auto Scaling can terminate any instance in the group"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-instance-protection.html
+  - claim: "Instance scale-in protection starts when the instance state is"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-instance-protection.html
+  - claim: "When you enable it, all new instances launched by the group will have instance scale-in protection enabled"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-instance-protection.html
+  - claim: "Enabling or disabling this setting for an Auto Scaling group does not affect existing instances"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-instance-protection.html
+  - claim: "By default, an instance gets its instance scale-in protection setting from its Auto Scaling group. However, you can enable or disable instance scale-in protection for individual instances after they launch"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-instance-protection.html
+  - claim: "If all instances in an Auto Scaling group are protected from scale in, and a scale in event occurs, its desired capacity is decremented. However, the Auto Scaling group can't terminate the required number of instances until their instance scale in protection settings are disabled"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-instance-protection.html
+  - claim: "Could not scale to desired capacity because all remaining instances are protected from scale in"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-instance-protection.html
+  - claim: "If you detach an instance that is protected from scale in, its instance scale in protection setting is lost. When you attach the instance to the group again, it inherits the current instance scale in protection setting of the group"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-instance-protection.html
+  - claim: "When Amazon EC2 Auto Scaling launches a new instance or moves an instance from a warm pool into the Auto Scaling group, the instance inherits the instance scale in protection setting of the Auto Scaling group"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-instance-protection.html
+  - claim: "Instance scale-in protection does not protect Auto Scaling instances from the following"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-instance-protection.html
+  - claim: "Spot Instance interruptions. A Spot Instance is terminated when capacity is no longer available or the Spot price exceeds your maximum price"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-instance-protection.html
+  - claim: "A Capacity Block reservation ends. Amazon EC2 reclaims the Capacity Block instances even if they are protected from scale in"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-instance-protection.html
+  - claim: "To protect Auto Scaling instances from manual termination, enable Amazon EC2 termination protection. (This does not prevent Amazon EC2 Auto Scaling from terminating instances or manual termination through the"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-instance-protection.html
+  - claim: "even with termination protection and instance scale-in protection enabled, data saved to instance storage can be lost if a health check determines that an instance is unhealthy or if the group itself is accidentally deleted"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-instance-protection.html
+  - claim: "A common use case for this feature is scaling container-based workloads"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-instance-protection.html
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">AWS Architecture Series &middot; #127 &middot; Reliability</div>
+  <h1 class="post-title">Enabling it on the group protects nothing already running</h1>
+  <p class="post-subtitle">Scale-in protection is what exempted an instance from its maximum lifetime in the last post, so it is worth knowing what it actually covers. The group-level switch is a launch-time default rather than a fleet-wide one, and the protection stops scale in and five documented things it does not stop.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Nov 2026</span>
+    <span>AWS Well-Architected &middot; Reliability &middot; Operational Excellence</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      The previous post found that a scale-in protected instance is exempt from its maximum instance
+      lifetime, with no timeout and no escalation. That makes this setting load-bearing in a way its name
+      does not suggest, and the obvious next question is what else it covers.
+    </p>
+    <p>
+      The documented answer is: scale in, and a short list of things that are not scale in. The use case
+      AWS names is specific &mdash;
+      <em>&ldquo;A common use case for this feature is scaling container-based workloads&rdquo;</em> &mdash;
+      and the default is off:
+      <em>&ldquo;By default, instance scale-in protection is disabled when you create an Auto Scaling
+      group. This means that Amazon EC2 Auto Scaling can terminate any instance in the group.&rdquo;</em>
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>The group setting is a default for new instances, not a switch for the fleet</strong></div>
+      <div class="challenge-body">
+        <p>
+          <em>&ldquo;When you enable it, all new instances launched by the group will have instance
+          scale-in protection enabled.&rdquo;</em> And then, as its own sentence:
+        </p>
+        <p>
+          <em>&ldquo;<strong>Enabling or disabling this setting for an Auto Scaling group does not affect
+          existing instances.</strong>&rdquo;</em>
+        </p>
+        <p>
+          Those two sentences are the whole trap. An operator who turns the group setting on in order to
+          stop a running instance being terminated has changed what happens to instances that do not exist
+          yet. The console shows the group as having instance scale-in protection enabled, and every
+          instance currently in service is still terminable.
+        </p>
+        <p>
+          The same applies in reverse. Turning the setting off does not unprotect anything already
+          running, which is the version of this that produces a group nobody can scale in.
+        </p>
+        <p>
+          The per-instance control is a separate operation:
+          <em>&ldquo;By default, an instance gets its instance scale-in protection setting from its Auto
+          Scaling group. However, you can enable or disable instance scale-in protection for individual
+          instances after they launch.&rdquo;</em> That is <code>set-instance-protection</code>, and it is
+          the only thing that changes a running instance.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>Five terminations it does not stop</strong></div>
+      <div class="challenge-body">
+        <p>
+          <em>&ldquo;Instance scale-in protection does not protect Auto Scaling instances from the
+          following&rdquo;</em> &mdash; and the list is worth reading as a list, because each entry is a
+          way a protected instance disappears.
+        </p>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr><th>Not protected from</th><th>What covers it instead</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Health check replacement</td><td>Nothing &mdash; fix the health check</td></tr>
+              <tr><td>Spot Instance interruptions</td><td>Nothing &mdash; capacity or price moved</td></tr>
+              <tr><td>A Capacity Block reservation ending</td><td>Nothing &mdash; EC2 reclaims the instances</td></tr>
+              <tr><td><code>terminate-instance-in-auto-scaling-group</code></td><td>Nothing, explicitly</td></tr>
+              <tr><td>Manual termination via the EC2 console, CLI or API</td><td>EC2 termination protection</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          Two of those are worth quoting exactly. On Spot:
+          <em>&ldquo;Spot Instance interruptions. A Spot Instance is terminated when capacity is no longer
+          available or the Spot price exceeds your maximum price.&rdquo;</em> On Capacity Blocks:
+          <em>&ldquo;A Capacity Block reservation ends. Amazon EC2 reclaims the Capacity Block instances
+          even if they are protected from scale in.&rdquo;</em>
+        </p>
+        <p>
+          So the protection covers the terminations Auto Scaling chooses to make for capacity reasons. It
+          does not cover the terminations anybody else makes, or the ones Auto Scaling makes for health.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>Desired capacity moves even when nothing can be terminated</strong></div>
+      <div class="challenge-body">
+        <p>
+          <em>&ldquo;If all instances in an Auto Scaling group are protected from scale in, and a scale in
+          event occurs, <strong>its desired capacity is decremented</strong>. However, the Auto Scaling
+          group can't terminate the required number of instances until their instance scale in protection
+          settings are disabled.&rdquo;</em>
+        </p>
+        <p>
+          The group now has a desired capacity below its actual capacity, and will stay that way until
+          somebody unprotects an instance. The only thing that says so is a line in activity history:
+          <em>&ldquo;Could not scale to desired capacity because all remaining instances are protected from
+          scale in.&rdquo;</em>
+        </p>
+        <p>
+          Nothing about the group's health reports it, and the cost is real &mdash; you are running more
+          instances than the group is now trying to run, indefinitely. A later scale-out from that
+          decremented desired capacity also starts from the wrong number.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <img src="/blog/assets/diagrams/arch-127-asg-instance-scale-in-protection.svg" alt="Diagram: Amazon EC2 Auto Scaling instance scale-in protection. By default instance scale-in protection is disabled when you create an Auto Scaling group, which means Auto Scaling can terminate any instance in the group. The group-level setting and the per-instance setting are different things: enabling the group setting means all new instances launched by the group will have scale-in protection enabled, but enabling or disabling the setting for the group does not affect existing instances, so only set-instance-protection changes an instance that is already running. Protection begins when the instance state is InService. Instance scale-in protection does not protect instances from five documented cases: health check replacement if the instance fails health checks; Spot Instance interruptions, where a Spot Instance is terminated when capacity is no longer available or the Spot price exceeds the maximum price; a Capacity Block reservation ending, where Amazon EC2 reclaims the Capacity Block instances even if they are protected from scale in; manual termination through the terminate-instance-in-auto-scaling-group command; and manual termination through the Amazon EC2 console, CLI commands and API operations. Amazon EC2 termination protection covers only that last case, and does not prevent Auto Scaling from terminating instances or manual termination through terminate-instance-in-auto-scaling-group. If all instances in a group are protected from scale in and a scale-in event occurs, the group's desired capacity is decremented anyway but the group cannot terminate the required number of instances until protection settings are disabled, and the only report is an activity history message reading that it could not scale to desired capacity because all remaining instances are protected from scale in. Detaching a protected instance loses its protection setting, and reattaching it makes it inherit the group's current setting; a newly launched instance, or one moved from a warm pool into the group, also inherits the group setting. Even with both termination protection and scale-in protection enabled, data saved to instance storage can be lost if a health check determines that an instance is unhealthy or if the group itself is accidentally deleted.">
+
+    <h3>Two settings, one name</h3>
+    <p>
+      The confusion this feature generates comes from the group property and the instance property sharing
+      a name while doing different jobs. They are better read as a template and a value.
+    </p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th></th><th>Group setting</th><th>Instance setting</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Set with</td><td><code>--new-instances-protected-from-scale-in</code></td><td><code>set-instance-protection</code></td></tr>
+          <tr><td>Affects</td><td>Instances launched from now on</td><td>One named instance, now</td></tr>
+          <tr><td>Affects running instances</td><td><strong>No</strong></td><td>Yes</td></tr>
+          <tr><td>Survives a detach</td><td>n/a</td><td>No &mdash; reattaching inherits the group's</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      The CLI flag name is the clearer of the two:
+      <code>--new-instances-protected-from-scale-in</code> says exactly what it does, and the console label
+      &mdash; Enable instance scale-in protection &mdash; does not.
+    </p>
+
+    <h3>When protection starts</h3>
+    <p>
+      <em>&ldquo;Instance scale-in protection starts when the instance state is&rdquo;</em>
+      <code>InService</code>. That matters for the window before it: an instance in <code>Pending</code>,
+      or sitting in a launch lifecycle hook, is not yet protected. For a group whose instances take a long
+      time to initialize &mdash; the warm pool and lifecycle hook cases from posts #122 and #123 &mdash;
+      that window is not short.
+    </p>
+
+    <h3>What inherits, and what forgets</h3>
+    <p>
+      <em>&ldquo;When Amazon EC2 Auto Scaling launches a new instance or moves an instance from a warm pool
+      into the Auto Scaling group, the instance inherits the instance scale in protection setting of the
+      Auto Scaling group.&rdquo;</em>
+    </p>
+    <p>
+      So a warm pool instance picks up the group's setting at the moment it joins the group, not at the
+      moment it was created. A group whose setting changed while instances sat in the warm pool will see
+      them arrive with the new setting.
+    </p>
+    <p>
+      Detaching is the one that loses information:
+      <em>&ldquo;If you detach an instance that is protected from scale in, its instance scale in protection
+      setting is lost. When you attach the instance to the group again, it inherits the current instance
+      scale in protection setting of the group.&rdquo;</em>
+    </p>
+    <p>
+      A detach-and-reattach is therefore not a round trip. An instance individually protected, detached for
+      investigation and put back, comes back with whatever the group's default is &mdash; which for most
+      groups is unprotected.
+    </p>
+
+    <h3>Which control covers which termination</h3>
+    <p>
+      The two protections are frequently discussed together and they do not overlap. The documentation is
+      unusually direct about it:
+      <em>&ldquo;To protect Auto Scaling instances from manual termination, enable Amazon EC2 termination
+      protection. (This does not prevent Amazon EC2 Auto Scaling from terminating instances or manual
+      termination through the&rdquo;</em> <code>terminate-instance-in-auto-scaling-group</code> command.
+    </p>
+    <p>
+      Read as a matrix: scale-in protection stops Auto Scaling's capacity-driven terminations and nothing
+      else. EC2 termination protection stops a human with the EC2 console and nothing else. Neither stops
+      a health check replacement, a Spot interruption, a Capacity Block ending, or the Auto Scaling
+      termination API. There is no setting that stops all of them, and that is the honest summary of this
+      page.
+    </p>
+
+    <h3>The data the protections do not protect</h3>
+    <p>
+      The page closes with a note that is easy to skim and is the most consequential sentence on it:
+      <em>&ldquo;even with termination protection and instance scale-in protection enabled, data saved to
+      instance storage can be lost if a health check determines that an instance is unhealthy or if the
+      group itself is accidentally deleted.&rdquo;</em>
+    </p>
+    <p>
+      Both protections are about the instance, and neither is about the data. If an instance holds state
+      that matters, the protections are not the mechanism &mdash; the documented advice is to back it up.
+      This is the same shape as the maintenance policy finding in post #125: a setting that reads like a
+      durability guarantee and is scoped to one class of event.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+
+    <h3>The group setting not affecting running instances is defensible</h3>
+    <p>
+      The alternative is a single API call that changes the terminability of every instance in a group at
+      once, including instances somebody had deliberately unprotected. A launch-time default cannot do
+      that, and the per-instance call is explicit about which instance it changes. The design is right;
+      the console label is what makes it surprising.
+    </p>
+
+    <h3>A short list of exclusions beats a vague promise</h3>
+    <p>
+      Five named cases, each with a reason, is the most useful form this could take. A health check
+      replacement is a correctness action rather than a capacity one; a Spot interruption and a Capacity
+      Block ending are not Auto Scaling's decisions to make; and a human calling the termination API has
+      said what they want. Each exclusion follows from who is making the decision, which is why the list
+      is memorable rather than arbitrary.
+    </p>
+
+    <h3>Decrementing desired capacity anyway is the lesser evil</h3>
+    <p>
+      The alternative is a scale-in event that fails and leaves desired capacity where it was, which would
+      make the group's target a function of whether protection happened to be set at that moment.
+      Decrementing keeps the target meaning what the scaling policy asked for, and reports the shortfall
+      in activity history. It is the right call and it needs a monitor, because an activity-history
+      message is not an alarm.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Protecting an instance that is already running</td>
+            <td>Use <code>set-instance-protection</code></td>
+            <td>The group setting does not touch existing instances</td>
+          </tr>
+          <tr>
+            <td>Protecting against a human with the EC2 console</td>
+            <td>EC2 termination protection, separately</td>
+            <td>Scale-in protection does not cover it</td>
+          </tr>
+          <tr>
+            <td>Relying on it for Spot or Capacity Block instances</td>
+            <td>Do not</td>
+            <td>Both reclaim protected instances by design</td>
+          </tr>
+          <tr>
+            <td>Instances holding state that matters</td>
+            <td>Back it up; do not rely on either protection</td>
+            <td>A health check replacement still loses instance storage</td>
+          </tr>
+          <tr>
+            <td>Detaching a protected instance</td>
+            <td>Re-apply protection after reattaching</td>
+            <td>The setting is lost on detach and inherited on attach</td>
+          </tr>
+          <tr>
+            <td>Groups where everything may end up protected</td>
+            <td>Alarm on the activity-history message</td>
+            <td>Desired capacity decrements with nothing else reporting it</td>
+          </tr>
+          <tr>
+            <td>Maximum instance lifetime as a compliance control</td>
+            <td>Audit this setting against it</td>
+            <td>Protection exempts an instance from the lifetime entirely</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The audit worth running</h3>
+    <ul>
+      <li>
+        Every group whose scale-in protection setting was changed, against the launch times of its current
+        instances &mdash; anything older than the change has the old behaviour.
+      </li>
+      <li>
+        Every individually protected instance, for whether anybody still remembers why. There is no expiry
+        on this setting and no owner recorded on it.
+      </li>
+      <li>
+        Every group that has ever logged the all-protected message, for a desired capacity that is still
+        below its actual size.
+      </li>
+      <li>
+        Every protected instance in a group with a maximum instance lifetime, which is the intersection
+        post #126 identified.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Eight posts into Auto Scaling, this is the one whose behaviour is most completely described by its
+      name, once you read the name carefully. It protects against scale in. Everything surprising about it
+      follows from people reading it as protection against termination, which is a much larger claim.
+    </p>
+    <p>
+      The finding I would act on is the group setting. It is the only one here that fails silently in the
+      direction of less safety: you make a change intending to protect a running fleet, the group reports
+      the setting as enabled, and nothing you were trying to protect is protected. Every other behaviour
+      on the page announces itself eventually &mdash; an instance disappears, or activity history says the
+      group could not scale. That one just quietly does not apply.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Reliability &mdash; Amazon EC2 Auto Scaling termination policies: how Auto Scaling chooses which instance to terminate when it has to pick, what the default policy actually evaluates and in what order, and where a custom policy changes the answer.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-instance-protection.html" target="_blank" rel="noopener">Use instance scale-in protection to control instance termination &#8212; the container-workload use case, that protection is disabled by default and Auto Scaling can otherwise terminate any instance, that the group setting applies to new instances only and does not affect existing ones, that protection starts at <code>InService</code>, the per-instance setting and how it overrides the inherited one, the five terminations protection does not cover including Spot interruptions and a Capacity Block reservation ending, that EC2 termination protection covers manual console termination and explicitly not the Auto Scaling termination API, what detaching and reattaching does to the setting, what a newly launched or warm-pool instance inherits, the decremented desired capacity and the activity-history message when every instance is protected, and the instance-storage data loss that survives both protections</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/asg-max-instance-lifetime.html" target="_blank" rel="noopener">Replace Auto Scaling instances based on maximum instance lifetime &#8212; further reading on the control this setting exempts an instance from, covered in the previous post; no claims in this post are drawn from it</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-health-checks.html" target="_blank" rel="noopener">Health checks for instances in an Auto Scaling group &#8212; further reading on the replacement path that scale-in protection does not cover; no claims in this post are drawn from it</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/gracefully-handle-instance-termination.html" target="_blank" rel="noopener">Design your applications to gracefully handle instance termination &#8212; further reading linked from the page as the context for the container-workload use case; no claims in this post are drawn from it</a></li>
+    </ul>
+  </div>
+
+</div>

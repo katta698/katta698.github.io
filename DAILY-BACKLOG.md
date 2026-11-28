@@ -92,6 +92,43 @@ is what the backlog is for. See the never-repeat rules in CLAUDE.md.
 
 ---
 
+## 27 November 2026 - covered by post #88
+
+| Item | Service | Status | Importance | Link |
+| --- | --- | --- | --- | --- |
+| Basic OpenTelemetry enrichment for vended metrics, no additional cost | CloudWatch | #88 | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/amazon-cloudwatch-opentelemetry-enrichment/) |
+| Neptune Graph Sessions - graphs that scale to zero and resume, for agents | Neptune | open | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/amazon-neptune-graph-sessions-generally-available) |
+| Timestream for InfluxDB 3 heterogeneous clusters | Timestream | open | Low | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/influxdb-heterogeneous-cluster/) |
+
+## 23-27 November 2026 - full window inventory
+
+Weekly Intelligence #17 carries the complete 62-item inventory for this window,
+built from the raw What's New feed with every link verified. Rather than
+duplicate it here, treat that post as the durable record for these five days:
+`posts/weekly-017-23-27-november-2026.html`.
+
+Still open and worth writing from this window, ranked:
+
+| Item | Service | Status | Importance | Link |
+| --- | --- | --- | --- | --- |
+| Elastic Load Balancing for Envoy, GA | ELB | open | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/elastic-load-balancing-for-envoy-generally-available) |
+| Client IP preservation for NLBs with TLS listeners | Global Accelerator | open | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/global-accelerator-client-ip-nlb-tls/) |
+| Simplified pricing | WAF | open | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/aws-waf-introduces-simplified-pricing/) |
+| Automated discovery and protection for LLM, MCP and A2A endpoints via Bedrock Guardrails | WAF | open | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/waf-ai-endpoint-discovery-protection/) |
+| 206 new resource types | CloudFormation | open | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/cloudformation-coverage-expansion/) |
+| Configurable sign-in duration up to 90 days | AWS Sign-In | open | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/configurable-aws-sign-in-duration/) |
+| Suspending EC2 Auto Scaling processes during a deployment | CodeDeploy | open | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/aws-codedeploy-suspend-asg-processes/) |
+| Capacity Blocks for ML search across instance types and Regions | EC2 | open | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/ec2-capacity-blocks-ml-flex-search/) |
+| HTTP/2 for connections to origins | CloudFront | open | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/01/amazon-cloudfront-http2-origins/) |
+| Automation of operational tasks in Azure and Google Cloud | Systems Manager | open | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/systems-manager-multicloud-automation/) |
+| Runtime reachability analysis for ECR and EC2 findings | Inspector | open | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/inspector-runtime-reachability/) |
+| Observability data published to S3 Tables | OpenSearch | open | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/amazon-opensearch-service-publish-s3-tables) |
+| CloudFormation and console support for snapshots, clones and replication | FSx for NetApp ONTAP | open | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/amazon-fsx-for-netapp-ontap-additional-resources/) |
+| Default cryptographic key in SSM Agent instance registration on Windows Server AMIs | SSM Agent | open | High (security) | [link](https://aws.amazon.com/security/security-bulletins/rss/2026-197-aws/) |
+
+**No EBS or EBS snapshot announcements in this window.** Recorded deliberately:
+an empty domain is information, not a gap in the inventory.
+
 ## 25 November 2026 - covered by posts #86 and #87
 
 | Item | Service | Status | Importance | Link |
