@@ -1,0 +1,460 @@
+---
+title: "AWS Architecture Series #128 — Zonal balance outranks the policy you chose"
+date: '2026-11-29T09:00:00'
+slug: aws-architecture-asg-termination-policies
+labels: [AWS, "AWS Architecture Series"]
+verified: '2026-11-29'
+problem: "A termination policy decides which instance Auto Scaling kills when it has to pick one, and the predefined names read like guarantees: OldestInstance, NewestInstance, OldestLaunchTemplate. Two things outrank all of them. Availability Zone balance is evaluated first, and AWS states the consequence plainly - you might encounter situations in which some newer instances are terminated before older ones, regardless of which termination policy is used. And unhealthy instances bypass policy evaluation entirely, so the policy never sees the instances a health check has already condemned. A policy is therefore a tie-break within one zone among healthy, unprotected instances, not an ordering over the group. For anyone writing a custom policy in Lambda there is a third finding: the function gets two seconds, Lambda's own default timeout is three, and a function that overruns puts scale in on hold rather than failing."
+builds: "A precise reading of how Auto Scaling picks an instance to terminate: what the default policy evaluates and in what order, the two things evaluated before it, the extra steps a mixed instances group inserts first, what each predefined policy actually does, the ordering rules a policy list must obey, and every limit on a custom Lambda policy including the two-second ceiling and what happens when it is exceeded."
+verified_claims:
+  - claim: "When Amazon EC2 Auto Scaling terminates instances, it tries to maintain balance across the Availability Zones that are enabled for your Auto Scaling group. Maintaining Zonal balance takes precedence over the termination policy"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-termination-policies.html
+  - claim: "Amazon EC2 Auto Scaling always balances instances across Availability Zones first, regardless of which termination policy is used. As a result, you might encounter situations in which some newer instances are terminated before older instances"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-termination-policies.html
+  - claim: "Amazon EC2 Auto Scaling applies termination policies only to instances that are not considered unhealthy by the Auto Scaling group. As a result, instances marked as unhealthy by Auto Scaling health checks will bypass termination policy evaluation"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-termination-policies.html
+  - claim: "it first identifies which Availability Zone (or Zones) has the most instances and at least one instance that is not protected from scale in"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-termination-policies.html
+  - claim: "If multiple instances are equally close, terminate one at random"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-termination-policies.html
+  - claim: "However, most EC2 usage is now billed per second, so this optimization provides less benefit"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-termination-policies.html
+  - claim: "it first identifies which purchase option (Spot or On-Demand) should be terminated based on the settings of the group"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-termination-policies.html
+  - claim: "OldestLaunchTemplate – Terminate instances that have the oldest launch template. With this policy, instances that use the noncurrent launch template are terminated first, followed by instances that use the oldest version of the current launch template"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-termination-policies.html
+  - claim: "NewestInstance – Terminate the newest instance in the group. This policy is useful when you're testing a new launch configuration but don't want to keep it in production"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-termination-policies.html
+  - claim: "You can't change the termination policy when you initially create an Auto Scaling group in the Amazon EC2 Auto Scaling console. The default termination policy is used automatically"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/custom-termination-policy.html
+  - claim: "If you use the Default policy, it must be the last policy in the list."
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/custom-termination-policy.html
+  - claim: "The maximum run time for your Lambda function is two seconds (2000 milliseconds). As a best practice, you should set the timeout value of your Lambda function based on your expected run time. Lambda functions have a default timeout of three seconds, but this can be decreased"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/lambda-custom-termination-policy.html
+  - claim: "If your runtime exceeds the 2-second limit, any scale in action will be on hold until the runtime falls below this threshold"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/lambda-custom-termination-policy.html
+  - claim: "The number of instances provided in the input data is limited to 30,000 instances"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/lambda-custom-termination-policy.html
+  - claim: "Returning an instance first in the response data does not guarantee its termination"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/lambda-custom-termination-policy.html
+  - claim: "If your Lambda function returns no instances, this does not automatically prevent all termination. Amazon EC2 Auto Scaling will still terminate instances that are considered unhealthy by the Auto Scaling health checks, regardless of termination policies"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/lambda-custom-termination-policy.html
+  - claim: "Because your function is retried repeatedly, make sure to test and fix any permanent errors in your code before using a Lambda function as a custom termination policy"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/lambda-custom-termination-policy.html
+  - claim: "For instance refresh-based terminations, it keeps trying for an hour. After that, if it continues to fail to terminate any instances, the instance refresh operation fails"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/lambda-custom-termination-policy.html
+  - claim: "You cannot use a qualified ARN with the"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/lambda-custom-termination-policy.html
+  - claim: "Cross-account Lambda functions aren't supported. The Lambda function used as a custom termination policy must be in the same AWS account as the Auto Scaling group"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/lambda-custom-termination-policy.html
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">AWS Architecture Series &middot; #128 &middot; Reliability</div>
+  <h1 class="post-title">Zonal balance outranks the policy you chose</h1>
+  <p class="post-subtitle">The predefined termination policies have names that read like guarantees. Two things are evaluated before any of them, and AWS states the consequence itself: with any policy, newer instances can be terminated before older ones. A policy is a tie-break inside one zone, not an ordering over the group.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Nov 2026</span>
+    <span>AWS Well-Architected &middot; Reliability &middot; Cost Optimization</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      Eight posts in this series have been about when Auto Scaling replaces an instance and which instances
+      it is allowed to touch. This one is about the remaining question: given that it has to terminate
+      something, which one does it pick.
+    </p>
+    <p>
+      The answer is a termination policy, and the predefined names are confident &mdash;
+      <code>OldestInstance</code>, <code>NewestInstance</code>, <code>OldestLaunchTemplate</code>. Each
+      describes an ordering over the group. Neither the ordering nor the group is what actually gets
+      evaluated.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>Zonal balance is decided first, and AWS says what that costs you</strong></div>
+      <div class="challenge-body">
+        <p>
+          <em>&ldquo;When Amazon EC2 Auto Scaling terminates instances, it tries to maintain balance across
+          the Availability Zones that are enabled for your Auto Scaling group. <strong>Maintaining Zonal
+          balance takes precedence over the termination policy.</strong>&rdquo;</em>
+        </p>
+        <p>
+          Which would be unremarkable, except the documentation then states the consequence rather than
+          leaving you to infer it:
+        </p>
+        <p>
+          <em>&ldquo;Amazon EC2 Auto Scaling always balances instances across Availability Zones first,
+          regardless of which termination policy is used. As a result, <strong>you might encounter
+          situations in which some newer instances are terminated before older instances.</strong>&rdquo;</em>
+        </p>
+        <p>
+          So <code>OldestInstance</code> does not terminate the oldest instance in the group. It terminates
+          the oldest instance <em>in the zone Auto Scaling picked</em>, and the zone is picked by instance
+          count. The two named causes are a recently added Availability Zone, and one zone simply holding
+          more instances than the others.
+        </p>
+        <p>
+          That reframes every policy name on the page. They are not orderings over a group; they are
+          tie-breaks within a zone.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>Unhealthy instances never reach the policy</strong></div>
+      <div class="challenge-body">
+        <p>
+          <em>&ldquo;Amazon EC2 Auto Scaling applies termination policies only to instances that are not
+          considered unhealthy by the Auto Scaling group. As a result, instances marked as unhealthy by
+          Auto Scaling health checks will <strong>bypass termination policy evaluation</strong>.&rdquo;</em>
+        </p>
+        <p>
+          This is the same boundary the previous post found for scale-in protection, drawn in the same
+          place. Health is not a criterion the policy weighs; it is a gate in front of the policy. An
+          unhealthy instance is terminated because it is unhealthy, and no policy and no protection
+          changes that.
+        </p>
+        <p>
+          Put together with challenge 1, the policy's actual input is: healthy, unprotected instances, in
+          one Availability Zone. The zone selection says so explicitly &mdash;
+          <em>&ldquo;it first identifies which Availability Zone (or Zones) has the most instances and at
+          least one instance that is not protected from scale in&rdquo;</em> &mdash; so a zone with
+          nothing terminable in it is not even a candidate.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>A custom policy gets two seconds, and Lambda's default is three</strong></div>
+      <div class="challenge-body">
+        <p>
+          <em>&ldquo;The maximum run time for your Lambda function is two seconds (2000 milliseconds). As a
+          best practice, you should set the timeout value of your Lambda function based on your expected
+          run time. <strong>Lambda functions have a default timeout of three seconds</strong>, but this can
+          be decreased.&rdquo;</em>
+        </p>
+        <p>
+          One sentence states a budget of two seconds and the next states that the platform's default is
+          three. A function created with the defaults is configured to be allowed to run a second longer
+          than Auto Scaling will wait for it.
+        </p>
+        <p>
+          And the overrun does not fail closed in the usual sense:
+          <em>&ldquo;If your runtime exceeds the 2-second limit, <strong>any scale in action will be on
+          hold</strong> until the runtime falls below this threshold.&rdquo;</em>
+        </p>
+        <p>
+          Not an error, not a fallback to the default policy. Scale in stops happening, and keeps not
+          happening, until the function gets faster. For a group under a scaling policy that is a cost
+          problem that reports itself only as capacity that never comes down.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <img src="/blog/assets/diagrams/arch-128-asg-termination-policies.svg" alt="Diagram: Amazon EC2 Auto Scaling termination policies. A termination policy provides the criteria Auto Scaling follows to terminate instances in a specific order, but two things are evaluated before it. Maintaining balance across the Availability Zones enabled for the group takes precedence over the termination policy, and Auto Scaling always balances across Availability Zones first regardless of which termination policy is used, with the documented result that some newer instances might be terminated before older instances. Separately, termination policies apply only to instances that are not considered unhealthy by the Auto Scaling group, so instances marked unhealthy by Auto Scaling health checks bypass termination policy evaluation entirely. Auto Scaling first identifies which Availability Zone or Zones has the most instances and at least one instance that is not protected from scale in, so a zone with nothing terminable is not a candidate. Within that zone the default policy checks for instances using outdated configurations in a fixed order: first instances launched with a launch configuration, then instances launched using a different launch template instead of the current launch template, then instances using the oldest version of the current launch template. If none are found or several tie, it then considers instances closest to the next billing hour, choosing at random among equals, an optimisation AWS notes provides less benefit now that most EC2 usage is billed per second. A mixed instances group inserts two steps ahead of that: Auto Scaling first identifies which purchase option, Spot or On-Demand, should be terminated based on the group's settings, then applies the policy independently within each Availability Zone, and within the identified purchase option it first looks for instances whose termination would improve alignment with the group's allocation strategy. The predefined policies are Default, AllocationStrategy, OldestLaunchTemplate, OldestLaunchConfiguration, ClosestToNextInstanceHour, NewestInstance and OldestInstance. Policies can be combined into an ordered list, where the Default policy must be last and a custom Lambda policy must be first, and the console cannot set a termination policy when the group is first created. A custom policy is a Lambda function that receives a payload naming the group, the capacity to terminate per Availability Zone and purchase option, a suggested instance list and a cause of SCALE_IN, INSTANCE_REFRESH, MAX_INSTANCE_LIFETIME or REBALANCE, and returns a list of instance IDs ready to terminate. Its limits are strict: a maximum run time of two seconds against Lambda's own default timeout of three seconds, with an overrun putting scale in on hold rather than erroring; at most one Lambda per group and it must be first in the list; no qualified ARN with the dollar-LATEST suffix; no cross-account functions; and an input list capped at 30,000 instances, beyond which the payload carries HasMoreInstances set to true. Returning an instance first does not guarantee its termination, returning no instances does not prevent termination of unhealthy instances, and the function is retried repeatedly, so permanent errors in it must be fixed before use.">
+
+    <h3>What the default policy evaluates, in order</h3>
+    <p>
+      Once the zone is chosen, the default policy looks for outdated configuration first, in a fixed
+      sequence:
+    </p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Step</th><th>Looks for</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>1</td><td>Instances launched with a launch <em>configuration</em></td></tr>
+          <tr><td>2</td><td>Instances launched using a different launch template than the current one</td></tr>
+          <tr><td>3</td><td>Instances using the oldest version of the current launch template</td></tr>
+          <tr><td>4</td><td>Instances closest to the next billing hour</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Steps 1 to 3 are a single criterion with internal priority, not three criteria. The ordering is
+      sensible: a launch configuration is the most outdated thing an instance can have been built from, a
+      foreign launch template is next, and an old version of the right template is last.
+    </p>
+    <p>
+      Step 4 is the interesting one, because AWS undercuts it in the same paragraph:
+      <em>&ldquo;However, most EC2 usage is now billed per second, so this optimization provides less
+      benefit.&rdquo;</em> The default policy's final tie-break optimises for a billing model most usage
+      has left behind, and it is kept because changing a default changes behaviour for every group that
+      never chose it.
+    </p>
+    <p>
+      Below that there is no further criterion:
+      <em>&ldquo;If multiple instances are equally close, terminate one at random.&rdquo;</em> Randomness
+      is the floor, which is the right answer &mdash; an arbitrary but documented tie-break beats an
+      undocumented one that people start depending on.
+    </p>
+
+    <h3>A mixed instances group evaluates two things first</h3>
+    <p>
+      The default policy is not one algorithm. On a mixed instances group, two steps are inserted ahead of
+      everything above.
+    </p>
+    <p>
+      First the purchase option:
+      <em>&ldquo;it first identifies which purchase option (Spot or On-Demand) should be terminated based
+      on the settings of the group&rdquo;</em>, so the group trends toward its specified Spot and
+      On-Demand ratio over time. Then the zone, as before. Then, within the identified purchase option and
+      zone, alignment with the allocation strategy is checked before outdated configuration.
+    </p>
+    <p>
+      So the full chain on a mixed group is: purchase option, then zone, then allocation strategy, then
+      outdated configuration, then billing hour, then random. Six levels, of which the policy you named
+      governs the fourth onwards.
+    </p>
+
+    <h3>The seven predefined policies</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Policy</th><th>What it is for</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>Default</code></td><td>The chain above</td></tr>
+          <tr><td><code>AllocationStrategy</code></td><td>Rebalancing onto your current allocation strategy after preferred instance types change</td></tr>
+          <tr><td><code>OldestLaunchTemplate</code></td><td>Phasing out a previous configuration: noncurrent templates first, then the oldest version of the current one</td></tr>
+          <tr><td><code>OldestLaunchConfiguration</code></td><td>The same, for groups still on launch configurations</td></tr>
+          <tr><td><code>ClosestToNextInstanceHour</code></td><td>Maximising hourly-billed instances</td></tr>
+          <tr><td><code>NewestInstance</code></td><td>Testing a new configuration without keeping it</td></tr>
+          <tr><td><code>OldestInstance</code></td><td>Gradually moving to a new instance type</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      <code>NewestInstance</code> has the most specific documented purpose of the seven:
+      <em>&ldquo;Terminate the newest instance in the group. This policy is useful when you're testing a
+      new launch configuration but don't want to keep it in production.&rdquo;</em> It is a policy for a
+      situation rather than a standing preference, which is worth remembering before leaving it set.
+    </p>
+
+    <h3>Lists have ordering rules</h3>
+    <p>
+      Policies combine into a list, evaluated in sequence, with two hard constraints:
+      <em>&ldquo;If you use the Default policy, it must be the last policy in the list.&rdquo;</em> And a
+      custom Lambda policy must be first. Both make sense &mdash; <code>Default</code> is a complete chain
+      ending in randomness, so nothing after it could ever run, and a custom policy is meant to narrow the
+      candidate set that the remaining policies then order.
+    </p>
+    <p>
+      One more console-versus-API divergence, which this series has now found in five separate features:
+      <em>&ldquo;You can't change the termination policy when you initially create an Auto Scaling group
+      in the Amazon EC2 Auto Scaling console. The default termination policy is used
+      automatically.&rdquo;</em>
+    </p>
+
+    <h3>What a custom policy actually receives</h3>
+    <p>
+      The Lambda gets a payload naming the group, a <code>CapacityToTerminate</code> breakdown per zone
+      and purchase option, an <code>Instances</code> list that Auto Scaling suggests, and a
+      <code>Cause</code> of <code>SCALE_IN</code>, <code>INSTANCE_REFRESH</code>,
+      <code>MAX_INSTANCE_LIFETIME</code> or <code>REBALANCE</code>.
+    </p>
+    <p>
+      That cause list is worth pausing on. The same function is consulted for the instance refresh of post
+      #124 and the maximum instance lifetime of post #126 &mdash; so a custom termination policy is a
+      hook into every replacement path in this series, not only into scale in.
+    </p>
+    <p>
+      It returns a list of instance IDs, and may return a different set than it was offered, or an empty
+      list. The important limits on what that achieves:
+    </p>
+    <ul>
+      <li>
+        <em>&ldquo;Returning an instance first in the response data does not guarantee its
+        termination.&rdquo;</em> Return more than are needed and the remaining policies in the list break
+        the tie.
+      </li>
+      <li>
+        <em>&ldquo;If your Lambda function returns no instances, this does not automatically prevent all
+        termination. Amazon EC2 Auto Scaling will still terminate instances that are considered unhealthy
+        by the Auto Scaling health checks, regardless of termination policies.&rdquo;</em>
+      </li>
+      <li>
+        <em>&ldquo;The number of instances provided in the input data is limited to 30,000
+        instances.&rdquo;</em> Beyond that the payload carries <code>"HasMoreInstances": true</code>.
+      </li>
+    </ul>
+
+    <h3>The retry behaviour is the part to design for</h3>
+    <p>
+      Returning an empty list is a legitimate answer meaning <em>not yet</em>, and the retry policy
+      differs by cause. For scale in, Auto Scaling keeps trying as long as desired capacity is below
+      current capacity &mdash; indefinitely, in other words. For an instance refresh:
+      <em>&ldquo;For instance refresh-based terminations, it keeps trying for an hour. After that, if it
+      continues to fail to terminate any instances, the instance refresh operation fails.&rdquo;</em>
+    </p>
+    <p>
+      Which produces the warning the page gives in as many words:
+      <em>&ldquo;Because your function is retried repeatedly, make sure to test and fix any permanent
+      errors in your code before using a Lambda function as a custom termination policy.&rdquo;</em> A bug
+      here is not one failed invocation; it is an invocation loop for as long as the group wants to shrink.
+    </p>
+
+    <h3>Two limits that will fail a deployment</h3>
+    <p>
+      <em>&ldquo;You cannot use a qualified ARN with the&rdquo;</em> <code>$LATEST</code> suffix &mdash;
+      attempting it is an error, not a warning. Use an unqualified ARN, or a version or alias. And
+      <em>&ldquo;Cross-account Lambda functions aren't supported. The Lambda function used as a custom
+      termination policy must be in the same AWS account as the Auto Scaling group.&rdquo;</em> Both are
+      the kind of thing discovered at <code>terraform apply</code> rather than at design time.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+
+    <h3>Zonal balance outranking the policy is the correct priority</h3>
+    <p>
+      A group that honoured <code>OldestInstance</code> strictly would drift into zonal imbalance, and
+      zonal imbalance is an availability risk while terminating a slightly newer instance is not. AWS chose
+      the property that protects the workload over the property the operator named, and then documented
+      that it had done so. The design is right; the policy names are what mislead, because each one
+      describes its tie-break as though it were the whole decision.
+    </p>
+
+    <h3>Health as a gate rather than a criterion</h3>
+    <p>
+      Folding health into the policy would make it weighable &mdash; and therefore overridable by a policy
+      or a protection setting. Keeping it in front means an unhealthy instance is always terminable, which
+      is the one behaviour you never want configurable. It costs you the ability to say <em>keep this
+      broken instance for debugging</em>, and that is the right thing to lose.
+    </p>
+
+    <h3>Putting scale in on hold rather than falling back</h3>
+    <p>
+      When a custom policy overruns its two seconds, Auto Scaling could ignore it and apply the default
+      policy. Holding instead is the safer reading of intent: the function exists because the group's
+      owner has a rule about what may be terminated, and silently terminating by a different rule would
+      break the thing the function was written to guarantee. It is the right call and it is a failure mode
+      that needs an alarm, because its symptom is an absence.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Relying on <code>OldestInstance</code> to retire the oldest instance</td>
+            <td>Do not, across zones</td>
+            <td>Zonal balance is evaluated first and can pick a newer one</td>
+          </tr>
+          <tr>
+            <td>Keeping a broken instance for investigation</td>
+            <td>Detach it from the group</td>
+            <td>Unhealthy instances bypass policies and protection alike</td>
+          </tr>
+          <tr>
+            <td>A custom Lambda policy's timeout</td>
+            <td>Set it under 2 seconds explicitly</td>
+            <td>Lambda's own default is 3, which is longer than the budget</td>
+          </tr>
+          <tr>
+            <td>A group whose capacity stops coming down</td>
+            <td>Check the custom policy's duration first</td>
+            <td>An overrun holds scale in rather than erroring</td>
+          </tr>
+          <tr>
+            <td>A policy list including <code>Default</code></td>
+            <td>Put it last; nothing after it runs</td>
+            <td>It is a complete chain ending in a random choice</td>
+          </tr>
+          <tr>
+            <td>Referencing the Lambda</td>
+            <td>Unqualified ARN, or a version or alias</td>
+            <td>A qualified ARN with <code>$LATEST</code> is rejected</td>
+          </tr>
+          <tr>
+            <td>Mixed instances groups</td>
+            <td>Reason about purchase option before anything else</td>
+            <td>Spot versus On-Demand is chosen before the zone</td>
+          </tr>
+          <tr>
+            <td>Setting a policy at group creation</td>
+            <td>Use the API, or edit afterwards</td>
+            <td>The console cannot set one at creation time</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The audit worth running</h3>
+    <ul>
+      <li>
+        Every group with a non-default termination policy, against its zonal distribution &mdash; an
+        imbalanced group is one where the policy is not deciding much.
+      </li>
+      <li>
+        Every custom termination policy Lambda, for a configured timeout above two seconds.
+      </li>
+      <li>
+        Every group with a custom policy, for a scaling policy that has been asking for scale in without
+        getting it.
+      </li>
+      <li>
+        Every policy list, for a <code>Default</code> entry that is not last and therefore makes
+        everything after it unreachable.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      That is nine posts on Amazon EC2 Auto Scaling, and the same shape has appeared in every one. A
+      setting has a name that states an outcome; the documentation describes a mechanism that produces
+      that outcome under conditions; and the gap between them is where the operational surprises live. The
+      health check grace period defaults differently by door. Rollback is unavailable on
+      <code>$Latest</code>. A maintenance policy's floor has three exceptions. A maximum lifetime does not
+      apply to a protected instance. Scale-in protection does not protect what is already running. And a
+      termination policy does not order the group.
+    </p>
+    <p>
+      None of those is a defect. Every one is a documented, defensible design decision, and in most cases
+      AWS states the consequence itself &mdash; this post's central finding is a sentence AWS wrote, not
+      one I inferred. What they have in common is that the name is a summary and the behaviour is in the
+      page, and a design reasoned from the name will be wrong in a way nothing reports.
+    </p>
+    <p>
+      The finding I would act on is zonal balance. It is the only one in the series that silently inverts
+      the thing you asked for: you select <code>OldestInstance</code> to retire old instances, and in an
+      imbalanced group it will terminate newer ones. Check the distribution before trusting the policy.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Reliability &mdash; Amazon EC2 Auto Scaling suspended processes: the eight processes you can suspend, which ones stop Auto Scaling doing anything useful, and why suspending one of them leaves the group unable to recover on its own.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-termination-policies.html" target="_blank" rel="noopener">Configure termination policies for Amazon EC2 Auto Scaling &#8212; that zonal balance takes precedence over the termination policy and that newer instances may therefore be terminated before older ones, that unhealthy instances bypass policy evaluation, how the zone is selected and that it must contain at least one unprotected instance, the default policy's outdated-configuration sequence and billing-hour tie-break, the note that per-second billing makes that tie-break less beneficial, the random choice among equals, the extra purchase-option and allocation-strategy steps for mixed instances groups, and the definitions of all seven predefined policies</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/lambda-custom-termination-policy.html" target="_blank" rel="noopener">Create a custom termination policy with Lambda &#8212; the input payload and its <code>CapacityToTerminate</code>, <code>Instances</code> and <code>Cause</code> fields, the response shape and the empty-list case, that returning an instance first does not guarantee its termination, that returning nothing does not prevent unhealthy instances being terminated, the retry behaviour per cause and the one-hour instance refresh limit, the warning that the function is retried repeatedly, the two-second maximum run time against Lambda's three-second default and that an overrun holds scale in, the 30,000-instance input cap and <code>HasMoreInstances</code>, the single-function and first-in-list rules, the <code>$LATEST</code> rejection, and that cross-account functions are unsupported</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/custom-termination-policy.html" target="_blank" rel="noopener">Change the termination policy for an Auto Scaling group &#8212; that the console cannot set a termination policy at group creation, that policies can be combined into an ordered list, and the two ordering rules: <code>Default</code> last, a custom policy first</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/allocation-strategies.html" target="_blank" rel="noopener">Allocation strategies for Amazon EC2 Auto Scaling &#8212; further reading on the strategy the <code>AllocationStrategy</code> policy rebalances toward; no claims in this post are drawn from it</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-instance-protection.html" target="_blank" rel="noopener">Use instance scale-in protection to control instance termination &#8212; further reading, covered in the previous post, on the protection that removes an instance from the candidate set; no claims in this post are drawn from it</a></li>
+    </ul>
+  </div>
+
+</div>

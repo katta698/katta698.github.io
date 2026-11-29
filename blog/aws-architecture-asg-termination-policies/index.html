@@ -1,0 +1,780 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>AWS Architecture Series #128 — Zonal balance outranks the policy you chose | Jayanth Katta Blog</title>
+<meta name="description" content="A termination policy decides which instance Auto Scaling kills when it has to pick one, and the predefined names read like guarantees: OldestInstance, NewestInstance, OldestLaunchTemplate. Two things outrank all of them. Availability Zone balance is evaluated first, and AWS states the consequence plainly - you might encounter situations in which some newer instances are terminated before older ones, regardless of which termination policy is used. And unhealthy instances bypass policy evaluation entirely, so the policy never sees the instances a health check has already condemned. A policy is therefore a tie-break within one zone among healthy, unprotected instances, not an ordering over the group. For anyone writing a custom policy in Lambda there is a third finding: the function gets two seconds, Lambda's own default timeout is three, and a function that overruns puts scale in on hold rather than failing."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="Zonal balance outranks the policy you chose"/>
+<meta property="og:description" content="A termination policy decides which instance Auto Scaling kills when it has to pick one, and the predefined names read like guarantees: OldestInstance, NewestInstance, OldestLaunchTemplate. Two things outrank all of them. Availability Zone balance is evaluated first, and AWS states the consequence plainly - you might encounter situations in which some newer instances are terminated before older ones, regardless of which termination policy is used. And unhealthy instances bypass policy evaluation entirely, so the policy never sees the instances a health check has already condemned. A policy is therefore a tie-break within one zone among healthy, unprotected instances, not an ordering over the group. For anyone writing a custom policy in Lambda there is a third finding: the function gets two seconds, Lambda's own default timeout is three, and a function that overruns puts scale in on hold rather than failing."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/aws-architecture-asg-termination-policies/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="Zonal balance outranks the policy you chose"/>
+<meta name="twitter:description" content="A termination policy decides which instance Auto Scaling kills when it has to pick one, and the predefined names read like guarantees: OldestInstance, NewestInstance, OldestLaunchTemplate. Two things outrank all of them. Availability Zone balance is evaluated first, and AWS states the consequence plainly - you might encounter situations in which some newer instances are terminated before older ones, regardless of which termination policy is used. And unhealthy instances bypass policy evaluation entirely, so the policy never sees the instances a health check has already condemned. A policy is therefore a tie-break within one zone among healthy, unprotected instances, not an ordering over the group. For anyone writing a custom policy in Lambda there is a third finding: the function gets two seconds, Lambda's own default timeout is three, and a function that overruns puts scale in on hold rather than failing."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/aws-architecture-asg-termination-policies/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/favicon-transparent.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=6d75b39c"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=bf6a32ba" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=bf6a32ba">
+<script src="/blog/assets/site-footer.js?v=bf6a32ba" data-site-footer defer></script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>AWS Architecture Series #128 — Zonal balance outranks the policy you chose…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span></div>
+      <h1>AWS Architecture Series #128 — Zonal balance outranks the policy you chose</h1>
+      <p class="post-description">A termination policy decides which instance Auto Scaling kills when it has to pick one, and the predefined names read like guarantees: OldestInstance, NewestInstance, OldestLaunchTemplate. Two things outrank all of them. Availability Zone balance is evaluated first, and AWS states the consequence plainly - you might encounter situations in which some newer instances are terminated before older ones, regardless of which termination policy is used. And unhealthy instances bypass policy evaluation entirely, so the policy never sees the instances a health check has already condemned. A policy is therefore a tie-break within one zone among healthy, unprotected instances, not an ordering over the group. For anyone writing a custom policy in Lambda there is a third finding: the function gets two seconds, Lambda's own default timeout is three, and a function that overruns puts scale in on hold rather than failing.</p>
+      <div class="post-info">
+        <span>Nov 29, 2026</span>
+        <span class="post-info-dot"></span>
+        <span>14 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 29 November 2026.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="aws-architecture-asg-termination-policies" data-topics="AWS,Architecture,AWS Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official AWS Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      Eight posts in this series have been about when Auto Scaling replaces an instance and which instances
+      it is allowed to touch. This one is about the remaining question: given that it has to terminate
+      something, which one does it pick.
+    </p>
+    <p>
+      The answer is a termination policy, and the predefined names are confident &mdash;
+      <code>OldestInstance</code>, <code>NewestInstance</code>, <code>OldestLaunchTemplate</code>. Each
+      describes an ordering over the group. Neither the ordering nor the group is what actually gets
+      evaluated.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>Zonal balance is decided first, and AWS says what that costs you</strong></div>
+      <div class="challenge-body">
+        <p>
+          <em>&ldquo;When Amazon EC2 Auto Scaling terminates instances, it tries to maintain balance across
+          the Availability Zones that are enabled for your Auto Scaling group. <strong>Maintaining Zonal
+          balance takes precedence over the termination policy.</strong>&rdquo;</em>
+        </p>
+        <p>
+          Which would be unremarkable, except the documentation then states the consequence rather than
+          leaving you to infer it:
+        </p>
+        <p>
+          <em>&ldquo;Amazon EC2 Auto Scaling always balances instances across Availability Zones first,
+          regardless of which termination policy is used. As a result, <strong>you might encounter
+          situations in which some newer instances are terminated before older instances.</strong>&rdquo;</em>
+        </p>
+        <p>
+          So <code>OldestInstance</code> does not terminate the oldest instance in the group. It terminates
+          the oldest instance <em>in the zone Auto Scaling picked</em>, and the zone is picked by instance
+          count. The two named causes are a recently added Availability Zone, and one zone simply holding
+          more instances than the others.
+        </p>
+        <p>
+          That reframes every policy name on the page. They are not orderings over a group; they are
+          tie-breaks within a zone.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>Unhealthy instances never reach the policy</strong></div>
+      <div class="challenge-body">
+        <p>
+          <em>&ldquo;Amazon EC2 Auto Scaling applies termination policies only to instances that are not
+          considered unhealthy by the Auto Scaling group. As a result, instances marked as unhealthy by
+          Auto Scaling health checks will <strong>bypass termination policy evaluation</strong>.&rdquo;</em>
+        </p>
+        <p>
+          This is the same boundary the previous post found for scale-in protection, drawn in the same
+          place. Health is not a criterion the policy weighs; it is a gate in front of the policy. An
+          unhealthy instance is terminated because it is unhealthy, and no policy and no protection
+          changes that.
+        </p>
+        <p>
+          Put together with challenge 1, the policy's actual input is: healthy, unprotected instances, in
+          one Availability Zone. The zone selection says so explicitly &mdash;
+          <em>&ldquo;it first identifies which Availability Zone (or Zones) has the most instances and at
+          least one instance that is not protected from scale in&rdquo;</em> &mdash; so a zone with
+          nothing terminable in it is not even a candidate.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>A custom policy gets two seconds, and Lambda's default is three</strong></div>
+      <div class="challenge-body">
+        <p>
+          <em>&ldquo;The maximum run time for your Lambda function is two seconds (2000 milliseconds). As a
+          best practice, you should set the timeout value of your Lambda function based on your expected
+          run time. <strong>Lambda functions have a default timeout of three seconds</strong>, but this can
+          be decreased.&rdquo;</em>
+        </p>
+        <p>
+          One sentence states a budget of two seconds and the next states that the platform's default is
+          three. A function created with the defaults is configured to be allowed to run a second longer
+          than Auto Scaling will wait for it.
+        </p>
+        <p>
+          And the overrun does not fail closed in the usual sense:
+          <em>&ldquo;If your runtime exceeds the 2-second limit, <strong>any scale in action will be on
+          hold</strong> until the runtime falls below this threshold.&rdquo;</em>
+        </p>
+        <p>
+          Not an error, not a fallback to the default policy. Scale in stops happening, and keeps not
+          happening, until the function gets faster. For a group under a scaling policy that is a cost
+          problem that reports itself only as capacity that never comes down.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <img src="/blog/assets/diagrams/arch-128-asg-termination-policies.svg" alt="Diagram: Amazon EC2 Auto Scaling termination policies. A termination policy provides the criteria Auto Scaling follows to terminate instances in a specific order, but two things are evaluated before it. Maintaining balance across the Availability Zones enabled for the group takes precedence over the termination policy, and Auto Scaling always balances across Availability Zones first regardless of which termination policy is used, with the documented result that some newer instances might be terminated before older instances. Separately, termination policies apply only to instances that are not considered unhealthy by the Auto Scaling group, so instances marked unhealthy by Auto Scaling health checks bypass termination policy evaluation entirely. Auto Scaling first identifies which Availability Zone or Zones has the most instances and at least one instance that is not protected from scale in, so a zone with nothing terminable is not a candidate. Within that zone the default policy checks for instances using outdated configurations in a fixed order: first instances launched with a launch configuration, then instances launched using a different launch template instead of the current launch template, then instances using the oldest version of the current launch template. If none are found or several tie, it then considers instances closest to the next billing hour, choosing at random among equals, an optimisation AWS notes provides less benefit now that most EC2 usage is billed per second. A mixed instances group inserts two steps ahead of that: Auto Scaling first identifies which purchase option, Spot or On-Demand, should be terminated based on the group's settings, then applies the policy independently within each Availability Zone, and within the identified purchase option it first looks for instances whose termination would improve alignment with the group's allocation strategy. The predefined policies are Default, AllocationStrategy, OldestLaunchTemplate, OldestLaunchConfiguration, ClosestToNextInstanceHour, NewestInstance and OldestInstance. Policies can be combined into an ordered list, where the Default policy must be last and a custom Lambda policy must be first, and the console cannot set a termination policy when the group is first created. A custom policy is a Lambda function that receives a payload naming the group, the capacity to terminate per Availability Zone and purchase option, a suggested instance list and a cause of SCALE_IN, INSTANCE_REFRESH, MAX_INSTANCE_LIFETIME or REBALANCE, and returns a list of instance IDs ready to terminate. Its limits are strict: a maximum run time of two seconds against Lambda's own default timeout of three seconds, with an overrun putting scale in on hold rather than erroring; at most one Lambda per group and it must be first in the list; no qualified ARN with the dollar-LATEST suffix; no cross-account functions; and an input list capped at 30,000 instances, beyond which the payload carries HasMoreInstances set to true. Returning an instance first does not guarantee its termination, returning no instances does not prevent termination of unhealthy instances, and the function is retried repeatedly, so permanent errors in it must be fixed before use.">
+
+    <h3>What the default policy evaluates, in order</h3>
+    <p>
+      Once the zone is chosen, the default policy looks for outdated configuration first, in a fixed
+      sequence:
+    </p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Step</th><th>Looks for</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>1</td><td>Instances launched with a launch <em>configuration</em></td></tr>
+          <tr><td>2</td><td>Instances launched using a different launch template than the current one</td></tr>
+          <tr><td>3</td><td>Instances using the oldest version of the current launch template</td></tr>
+          <tr><td>4</td><td>Instances closest to the next billing hour</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Steps 1 to 3 are a single criterion with internal priority, not three criteria. The ordering is
+      sensible: a launch configuration is the most outdated thing an instance can have been built from, a
+      foreign launch template is next, and an old version of the right template is last.
+    </p>
+    <p>
+      Step 4 is the interesting one, because AWS undercuts it in the same paragraph:
+      <em>&ldquo;However, most EC2 usage is now billed per second, so this optimization provides less
+      benefit.&rdquo;</em> The default policy's final tie-break optimises for a billing model most usage
+      has left behind, and it is kept because changing a default changes behaviour for every group that
+      never chose it.
+    </p>
+    <p>
+      Below that there is no further criterion:
+      <em>&ldquo;If multiple instances are equally close, terminate one at random.&rdquo;</em> Randomness
+      is the floor, which is the right answer &mdash; an arbitrary but documented tie-break beats an
+      undocumented one that people start depending on.
+    </p>
+
+    <h3>A mixed instances group evaluates two things first</h3>
+    <p>
+      The default policy is not one algorithm. On a mixed instances group, two steps are inserted ahead of
+      everything above.
+    </p>
+    <p>
+      First the purchase option:
+      <em>&ldquo;it first identifies which purchase option (Spot or On-Demand) should be terminated based
+      on the settings of the group&rdquo;</em>, so the group trends toward its specified Spot and
+      On-Demand ratio over time. Then the zone, as before. Then, within the identified purchase option and
+      zone, alignment with the allocation strategy is checked before outdated configuration.
+    </p>
+    <p>
+      So the full chain on a mixed group is: purchase option, then zone, then allocation strategy, then
+      outdated configuration, then billing hour, then random. Six levels, of which the policy you named
+      governs the fourth onwards.
+    </p>
+
+    <h3>The seven predefined policies</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Policy</th><th>What it is for</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>Default</code></td><td>The chain above</td></tr>
+          <tr><td><code>AllocationStrategy</code></td><td>Rebalancing onto your current allocation strategy after preferred instance types change</td></tr>
+          <tr><td><code>OldestLaunchTemplate</code></td><td>Phasing out a previous configuration: noncurrent templates first, then the oldest version of the current one</td></tr>
+          <tr><td><code>OldestLaunchConfiguration</code></td><td>The same, for groups still on launch configurations</td></tr>
+          <tr><td><code>ClosestToNextInstanceHour</code></td><td>Maximising hourly-billed instances</td></tr>
+          <tr><td><code>NewestInstance</code></td><td>Testing a new configuration without keeping it</td></tr>
+          <tr><td><code>OldestInstance</code></td><td>Gradually moving to a new instance type</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      <code>NewestInstance</code> has the most specific documented purpose of the seven:
+      <em>&ldquo;Terminate the newest instance in the group. This policy is useful when you're testing a
+      new launch configuration but don't want to keep it in production.&rdquo;</em> It is a policy for a
+      situation rather than a standing preference, which is worth remembering before leaving it set.
+    </p>
+
+    <h3>Lists have ordering rules</h3>
+    <p>
+      Policies combine into a list, evaluated in sequence, with two hard constraints:
+      <em>&ldquo;If you use the Default policy, it must be the last policy in the list.&rdquo;</em> And a
+      custom Lambda policy must be first. Both make sense &mdash; <code>Default</code> is a complete chain
+      ending in randomness, so nothing after it could ever run, and a custom policy is meant to narrow the
+      candidate set that the remaining policies then order.
+    </p>
+    <p>
+      One more console-versus-API divergence, which this series has now found in five separate features:
+      <em>&ldquo;You can't change the termination policy when you initially create an Auto Scaling group
+      in the Amazon EC2 Auto Scaling console. The default termination policy is used
+      automatically.&rdquo;</em>
+    </p>
+
+    <h3>What a custom policy actually receives</h3>
+    <p>
+      The Lambda gets a payload naming the group, a <code>CapacityToTerminate</code> breakdown per zone
+      and purchase option, an <code>Instances</code> list that Auto Scaling suggests, and a
+      <code>Cause</code> of <code>SCALE_IN</code>, <code>INSTANCE_REFRESH</code>,
+      <code>MAX_INSTANCE_LIFETIME</code> or <code>REBALANCE</code>.
+    </p>
+    <p>
+      That cause list is worth pausing on. The same function is consulted for the instance refresh of post
+      #124 and the maximum instance lifetime of post #126 &mdash; so a custom termination policy is a
+      hook into every replacement path in this series, not only into scale in.
+    </p>
+    <p>
+      It returns a list of instance IDs, and may return a different set than it was offered, or an empty
+      list. The important limits on what that achieves:
+    </p>
+    <ul>
+      <li>
+        <em>&ldquo;Returning an instance first in the response data does not guarantee its
+        termination.&rdquo;</em> Return more than are needed and the remaining policies in the list break
+        the tie.
+      </li>
+      <li>
+        <em>&ldquo;If your Lambda function returns no instances, this does not automatically prevent all
+        termination. Amazon EC2 Auto Scaling will still terminate instances that are considered unhealthy
+        by the Auto Scaling health checks, regardless of termination policies.&rdquo;</em>
+      </li>
+      <li>
+        <em>&ldquo;The number of instances provided in the input data is limited to 30,000
+        instances.&rdquo;</em> Beyond that the payload carries <code>"HasMoreInstances": true</code>.
+      </li>
+    </ul>
+
+    <h3>The retry behaviour is the part to design for</h3>
+    <p>
+      Returning an empty list is a legitimate answer meaning <em>not yet</em>, and the retry policy
+      differs by cause. For scale in, Auto Scaling keeps trying as long as desired capacity is below
+      current capacity &mdash; indefinitely, in other words. For an instance refresh:
+      <em>&ldquo;For instance refresh-based terminations, it keeps trying for an hour. After that, if it
+      continues to fail to terminate any instances, the instance refresh operation fails.&rdquo;</em>
+    </p>
+    <p>
+      Which produces the warning the page gives in as many words:
+      <em>&ldquo;Because your function is retried repeatedly, make sure to test and fix any permanent
+      errors in your code before using a Lambda function as a custom termination policy.&rdquo;</em> A bug
+      here is not one failed invocation; it is an invocation loop for as long as the group wants to shrink.
+    </p>
+
+    <h3>Two limits that will fail a deployment</h3>
+    <p>
+      <em>&ldquo;You cannot use a qualified ARN with the&rdquo;</em> <code>$LATEST</code> suffix &mdash;
+      attempting it is an error, not a warning. Use an unqualified ARN, or a version or alias. And
+      <em>&ldquo;Cross-account Lambda functions aren't supported. The Lambda function used as a custom
+      termination policy must be in the same AWS account as the Auto Scaling group.&rdquo;</em> Both are
+      the kind of thing discovered at <code>terraform apply</code> rather than at design time.
+    </p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <h3>Zonal balance outranking the policy is the correct priority</h3>
+    <p>
+      A group that honoured <code>OldestInstance</code> strictly would drift into zonal imbalance, and
+      zonal imbalance is an availability risk while terminating a slightly newer instance is not. AWS chose
+      the property that protects the workload over the property the operator named, and then documented
+      that it had done so. The design is right; the policy names are what mislead, because each one
+      describes its tie-break as though it were the whole decision.
+    </p>
+
+    <h3>Health as a gate rather than a criterion</h3>
+    <p>
+      Folding health into the policy would make it weighable &mdash; and therefore overridable by a policy
+      or a protection setting. Keeping it in front means an unhealthy instance is always terminable, which
+      is the one behaviour you never want configurable. It costs you the ability to say <em>keep this
+      broken instance for debugging</em>, and that is the right thing to lose.
+    </p>
+
+    <h3>Putting scale in on hold rather than falling back</h3>
+    <p>
+      When a custom policy overruns its two seconds, Auto Scaling could ignore it and apply the default
+      policy. Holding instead is the safer reading of intent: the function exists because the group's
+      owner has a rule about what may be terminated, and silently terminating by a different rule would
+      break the thing the function was written to guarantee. It is the right call and it is a failure mode
+      that needs an alarm, because its symptom is an absence.
+    </p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Relying on <code>OldestInstance</code> to retire the oldest instance</td>
+            <td>Do not, across zones</td>
+            <td>Zonal balance is evaluated first and can pick a newer one</td>
+          </tr>
+          <tr>
+            <td>Keeping a broken instance for investigation</td>
+            <td>Detach it from the group</td>
+            <td>Unhealthy instances bypass policies and protection alike</td>
+          </tr>
+          <tr>
+            <td>A custom Lambda policy's timeout</td>
+            <td>Set it under 2 seconds explicitly</td>
+            <td>Lambda's own default is 3, which is longer than the budget</td>
+          </tr>
+          <tr>
+            <td>A group whose capacity stops coming down</td>
+            <td>Check the custom policy's duration first</td>
+            <td>An overrun holds scale in rather than erroring</td>
+          </tr>
+          <tr>
+            <td>A policy list including <code>Default</code></td>
+            <td>Put it last; nothing after it runs</td>
+            <td>It is a complete chain ending in a random choice</td>
+          </tr>
+          <tr>
+            <td>Referencing the Lambda</td>
+            <td>Unqualified ARN, or a version or alias</td>
+            <td>A qualified ARN with <code>$LATEST</code> is rejected</td>
+          </tr>
+          <tr>
+            <td>Mixed instances groups</td>
+            <td>Reason about purchase option before anything else</td>
+            <td>Spot versus On-Demand is chosen before the zone</td>
+          </tr>
+          <tr>
+            <td>Setting a policy at group creation</td>
+            <td>Use the API, or edit afterwards</td>
+            <td>The console cannot set one at creation time</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The audit worth running</h3>
+    <ul>
+      <li>
+        Every group with a non-default termination policy, against its zonal distribution &mdash; an
+        imbalanced group is one where the policy is not deciding much.
+      </li>
+      <li>
+        Every custom termination policy Lambda, for a configured timeout above two seconds.
+      </li>
+      <li>
+        Every group with a custom policy, for a scaling policy that has been asking for scale in without
+        getting it.
+      </li>
+      <li>
+        Every policy list, for a <code>Default</code> entry that is not last and therefore makes
+        everything after it unreachable.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      That is nine posts on Amazon EC2 Auto Scaling, and the same shape has appeared in every one. A
+      setting has a name that states an outcome; the documentation describes a mechanism that produces
+      that outcome under conditions; and the gap between them is where the operational surprises live. The
+      health check grace period defaults differently by door. Rollback is unavailable on
+      <code>$Latest</code>. A maintenance policy's floor has three exceptions. A maximum lifetime does not
+      apply to a protected instance. Scale-in protection does not protect what is already running. And a
+      termination policy does not order the group.
+    </p>
+    <p>
+      None of those is a defect. Every one is a documented, defensible design decision, and in most cases
+      AWS states the consequence itself &mdash; this post's central finding is a sentence AWS wrote, not
+      one I inferred. What they have in common is that the name is a summary and the behaviour is in the
+      page, and a design reasoned from the name will be wrong in a way nothing reports.
+    </p>
+    <p>
+      The finding I would act on is zonal balance. It is the only one in the series that silently inverts
+      the thing you asked for: you select <code>OldestInstance</code> to retire old instances, and in an
+      imbalanced group it will terminate newer ones. Check the distribution before trusting the policy.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Reliability &mdash; Amazon EC2 Auto Scaling suspended processes: the eight processes you can suspend, which ones stop Auto Scaling doing anything useful, and why suspending one of them leaves the group unable to recover on its own.</p>
+    </div>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official AWS Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-termination-policies.html" target="_blank" rel="noopener">Configure termination policies for Amazon EC2 Auto Scaling &#8212; that zonal balance takes precedence over the termination policy and that newer instances may therefore be terminated before older ones, that unhealthy instances bypass policy evaluation, how the zone is selected and that it must contain at least one unprotected instance, the default policy's outdated-configuration sequence and billing-hour tie-break, the note that per-second billing makes that tie-break less beneficial, the random choice among equals, the extra purchase-option and allocation-strategy steps for mixed instances groups, and the definitions of all seven predefined policies</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/lambda-custom-termination-policy.html" target="_blank" rel="noopener">Create a custom termination policy with Lambda &#8212; the input payload and its <code>CapacityToTerminate</code>, <code>Instances</code> and <code>Cause</code> fields, the response shape and the empty-list case, that returning an instance first does not guarantee its termination, that returning nothing does not prevent unhealthy instances being terminated, the retry behaviour per cause and the one-hour instance refresh limit, the warning that the function is retried repeatedly, the two-second maximum run time against Lambda's three-second default and that an overrun holds scale in, the 30,000-instance input cap and <code>HasMoreInstances</code>, the single-function and first-in-list rules, the <code>$LATEST</code> rejection, and that cross-account functions are unsupported</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/custom-termination-policy.html" target="_blank" rel="noopener">Change the termination policy for an Auto Scaling group &#8212; that the console cannot set a termination policy at group creation, that policies can be combined into an ordered list, and the two ordering rules: <code>Default</code> last, a custom policy first</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/allocation-strategies.html" target="_blank" rel="noopener">Allocation strategies for Amazon EC2 Auto Scaling &#8212; further reading on the strategy the <code>AllocationStrategy</code> policy rebalances toward; no claims in this post are drawn from it</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-instance-protection.html" target="_blank" rel="noopener">Use instance scale-in protection to control instance termination &#8212; further reading, covered in the previous post, on the protection that removes an instance from the candidate set; no claims in this post are drawn from it</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/azure-weekly-intelligence-23-27-november-2026/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">Azure Weekly Intelligence #16 — 23-27 November 2026</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/aws-architecture-asg-termination-policies/';
+      this.page.identifier = 'aws-architecture-asg-termination-policies';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=bf6a32ba"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>
