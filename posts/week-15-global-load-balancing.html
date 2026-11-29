@@ -1,0 +1,449 @@
+---
+title: 'Week 15 — A WAF Guards One Door. The Backend Has Two.'
+date: '2026-11-29T16:00:00'
+labels:
+- GCP
+- Terraform
+- GCP Weekly Lab
+slug: week-15-global-load-balancing
+verified: '2026-11-29'
+verified_claims:
+  - claim: "A Cloud Armor backend security policy attaches to instance groups or to NEG types supported by the load balancer, and only edge security policies can be applied to backend buckets"
+    source: https://docs.cloud.google.com/armor/docs/security-policy-overview
+  - claim: "Cloud Armor protects serverless NEGs when traffic is routed through a load balancer"
+    source: https://docs.cloud.google.com/armor/docs/security-policy-overview
+  - claim: "GFE request traffic to instance group backends comes from 130.211.0.0/22 and 35.191.0.0/16, and IPv4 health checks come from 35.191.0.0/16"
+    source: https://docs.cloud.google.com/load-balancing/docs/https
+  - claim: "Without ingress rules allowing the probe ranges, the implied deny ingress firewall action blocks traffic and backends become unhealthy"
+    source: https://docs.cloud.google.com/load-balancing/docs/health-check-concepts
+  - claim: "CACHE_ALL_STATIC automatically caches successful responses with static content including CSS, JavaScript, web fonts, images, video, audio and PDF"
+    source: https://docs.cloud.google.com/cdn/docs/caching
+  - claim: "Other content types, such as HTML (text/html) and JSON (application/json), are not cached by default for successful responses"
+    source: https://docs.cloud.google.com/cdn/docs/caching
+---
+<div id="jk-post">
+
+<div class="post-header">
+  <div class="post-eyebrow">GCP Platform Engineering Lab &middot; Week 15 of 58</div>
+  <div class="post-title">A WAF guards one door. The backend has two.</div>
+  <div class="post-subtitle">The same request, sent two ways in the same second. One is refused with 403. The other is served with 200.</div>
+  <div class="post-meta">
+    <span>29 November 2026</span>
+    <span>Cloud Armor &middot; Global external ALB &middot; Cloud CDN &middot; Terraform</span>
+    <span>cost pending</span>
+  </div>
+</div>
+
+<div class="toc">
+  <h3>&#128203; In This Post</h3>
+  <ol>
+    <li><a href="#overview">Lab Overview</a></li>
+    <li><a href="#services">Cloud Services and Concepts</a></li>
+    <li><a href="#architecture">Architecture and Workflow</a></li>
+    <li><a href="#prerequisites">Prerequisites</a></li>
+    <li><a href="#implementation">Implementation</a></li>
+    <li><a href="#validation">Validation and Evidence</a></li>
+    <li><a href="#security-cost">Security and Cost</a></li>
+    <li><a href="#troubleshooting">Troubleshooting and Lessons</a></li>
+    <li><a href="#cleanup">Cleanup and Key Takeaways</a></li>
+  </ol>
+</div>
+
+<div class="section" id="overview">
+<h2 id="overview">Lab Overview</h2>
+
+<p>A security review goes well. There is a web application firewall in front
+of the service, it blocks SQL injection, and someone has a screenshot of the
+rule. The box gets ticked. Nobody asks what else can reach the machine the
+firewall is protecting &mdash; and on a cloud VM with a public address, the
+answer is everyone.</p>
+
+<p><strong>The problem.</strong> Cloud Armor is attached to a backend
+<em>service</em>. It inspects requests that arrive through the load balancer.
+A request that arrives any other way is not inspected, not logged, and not
+refused &mdash; not because the WAF is weak, but because the WAF is not there.</p>
+
+<p><strong>The objective.</strong> Build the protected architecture properly
+&mdash; a global external Application Load Balancer, a Cloud Armor policy with
+a preconfigured SQL injection rule, Cloud CDN &mdash; then send one identical
+request down both paths and record what each one returns.</p>
+
+<p><strong>Expected outcome.</strong> 403 through the load balancer and 200
+around it, with nothing else different. If the direct request is already
+failing, there is no bypass to close and the lab has measured nothing.</p>
+
+<p><strong>Deployment method.</strong> Terraform on HCP Terraform agents with
+no stored credentials; the workspace mints an OIDC token per run and exchanges
+it for a short-lived Google token. Built in Week 02.</p>
+
+<h3>What this gives app teams</h3>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Capability</th><th>Who consumes it</th><th>What it replaces</th><th>What it costs them</th></tr></thead>
+<tbody>
+<tr><td>A global anycast address, a cache and a WAF in front of their service</td><td>Any team shipping an external endpoint</td><td>Designing edge protection per team, and a ticket for every rule</td><td>Nothing to configure &mdash; the load balancer and the policy are platform-owned</td></tr>
+<tr><td>Evidence the protection cannot be walked around</td><td>Security review, audit</td><td>"The WAF is in front of it" on an architecture slide</td><td>One re-runnable command</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+
+<div class="section" id="services">
+<h2 id="services">Cloud Services and Concepts</h2>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Service</th><th>Purpose here</th><th>What it is</th></tr></thead>
+<tbody>
+<tr><td>Global external Application Load Balancer</td><td>The guarded front door</td><td>One anycast IP address announced from Google's edge worldwide. Requests land at the nearest Google Front End, which applies policy and then forwards to a backend. Built from four objects rather than one: a forwarding rule, a target proxy, a URL map and a backend service.</td></tr>
+<tr><td>Cloud Armor</td><td>The WAF under test</td><td>A security policy of ordered rules evaluated at the Google Front End, before a request reaches your backend. Rules can match on IP ranges, or on preconfigured expressions that encode the OWASP rulesets for injection, scripting and similar attacks.</td></tr>
+<tr><td>Cloud CDN</td><td>Caching, and an honesty check on it</td><td>A cache at Google's edge, turned on with one flag on the backend service. The cache mode decides what is eligible; the response headers are where you find out whether anything was.</td></tr>
+<tr><td>Managed instance group</td><td>The thing being protected</td><td>Identical VMs built from one instance template, which a backend service points at as a unit. Here, one e2-micro serving a page.</td></tr>
+<tr><td>Health check</td><td>Makes the backend eligible for traffic</td><td>A probe from Google's infrastructure. Until it passes, the backend service has no healthy backend and the load balancer answers 502.</td></tr>
+<tr><td>VPC firewall rule</td><td>The week's one variable</td><td>Decides which source ranges may reach port 80. Everything in the measurement is held constant except this.</td></tr>
+<tr><td>Terraform &amp; HCP Terraform</td><td>Declares it and applies it remotely</td><td>Infrastructure as code, run on hosted agents that authenticate per run through Workload Identity Federation, so no key is stored.</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>Where a WAF actually sits</h3>
+
+<p>Cloud Armor is not a property of a machine or of a network. It is attached
+to a <strong>backend service</strong> &mdash; the load balancer object naming
+which instance group serves traffic. Google's overview says a backend policy
+applies to <em>"instance groups"</em> or the NEG types the load balancer
+supports, and that Cloud Armor <em>"also protects serverless NEGs when traffic
+is routed through a load balancer."</em></p>
+
+<p>That last clause does a great deal of work and is easy to read past.
+Traffic routed through the load balancer is protected. Traffic reaching the
+backend any other way was never in scope &mdash; and a VM with an external IP
+address is another way.</p>
+
+</div>
+
+<div class="section" id="architecture">
+<h2 id="architecture">Architecture and Workflow</h2>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-15-global-load-balancing/docs/blog/week-15-architecture.svg" alt="Cloud Armor in front of a global external Application Load Balancer, which forwards through a firewall rule to a backend VM inside the hub VPC. A second arrow runs from anyone on the internet straight to the backend VM's own external IP, bypassing both Cloud Armor and the load balancer entirely." style="width:100%;height:auto">
+  <figcaption>Two paths to one machine. The upper one passes the WAF; the lower one does not exist on the architecture diagram anybody draws.</figcaption>
+</figure>
+
+<ol>
+<li>A Cloud Armor policy is created with one preconfigured SQL injection rule at <code>deny(403)</code> and a default allow beneath it.</li>
+<li>A one-instance managed instance group serves a page on port 80, keeping an external IP on purpose &mdash; that address is the subject of the week.</li>
+<li>A health check and a backend service are created; the policy and Cloud CDN both attach to the backend service.</li>
+<li>A URL map, target proxy, reserved global address and forwarding rule complete the load balancer.</li>
+<li>A firewall rule allows port 80 from <code>0.0.0.0/0</code>, so the second path exists to be measured before it is closed.</li>
+<li>The same attack-shaped request goes to the load balancer and to the VM's own address; both responses are recorded.</li>
+<li>The rule is narrowed to Google's load balancer and health-check ranges, both requests repeat, and the rule is widened again.</li>
+</ol>
+
+<h3>Design decisions worth stating</h3>
+
+<p><strong>The backend is a VM, and that was the second choice.</strong> The
+pattern every example shows is Cloud Run behind a serverless network endpoint
+group, and an organization policy from Week 03 refuses the public binding it
+requires. Weakening that control to make a lab work is the wrong trade &mdash;
+the full story is in Troubleshooting.</p>
+
+<p><strong>One rule, at its loosest sensitivity.</strong> The policy uses a
+single rule ID from <code>sqli-v33-stable</code> rather than the whole
+ruleset. It matches obvious injection and leaves ordinary traffic alone, which
+is what makes a single <code>curl</code> a fair test rather than a lucky one
+&mdash; the normal request has to come back 200 for the blocked one to mean
+anything.</p>
+
+<p><strong>HTTP, not HTTPS.</strong> A managed certificate needs DNS
+validation on a real domain, and the only one available serves a live site.
+Cloud Armor's position relative to the backend is identical on either port, so
+the finding is unaffected &mdash; a stated gap, not an oversight.</p>
+</div>
+
+<div class="section" id="prerequisites">
+<h2 id="prerequisites">Prerequisites</h2>
+
+<ul>
+<li>A project with Compute Engine enabled (Week 01).</li>
+<li>Keyless CI through Workload Identity Federation (Week 02). No permissions were added this week; Week 13's grants already covered the load balancer, the policy and the instance group.</li>
+<li>A VPC and a regional subnet (Week 04). This week creates no network.</li>
+<li>Awareness of Week 03's org policies &mdash; they rule out the Cloud Run design, and a VM without <code>enable-oslogin</code> and <code>block-project-ssh-keys</code> cannot be created at all.</li>
+</ul>
+</div>
+
+<div class="section" id="implementation">
+<h2 id="implementation">Implementation</h2>
+
+<h3>What was deployed</h3>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>What</th><th>How many</th><th>Its job</th></tr></thead>
+<tbody>
+<tr><td>Cloud Armor security policy</td><td>1</td><td>One SQLi rule at <code>deny(403)</code>, one default allow</td></tr>
+<tr><td>Instance template + managed instance group</td><td>1 + 1</td><td>One e2-micro serving a page on port 80, with its own external IP</td></tr>
+<tr><td>Health check</td><td>1</td><td>Makes the backend eligible for traffic</td></tr>
+<tr><td>Firewall rule</td><td>1</td><td>The week's one variable &mdash; who may reach port 80 directly</td></tr>
+<tr><td>Backend service</td><td>1</td><td><code>EXTERNAL_MANAGED</code> &mdash; the global ALB rather than the classic one; the policy and the CDN both attach here</td></tr>
+<tr><td>URL map, target HTTP proxy, global address, forwarding rule</td><td>4</td><td>The rest of the load balancer</td></tr>
+<tr><td>Service enablement</td><td>1</td><td><code>compute.googleapis.com</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<p>Eleven resources.</p>
+
+<h3>Step 1 &mdash; The policy, before anything it protects</h3>
+
+<pre><code class="language-hcl">resource "google_compute_security_policy" "waf" {
+  name = "wk15-waf"
+
+  rule {
+    action   = "deny(403)"
+    priority = 1000
+    match {
+      expr {
+        expression = "evaluatePreconfiguredExpr('sqli-v33-stable', ['owasp-crs-v030301-id942421-sqli'])"
+      }
+    }
+  }
+
+  rule {
+    action   = "allow"
+    priority = 2147483647
+    match {
+      versioned_expr = "SRC_IPS_V1"
+      config { src_ip_ranges = ["*"] }
+    }
+  }
+}</code></pre>
+
+<p>The second rule is the default, at the lowest possible priority. Excluding
+a rule ID from the preconfigured expression is how sensitivity is tuned; here
+it narrows the match to one obvious signature.</p>
+
+<h3>Step 2 &mdash; The backend service, where the policy actually attaches</h3>
+
+<pre><code class="language-hcl">resource "google_compute_backend_service" "app" {
+  name                  = "wk15-backend"
+  load_balancing_scheme = "EXTERNAL_MANAGED"
+  security_policy       = google_compute_security_policy.waf.id
+
+  enable_cdn = true
+  cdn_policy {
+    cache_mode = "CACHE_ALL_STATIC"
+    cache_key_policy {
+      include_host         = true
+      include_protocol     = true
+      include_query_string = true
+    }
+  }
+
+  health_checks = [google_compute_health_check.app.id]
+  port_name     = "http"
+
+  backend {
+    group          = google_compute_instance_group_manager.app.instance_group
+    balancing_mode = "UTILIZATION"
+  }
+}</code></pre>
+
+<p><code>security_policy</code> is one line on this object, and it is the
+entire scope of the protection.</p>
+
+<h3>Step 3 &mdash; Deploy it</h3>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-15-global-load-balancing/docs/blog/screenshots/01-hcp-apply.png" alt="HCP Terraform run list for the gcp-week-15 workspace, showing the applied run that created the stack along with the earlier runs that errored" style="width:100%;height:auto">
+  <figcaption>Eleven resources, applied. The earlier errored runs are the Cloud Run design failing on an org policy &mdash; in Troubleshooting below.</figcaption>
+</figure>
+
+<p><strong>Validation:</strong> the load balancer answers 502 for the first
+few minutes. That is the health check not having passed yet, not a
+misconfiguration. Wait for a 200 before measuring anything.</p>
+
+<h3>Step 4 &mdash; The WAF works on the path it guards</h3>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-15-global-load-balancing/docs/blog/screenshots/02-blocked-via-lb.png" alt="Terminal output showing the three measurements with the firewall open: through the load balancer the attack returns 403, a normal request returns 200, and the direct request returns 200" style="width:100%;height:auto">
+  <figcaption>403 for the attack, 200 for ordinary traffic. The WAF is doing its job on the path it can see.</figcaption>
+</figure>
+
+<p><strong>Validation:</strong> both numbers are needed. A policy that
+returned 403 to everything would also produce a 403 here and would be broken,
+not protective.</p>
+
+<h3>Step 5 &mdash; The same request, sent around it</h3>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-15-global-load-balancing/docs/blog/screenshots/03-bypass-direct.png" alt="Terminal output showing the identical SQL injection request returning 403 when sent to the load balancer address and 200 when sent to the backend VM's own external IP address" style="width:100%;height:auto">
+  <figcaption>Identical request, two addresses, same second. 403 where Cloud Armor sits; 200 where it does not.</figcaption>
+</figure>
+
+<h3>Step 6 &mdash; Is the cache caching?</h3>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-15-global-load-balancing/docs/blog/screenshots/04-cache-hit.png" alt="Response headers from two identical requests through the load balancer, showing HTTP 200, content-type text/html and via 1.1 google, with no age header and no cache-control header on either response" style="width:100%;height:auto">
+  <figcaption>No <code>age</code>, no <code>cache-control</code>. Cloud CDN is enabled on this backend service and is caching nothing &mdash; correctly.</figcaption>
+</figure>
+
+<p><strong>Validation:</strong> the figure plan asked whether the cache was
+"on and measurable, not asserted". The answer was no, and the slot was kept
+rather than quietly retired.</p>
+</div>
+
+<div class="section" id="validation">
+<h2 id="validation">Validation and Evidence</h2>
+
+<h3>The experiment</h3>
+
+<p>One request &mdash; <code>/?id=1' OR '1'='1</code> &mdash; sent three ways,
+with the firewall rule's source ranges as the only variable. The script aborts
+before changing anything unless the load balancer returns 403 and the direct
+request returns 200, so a broken deployment cannot be written up as a finding,
+and it widens the rule again in a trap on every exit path.</p>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-15-global-load-balancing/docs/blog/screenshots/05-bypass-closed.png" alt="Terminal output after narrowing the firewall rule to Google's load balancer ranges: through the load balancer the attack still returns 403 and a normal request still returns 200, while the direct request now returns 000" style="width:100%;height:auto">
+  <figcaption>One rule narrowed. Both load-balanced paths unchanged; the direct one no longer opens a connection.</figcaption>
+</figure>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Test</th><th>Expected result</th><th>Actual result</th><th>Status</th></tr></thead>
+<tbody>
+<tr><td>Attack through the load balancer, firewall open</td><td>403 from Cloud Armor</td><td><strong>403</strong></td><td>Pass</td></tr>
+<tr><td>Ordinary request through the load balancer</td><td>200</td><td><strong>200</strong></td><td>Pass</td></tr>
+<tr><td>Same attack straight to the backend</td><td>200 &mdash; the bypass</td><td><strong>200</strong></td><td>Pass</td></tr>
+<tr><td>Attack through the load balancer, firewall narrowed</td><td>403, unchanged</td><td>403</td><td>Pass</td></tr>
+<tr><td>Ordinary request, firewall narrowed</td><td>200, unchanged</td><td>200</td><td>Pass</td></tr>
+<tr><td>Same attack straight to the backend, firewall narrowed</td><td>no connection</td><td><strong>000</strong></td><td>Pass</td></tr>
+<tr><td>All three, firewall reopened</td><td>back to 403 / 200 / 200</td><td>403 / 200 / 200</td><td>Pass</td></tr>
+<tr><td>Cloud CDN serving a cached response</td><td>an <code>age</code> header on the second request</td><td><strong>no <code>age</code>, no <code>cache-control</code></strong></td><td>Measured &mdash; and the answer was no</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><strong>What the status codes prove.</strong> <code>403</code> is Cloud
+Armor refusing a request it inspected; <code>200</code> is the backend serving
+it; <code>000</code> is curl reporting a connection that never opened. Rows
+one and three are the same request in the same second, and the only
+difference is the address it was sent to. <a href="https://github.com/katta698/GCP-Platform-Engineering-Lab/blob/main/week-15-global-load-balancing/docs/bypass.json">The raw measurement</a> and <a href="https://github.com/katta698/GCP-Platform-Engineering-Lab/tree/main/week-15-global-load-balancing/docs/evidence">the script's full output</a> are committed.</p>
+
+<p><strong>Two honest limits.</strong> There is no separate
+resource-existence validation script this week; the measurement script carries
+the assertions that matter, but a reader reproducing the lab gets less than
+the previous week offered. And the firewall narrowing demonstrates the fix
+rather than being it &mdash; see Security.</p>
+</div>
+
+<div class="section" id="security-cost">
+<h2 id="security-cost">Security and Cost</h2>
+
+<h3>Security</h3>
+
+<ul>
+<li><strong>The real fix is not the firewall rule.</strong> It is not giving the backend an external address in the first place. A VM behind a load balancer needs no public IP, and without one the second door does not exist to be closed. The firewall narrowing is how this lab makes the point visible and reversible; it is not the production design.</li>
+<li><strong>Narrowing to <code>130.211.0.0/22</code> and <code>35.191.0.0/16</code> is what "only reachable through the load balancer" means in practice.</strong> Those are the ranges Google Front Ends and IPv4 health checks arrive from. Without ingress rules allowing them, <em>"the implied deny ingress firewall action blocks traffic, causing your backends to be unhealthy."</em></li>
+<li><strong>An organization policy refused the vendor's reference architecture, and that was the right outcome.</strong> <code>iam.allowedPolicyMemberDomains</code> blocked a public <code>allUsers</code> binding. The design changed; the control did not.</li>
+<li><strong>One rule is not a WAF configuration.</strong> Production runs the full preconfigured rulesets in preview mode first and tunes from the request logs. Nothing here consumes Cloud Armor's logs, and nothing here rate-limits.</li>
+<li><strong>No service account keys</strong>, and the VM carries <code>enable-oslogin</code> and <code>block-project-ssh-keys</code> because the organization's policies refuse to create it otherwise.</li>
+</ul>
+
+<h3>Cost</h3>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Item</th><th>Rate, read 28 November</th><th>This run</th></tr></thead>
+<tbody>
+<tr><td>Global forwarding rule</td><td>$0.025 / hour, first five</td><td>~25 minutes</td></tr>
+<tr><td>Cloud Armor policy</td><td>$0.006849 / hour (~$5 / month)</td><td>~25 minutes</td></tr>
+<tr><td>Cloud Armor rules</td><td>$0.001370 / hour each (~$1 / month)</td><td>2 rules</td></tr>
+<tr><td>Cloud Armor requests</td><td>$0.75 per million</td><td>a handful</td></tr>
+<tr><td>Load balancer data processing</td><td>$0.008 / GiB</td><td>negligible</td></tr>
+<tr><td>Backend VM</td><td>e2-micro, us-central1</td><td>free tier</td></tr>
+<tr><td>Cloud CDN</td><td>cache fill and egress</td><td>$0 &mdash; nothing was cached</td></tr>
+</tbody>
+</table>
+</div>
+
+<p class="note"><strong>Measured cost: not yet read.</strong> Those are rate
+card figures, not a bill. The billing export is read the day <em>after</em>
+teardown, because Week 13's returned two different totals forty minutes apart
+on the day of the deploy. This section is updated with the actual charge when
+it posts. A rate card multiplied by a stopwatch is an estimate, not a
+measurement.</p>
+</div>
+
+<div class="section" id="troubleshooting">
+<h2 id="troubleshooting">Troubleshooting and Lessons</h2>
+
+<h3>An org policy refused the architecture everyone draws</h3>
+
+<p><strong>Problem:</strong> the Cloud Run backend failed with <em>Error 400:
+One or more users named in the policy do not belong to a permitted customer,
+perhaps due to an organization policy.</em><br>
+<strong>Root cause:</strong> a serverless NEG needs <code>allUsers</code> as a
+Cloud Run invoker so the load balancer's own requests are served.
+<code>iam.allowedPolicyMemberDomains</code>, set org-wide in Week 03, refuses
+any principal outside the customer's domain &mdash; including
+<code>allUsers</code>.<br>
+<strong>Resolution:</strong> move the backend to a managed instance group.<br>
+<strong>Lesson:</strong> this failure is worse than it looks, because the
+obvious workaround destroys the experiment. Leave the service requiring
+authentication and <em>both</em> paths return 403 &mdash; the lab would appear
+to pass while measuring nothing. A control that blocks a design is visible; a
+control that quietly makes your test tautological is not.</p>
+
+<h3>The cache that was on and caching nothing</h3>
+
+<p><strong>Problem:</strong> Cloud CDN enabled, two identical requests, no
+<code>age</code> header on either.<br>
+<strong>Root cause:</strong> <code>CACHE_ALL_STATIC</code> covers static media
+and web assets. HTML and JSON <em>"are not cached by default for successful
+responses"</em>, and the backend serves <code>text/html</code> with no
+<code>Cache-Control</code>.<br>
+<strong>Resolution:</strong> none needed &mdash; the behaviour is correct.
+Caching HTML requires the origin to say so explicitly, and doing that
+carelessly is how user-specific pages end up served to other users.<br>
+<strong>Lesson:</strong> a feature flag reports what you configured, never
+what happened. The response headers are the only place the difference shows
+up, and they cost one <code>curl -I</code> to read.</p>
+</div>
+
+<div class="section" id="cleanup">
+<h2 id="cleanup">Cleanup and Key Takeaways</h2>
+
+<h3>Cleanup</h3>
+
+<p><code>terraform destroy</code> removes all eleven resources with no manual
+step. The VPC and subnet belong to Week 04 and are deliberately left alone.
+Verified afterwards by sweeping Cloud Asset Inventory across the organization
+for fifteen billable resource types and finding none &mdash; a sweep that
+fails loudly when it cannot see, rather than reporting good news while
+blind.</p>
+
+<h3>Key takeaways</h3>
+
+<ul>
+<li><strong>A WAF protects a path, not a resource.</strong> Cloud Armor is attached to a backend service and inspects what arrives through the load balancer. Everything else reaches the backend uninspected.</li>
+<li><strong>The architecture diagram is not the attack surface.</strong> Nobody draws the arrow that goes straight to the VM's own address, and that is exactly the arrow that was served 200.</li>
+<li><strong>Closing it is one rule or no public IP</strong> &mdash; and the second is the real answer. A backend behind a load balancer does not need an external address at all.</li>
+<li><strong>Enabling a cache is not caching.</strong> <code>CACHE_ALL_STATIC</code> does not cache HTML, and only the response headers will tell you.</li>
+<li><strong>A guardrail that blocks your design may be protecting your measurement too.</strong> Working around the org policy here would have produced a lab that passed every check and proved nothing.</li>
+</ul>
+
+<h3>References</h3>
+
+<ul>
+<li><a href="https://docs.cloud.google.com/armor/docs/security-policy-overview">Cloud Armor security policy overview</a> &mdash; what a backend policy attaches to, and what it therefore does not see</li>
+<li><a href="https://docs.cloud.google.com/load-balancing/docs/https">External Application Load Balancer overview</a> &mdash; the GFE and health-check source ranges</li>
+<li><a href="https://docs.cloud.google.com/load-balancing/docs/health-check-concepts">Health check concepts</a> &mdash; probe ranges and the implied deny that makes a backend unhealthy</li>
+<li><a href="https://docs.cloud.google.com/cdn/docs/caching">Cloud CDN caching overview</a> &mdash; what each cache mode makes eligible</li>
+<li><a href="https://github.com/katta698/GCP-Platform-Engineering-Lab/tree/main/week-15-global-load-balancing">week-15-global-load-balancing</a> &mdash; Terraform, the measurement script, the raw results and the lab guide</li>
+</ul>
+</div>
+
+</div>
