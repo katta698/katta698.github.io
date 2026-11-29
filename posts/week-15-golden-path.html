@@ -1,0 +1,390 @@
+---
+title: 'Week 15 — The Golden Path: 64 Seconds From Push to Running, With No Credential Anywhere'
+date: '2026-11-29T18:00:00'
+labels:
+- Azure
+- Terraform
+- Azure Weekly Lab
+slug: week-15-golden-path
+verified: '2026-11-29'
+verified_claims:
+  - claim: "In the Consumption plan the first 180,000 vCPU-seconds, 360,000 GiB-seconds and 2 million HTTP requests are free each calendar month per subscription, and when a revision is scaled to zero replicas no resource consumption charges are incurred"
+    source: "https://learn.microsoft.com/en-us/azure/container-apps/billing"
+  - claim: "Features such as private endpoints and planned maintenance are subject to a Dedicated Plan Management charge regardless of whether you use the Consumption or Dedicated plans"
+    source: "https://learn.microsoft.com/en-us/azure/container-apps/billing"
+  - claim: "Basic registries have Microsoft Entra authentication integration and repository-scoped permissions with Microsoft Entra role assignments, with 10 GiB included storage; private link with private endpoints and anonymous pull access are not available on Basic"
+    source: "https://learn.microsoft.com/en-us/azure/container-registry/container-registry-skus"
+  - claim: "A container app can pull images from a private Azure Container Registry using a user-assigned or system-assigned managed identity, Microsoft recommends using a user-assigned managed identity where possible, and the registry must allow ARM audience tokens for managed identity pulls to work"
+    source: "https://learn.microsoft.com/en-us/azure/container-apps/managed-identity-image-pull"
+  - claim: "The Basic Registry Unit meter is priced at 0.16660 per day"
+    source: "https://prices.azure.com/api/retail/prices"
+---
+<div id="jk-post">
+
+<div class="meta">
+  <span class="stack-badge">Container Apps</span>
+  <span class="stack-badge">Container Registry</span>
+  <span class="stack-badge">GitHub Actions OIDC</span>
+  <span class="stack-badge">Managed Identity</span>
+  <span class="stack-badge">Terraform</span>
+</div>
+
+<div class="post-eyebrow">Azure Platform Engineering Lab &middot; Week 15 of 52</div>
+
+<h1>Week 15 &mdash; The Golden Path: 64 Seconds From Push to Running, With No Credential Anywhere</h1>
+
+<p class="post-subtitle">Three handoffs between a commit and a running
+container normally carry three credentials. This week removes all of them, and
+the proof is not that the pipeline works &mdash; it is that the easy credential
+no longer exists.</p>
+
+<h2>&#128203; In This Post</h2>
+<ul>
+  <li><a href="#overview">Lab Overview</a></li>
+  <li><a href="#services">Cloud Services and Concepts</a></li>
+  <li><a href="#architecture">Architecture and Workflow</a></li>
+  <li><a href="#prerequisites">Prerequisites</a></li>
+  <li><a href="#implementation">Implementation</a></li>
+  <li><a href="#validation">Validation and Evidence</a></li>
+  <li><a href="#security-cost">Security and Cost</a></li>
+  <li><a href="#troubleshooting">Troubleshooting and Lessons</a></li>
+  <li><a href="#cleanup">Cleanup and Key Takeaways</a></li>
+</ul>
+
+<h2 id="overview">Lab Overview</h2>
+
+<p><strong>The problem.</strong> "Developers should self-serve" usually means a
+pipeline somebody wired up once, and that pipeline holds credentials: a service
+principal secret in repository secrets, a registry password in a login step,
+registry credentials in the application's own configuration. Each is a
+long-lived string that has to be stored, rotated and eventually explained to an
+auditor.</p>
+
+<p><strong>The objective.</strong> Build the path from commit to running
+container so that no credential exists at any of those three handoffs, measure
+how long the path takes, and &mdash; the part that actually matters &mdash;
+prove the alternative is closed rather than merely unused.</p>
+
+<p><strong>The outcome.</strong> Twelve Terraform resources, nine validation
+checks passing, and <strong>64 seconds</strong> from <code>git push</code> to
+the new content being served. The registry's admin account does not exist, so
+there is no password for a pipeline to hold.</p>
+
+<h2 id="services">Cloud Services and Concepts</h2>
+
+<table>
+<thead><tr><th>Service</th><th>Purpose here</th><th>What it is</th></tr></thead>
+<tbody>
+<tr><td><strong>Azure Container Registry (Basic)</strong></td>
+    <td>Stores the image the pipeline builds</td>
+    <td>A private registry. Basic includes 10 GiB and supports Entra authentication; it bills a flat daily rate for existing</td></tr>
+<tr><td><strong>Azure Container Apps (Consumption)</strong></td>
+    <td>Runs the image and gives it an HTTPS endpoint</td>
+    <td>Serverless containers billed per vCPU-second and per request, with a monthly free grant and no charge at zero replicas</td></tr>
+<tr><td><strong>Federated identity credential</strong></td>
+    <td>Lets GitHub authenticate without a stored secret</td>
+    <td>A trust rule on an Entra app registration: "accept a token from GitHub, for this repository, on this branch". No password exists to leak</td></tr>
+<tr><td><strong>User-assigned managed identity</strong></td>
+    <td>Lets the running app pull its own image</td>
+    <td>An Azure identity with no credential attached, granted only <code>AcrPull</code></td></tr>
+<tr><td><strong>Repository variables</strong></td>
+    <td>Carry the client, tenant and subscription IDs</td>
+    <td>Not secrets. A client ID grants nothing without a token Entra will mint only for this repo and branch</td></tr>
+</tbody>
+</table>
+
+<p><strong>One distinction worth making early.</strong> A <em>secret</em> is
+something you hold that proves who you are. A <em>token</em> is something issued
+to you, on the spot, because of what you already are. Everything in this week
+replaces the first with the second.</p>
+
+<h2 id="architecture">Architecture and Workflow</h2>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-15-golden-path/docs/blog/diagrams/week-15-architecture.svg" alt="Architecture diagram. On the left, a GitHub Actions workflow. On the right, an Azure boundary containing Microsoft Entra ID, an Azure Container Registry on the Basic tier with its admin account disabled, and the orders container app with a user-assigned managed identity attached. The workflow authenticates to Entra with a federated OIDC token minted per run for this repository and branch, holding no stored secret. It pushes the image it built to the registry using that same token, so no registry username or password is involved. The running container app pulls its image from the registry as its own managed identity, which holds only the AcrPull role, so the application cannot publish images." style="width:100%;max-width:900px" />
+  <figcaption><strong>Three arrows, no credentials.</strong> The app can pull
+  but not push; the pipeline can push but is not the app.</figcaption>
+</figure>
+
+<ol>
+  <li>A developer pushes a change under <code>app/</code>.</li>
+  <li>GitHub mints an OIDC token naming this repository and branch, and
+      <code>azure/login</code> exchanges it with Entra.</li>
+  <li><code>az acr login</code> exchanges that same token for a registry
+      refresh token &mdash; no <code>docker login</code> with a password.</li>
+  <li>The image is built with the commit SHA baked into the page it serves,
+      and pushed.</li>
+  <li><code>az containerapp update</code> points the app at the new tag.</li>
+  <li>The app pulls that image <em>as its own managed identity</em> and the new
+      revision starts serving.</li>
+</ol>
+
+<p><strong>Three design decisions.</strong></p>
+
+<p><em>Two identities, not one.</em> The application's identity holds
+<code>AcrPull</code> and nothing else; the pipeline's holds
+<code>AcrPush</code> and Contributor on one container app. Collapsing them
+would mean anything that could read the running app's token could also publish
+images to the registry.</p>
+
+<p><em>Terraform does not own the image.</em> The app is created pointing at a
+bootstrap image, and <code>ignore_changes</code> on that field hands it to the
+pipeline. Without it every <code>terraform apply</code> would revert the app and
+the two systems would fight over one field forever. Platform owns the shell;
+the pipeline owns what runs in it.</p>
+
+<p><em>The CI role is scoped to the single app</em>, not to the resource group.
+Its job is to change an image, not to create resources next to one.</p>
+
+<h2 id="prerequisites">Prerequisites</h2>
+
+<ul>
+  <li>An Azure subscription where you hold <strong>Owner</strong>, and a tenant
+      where you can create an app registration.</li>
+  <li>Resource providers: <code>Microsoft.App</code>,
+      <code>Microsoft.ContainerRegistry</code>,
+      <code>Microsoft.OperationalInsights</code>,
+      <code>Microsoft.ManagedIdentity</code>.</li>
+  <li>Terraform <code>&gt;= 1.10</code>, <code>azurerm ~&gt; 5.2</code>,
+      <code>azuread ~&gt; 3.0</code>, GitHub CLI.</li>
+  <li>A GitHub repository you can set <em>variables</em> on. No secrets are
+      needed, which is the point.</li>
+  <li><strong>Cross-week dependency, and a correction.</strong> Week 08's Log
+      Analytics workspace was recorded as staying up; it is gone. This week
+      creates its own, and would have had to anyway &mdash; see
+      Troubleshooting.</li>
+</ul>
+
+<h2 id="implementation">Implementation</h2>
+
+<h3>1. Enumerate what can bill, before deploying</h3>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-15-golden-path/docs/blog/screenshots/01-price-check.png" alt="Terminal card showing the price check for week 15 listing flat recurring meters including Basic Registry Unit at 0.1666 per day and three Container Apps meters at 0.10 per hour, all acknowledged in meters.json" style="width:100%" />
+  <figcaption>The registry is the standing charge. The three $0.10/hour lines
+  are the trap.</figcaption>
+</figure>
+
+<h3>2. Build the platform, with no admin account on the registry</h3>
+
+<pre><code class="language-hcl">resource "azurerm_container_registry" "acr" {
+  name          = "acrwk15devscus001"
+  sku           = "Basic"
+  admin_enabled = false        # half the claim, not a hardening detail
+}
+
+resource "azurerm_container_app" "app" {
+  # ...
+  registry {
+    server   = azurerm_container_registry.acr.login_server
+    identity = azurerm_user_assigned_identity.app.id   # no username, no password
+  }
+
+  lifecycle {
+    ignore_changes = [template[0].container[0].image]  # the pipeline owns this
+  }
+}</code></pre>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-15-golden-path/docs/blog/screenshots/02-terraform-apply.png" alt="Terminal card showing terraform apply for week 15 in two passes: twelve resources planned, nine created before the provider rejected the container app environment because logs_destination was not set, then a second apply adding the remaining three resources with Apply complete" style="width:100%" />
+  <figcaption>Two passes. The provider refused the environment until
+  <code>logs_destination</code> was stated alongside the workspace ID.</figcaption>
+</figure>
+
+<h3>3. Trust GitHub, without giving it anything to hold</h3>
+
+<pre><code class="language-hcl">resource "azuread_application_federated_identity_credential" "branch" {
+  application_id = azuread_application.ci.id
+  audiences      = ["api://AzureADTokenExchange"]
+  issuer         = "https://token.actions.githubusercontent.com"
+  subject        = var.federated_subject   # built from GitHub's own IDs
+}</code></pre>
+
+<p>There is no <code>azuread_application_password</code> in that file and there
+is not meant to be.</p>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-15-golden-path/docs/blog/screenshots/03-no-admin-no-secrets.png" alt="Terminal card showing the registry with adminUserEnabled false on the Basic tier, an empty gh secret list for the repository, and three repository variables for client ID, subscription ID and tenant ID" style="width:100%" />
+  <figcaption>No admin account on the registry, no Actions secrets in the repo
+  &mdash; three variables, none of them a credential.</figcaption>
+</figure>
+
+<h3>4. Push a commit and let the path run</h3>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-15-golden-path/docs/blog/screenshots/04-workflow-run.png" alt="GitHub Actions run page showing the Golden path workflow triggered by a push on main from commit 317e8ed, status Success, total duration 41 seconds, with a single deploy job taking 37 seconds" style="width:100%" />
+  <figcaption>Triggered by the push, not by hand: 41 seconds in GitHub, of
+  which the deploy job is 37.</figcaption>
+</figure>
+
+<h2 id="validation">Validation and Evidence</h2>
+
+<table>
+<thead><tr><th>Test</th><th>Expected</th><th>Actual</th><th>Status</th></tr></thead>
+<tbody>
+<tr><td>Registry on Basic</td><td><code>Basic</code></td><td><code>Basic</code>, $0.1666/day</td><td>Pass</td></tr>
+<tr><td>Registry admin account disabled</td><td><code>false</code></td><td><code>false</code></td><td>Pass</td></tr>
+<tr><td>App identity holds AcrPull</td><td>one assignment</td><td><code>AcrPull</code></td><td>Pass</td></tr>
+<tr><td>App pulls by identity, no username</td><td>username empty</td><td>identity set, <code>username: ""</code></td><td>Pass</td></tr>
+<tr><td>CI app has no secrets</td><td>0 passwords, 1 federated</td><td>secrets=0, federated=1</td><td>Pass</td></tr>
+<tr><td>Repository holds no Actions secrets</td><td>0</td><td>0</td><td>Pass</td></tr>
+<tr><td><strong>Revision serves a pipeline-built image</strong></td><td>the pushed tag</td><td><code>orders:317e8ed</code></td><td>Pass</td></tr>
+<tr><td><strong>Page names its build commit</strong></td><td>the pushed SHA</td><td><code>build: 317e8ed</code></td><td>Pass</td></tr>
+<tr><td><strong>Admin credentials cannot be retrieved</strong></td><td>refused</td><td>refused</td><td>Pass</td></tr>
+</tbody>
+</table>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-15-golden-path/docs/blog/screenshots/05-revision-live.png" alt="Terminal card showing the container app running image orders colon 317e8ed, the matching registry digest, the served page reading build 317e8ed and deployed by a push with no human in the loop, and the app's registry configuration with an identity set and an empty username" style="width:100%" />
+  <figcaption>Push at 14:24:52Z, new content at 14:25:56Z. The commit, the tag
+  and the served page are one chain.</figcaption>
+</figure>
+
+<p><strong>What that measures, precisely.</strong> 64 seconds is wall-clock from
+<code>git push</code> to the endpoint returning the new page, including the
+runner starting, a container build, a registry push and a revision rollout. It
+is one sample on a tiny image; a real application's build dominates it.</p>
+
+<h3>The control</h3>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-15-golden-path/docs/blog/screenshots/06-admin-login-refused.png" alt="Terminal card showing az acr credential show refusing with an instruction to enable admin first, and a docker login with the admin username being refused as unauthorized by the registry" style="width:100%" />
+  <figcaption>The pipeline working shows one door opens. This shows the other
+  is shut.</figcaption>
+</figure>
+
+<p>A pipeline that succeeds while the admin account is still enabled has
+demonstrated that <em>one of two</em> available doors was used. The demo looks
+identical either way. Only the refusal distinguishes them.</p>
+
+<h2 id="security-cost">Security and Cost</h2>
+
+<p><strong>What is closed.</strong> No stored secret authenticates GitHub to
+Azure, no registry password exists, and the application holds only
+<code>AcrPull</code> &mdash; it can run an image but cannot publish one. The
+federated credential names one repository and one branch, so a fork or another
+branch cannot assume the identity.</p>
+
+<p><strong>What production adds.</strong> Image provenance: nothing here signs
+the image or records what went into it, so "the pipeline built it" is an
+assertion about a mutable tag. A real golden path attaches an SBOM and a
+signature at build and verifies them at deploy. Also a retention policy on the
+registry &mdash; untagged manifests accumulate and bill beyond the included
+10 GiB, and that policy is a Premium feature.</p>
+
+<p><strong>Cost, and it inverts the previous week.</strong> Week 14's risk was
+per-hour compute bounded only by a clock. This week has exactly one standing
+charge:</p>
+
+<table>
+<thead><tr><th>Component</th><th>Rate</th></tr></thead>
+<tbody>
+<tr><td>Container Registry, Basic</td><td><strong>$0.1666/day</strong>, flat</td></tr>
+<tr><td>Container Apps, Consumption</td><td>$0.00 here &mdash; inside the monthly free grant, and zero at zero replicas</td></tr>
+<tr><td>Log Analytics</td><td>capped at 0.5 GB/day in Terraform</td></tr>
+</tbody>
+</table>
+
+<p>The registry bills because it <em>exists</em>, not because an image is pushed
+or pulled &mdash; and about $5 a month is small enough never to be noticed on an
+invoice, which makes a missed teardown worse here than somewhere expensive.
+<strong>Charges to 29 November: $0.0457.</strong> The final measured figure is
+read from the bill a day after teardown and this post is updated then.</p>
+
+<p><strong>The $72/month mistake available this week.</strong> Three meters sit
+at $0.10/hour. A Consumption-only environment pays none of them &mdash; but
+Microsoft's billing page states that private endpoints and planned maintenance
+attract the Dedicated plan management charge <em>regardless of plan</em>. So
+keeping this environment public is a costed decision, and private networking
+belongs to its own week.</p>
+
+<h2 id="troubleshooting">Troubleshooting and Lessons</h2>
+
+<p><strong>GitHub refused the workflow as possibly malicious.</strong></p>
+<ul>
+  <li><em>Problem.</em> Every run, push and manual alike, completed in under a
+      second with <code>action_required</code> and zero jobs.</li>
+  <li><em>Root cause.</em> A step printed <code>${{ toJSON(secrets) }}</code>
+      through a shell command to show the context was empty. That is the shape
+      used to exfiltrate secrets, and a scanner cannot distinguish a
+      demonstration from the real thing.</li>
+  <li><em>Resolution.</em> Removed. Absence is proved from outside, by asking
+      GitHub for the repository's secret list.</li>
+  <li><em>Lesson.</em> It was also wrong on its own terms: had a secret
+      existed, that expression would have expanded its value onto a command
+      line. Demonstrating the absence of a credential must not use the
+      technique for stealing one.</li>
+</ul>
+
+<p><strong><code>AADSTS700213</code>, and a check that asked the wrong
+question.</strong></p>
+<ul>
+  <li><em>Problem.</em> Login failed: <em>no matching federated identity record
+      found for presented assertion subject</em>.</li>
+  <li><em>Root cause.</em> GitHub sends an immutable subject carrying numeric
+      IDs &mdash;
+      <code>repo:owner@63027619/repo@1342954118:ref:refs/heads/main</code> &mdash;
+      not the documented <code>repo:owner/name</code> form. The deploy script
+      had checked whether a <em>custom</em> subject claim was configured, found
+      none, and concluded the documented form applied.</li>
+  <li><em>Resolution.</em> The subject is now <strong>built</strong> from
+      <code>gh api users/&lt;owner&gt; .id</code> and
+      <code>gh api repos/&lt;repo&gt; .id</code>, and the script refuses to
+      guess if either lookup fails.</li>
+  <li><em>Lesson.</em> The default <em>is</em> the immutable form, so the
+      absence of a customisation proved nothing. A check that returns
+      reassurance from the wrong question is worse than no check.</li>
+</ul>
+
+<p><strong>The provider refuses a workspace ID on its own.</strong>
+<code>log_analytics_workspace_id</code> can only be set when
+<code>logs_destination</code> is also set. That error also settled a
+cross-week question: this destination authenticates with the workspace's shared
+key, so week 08's workspace &mdash; built with local authentication disabled
+&mdash; could never have been reused here.</p>
+
+<p><strong>The teardown reported Azure empty while an identity was still
+live.</strong> <code>terraform destroy</code> hit
+<code>Directory_ConcurrencyViolation</code> removing the federated credential
+and exited 1. Every Azure resource count was zero; the Entra app registration
+was not, because it lives in the tenant rather than the resource group. A
+cleanup that trusted its own exit code, or counted only inside the group, would
+have called it finished.</p>
+
+<h2 id="cleanup">Cleanup and Key Takeaways</h2>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-15-golden-path/docs/blog/screenshots/07-teardown.png" alt="Terminal card showing the week 15 teardown: all Azure counts zero but CI app registrations at one, the Directory ConcurrencyViolation error from terraform destroy, a retry destroying two resources, and a final run with every count including app registrations at zero" style="width:100%" />
+  <figcaption>The first attempt looked clean from inside the resource group.
+  It was not.</figcaption>
+</figure>
+
+<p><strong>Takeaways.</strong></p>
+<ol>
+  <li><strong>Prove the door is shut, not that a key works.</strong> The
+      pipeline succeeding says nothing about credentials until the admin
+      account is gone.</li>
+  <li><strong>Split the identities.</strong> Pull and push are different
+      privileges; one identity for both hands a running workload the ability to
+      publish.</li>
+  <li><strong>Decide who owns the image field.</strong> Terraform owning the
+      platform and the pipeline owning the image is the whole mechanism behind
+      "no platform engineer in the loop".</li>
+  <li><strong>Count outside the resource group.</strong> Entra objects outlive
+      it, and a destroy's exit code is not evidence.</li>
+  <li><strong>A flat daily meter is the easy one to forget.</strong> $5 a month
+      hides on an invoice in a way $300 a month does not.</li>
+</ol>
+
+<p><strong>Repository:</strong>
+<a href="https://github.com/katta698/Azure-Platform-Engineering-Lab/tree/main/week-15-golden-path">week-15-golden-path</a></p>
+
+<p><strong>References</strong></p>
+<ul>
+  <li><a href="https://learn.microsoft.com/en-us/azure/container-apps/billing">Billing in Azure Container Apps</a></li>
+  <li><a href="https://learn.microsoft.com/en-us/azure/container-registry/container-registry-skus">Container Registry SKU features and limits</a></li>
+  <li><a href="https://learn.microsoft.com/en-us/azure/container-apps/managed-identity-image-pull">Image pull from ACR with managed identity</a></li>
+  <li><a href="https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation">Workload identity federation</a></li>
+</ul>
+
+</div>
