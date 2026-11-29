@@ -230,7 +230,19 @@ def main():
     paths = [p for p in sorted(glob.glob(os.path.join(ROOT, "posts", "*.html")))
              if LAB_POST.search(os.path.basename(p))]
     if args.posts:
+        wanted = paths
         paths = [p for p in paths if any(s in os.path.basename(p) for s in args.posts)]
+        # An explicit filter that selects nothing is a typo, not a clean run.
+        # Passing a PATH rather than a filename substring ("posts/week-15-x.html")
+        # matches no basename, and the check then printed "0 lab post(s)
+        # checked" over a zero exit - green from an empty population, which is
+        # the failure this file already carries two scars from.
+        unmatched = [s for s in args.posts
+                     if not any(s in os.path.basename(p) for p in wanted)]
+        if unmatched:
+            print("No lab post matches: %s" % ", ".join(unmatched))
+            print("Give a filename SUBSTRING, not a path - e.g. week-15-global.")
+            return 1
 
     failures, checked = [], 0
     for path in paths:
@@ -263,6 +275,9 @@ def main():
         print("%d post(s) show live state before the step that creates it." % len(failures))
         print("Move the figure below the deploy step, or -- if the state really")
         print("does exist beforehand -- mark it <figure ... data-prereq>.")
+        return 1
+    if not checked:
+        print("0 lab posts checked. That is not a pass - nothing was examined.")
         return 1
     print("%d lab post(s) checked, no figure precedes its deploy step." % checked)
     return 0
