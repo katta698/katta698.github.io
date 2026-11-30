@@ -1,0 +1,779 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>AWS Architecture Series #129 — Suspend Terminate and the group grows past its maximum | Jayanth Katta Blog</title>
+<meta name="description" content="Auto Scaling lets you suspend nine named processes to stop it interfering while you investigate something. The processes are not independent, and the dependency table is where the surprises are. Suspending Terminate leaves AZRebalance active but broken - it launches without terminating, which AWS documents as growing the group up to 10 percent larger than its maximum size, and the group can remain above its maximum until Terminate is resumed. Suspending Launch leaves ReplaceUnhealthy terminating unhealthy instances without launching replacements, so the group shrinks and cannot refill itself. And AddToLoadBalancer is the one suspension with no catch-up on resume: instances launched while it was suspended are never registered, and you must register them manually. Everything else replays its backlog the moment you resume, which makes resuming a burst of work rather than a return to normal."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="Suspend Terminate and the group grows past its maximum"/>
+<meta property="og:description" content="Auto Scaling lets you suspend nine named processes to stop it interfering while you investigate something. The processes are not independent, and the dependency table is where the surprises are. Suspending Terminate leaves AZRebalance active but broken - it launches without terminating, which AWS documents as growing the group up to 10 percent larger than its maximum size, and the group can remain above its maximum until Terminate is resumed. Suspending Launch leaves ReplaceUnhealthy terminating unhealthy instances without launching replacements, so the group shrinks and cannot refill itself. And AddToLoadBalancer is the one suspension with no catch-up on resume: instances launched while it was suspended are never registered, and you must register them manually. Everything else replays its backlog the moment you resume, which makes resuming a burst of work rather than a return to normal."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/aws-architecture-asg-suspended-processes/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="Suspend Terminate and the group grows past its maximum"/>
+<meta name="twitter:description" content="Auto Scaling lets you suspend nine named processes to stop it interfering while you investigate something. The processes are not independent, and the dependency table is where the surprises are. Suspending Terminate leaves AZRebalance active but broken - it launches without terminating, which AWS documents as growing the group up to 10 percent larger than its maximum size, and the group can remain above its maximum until Terminate is resumed. Suspending Launch leaves ReplaceUnhealthy terminating unhealthy instances without launching replacements, so the group shrinks and cannot refill itself. And AddToLoadBalancer is the one suspension with no catch-up on resume: instances launched while it was suspended are never registered, and you must register them manually. Everything else replays its backlog the moment you resume, which makes resuming a burst of work rather than a return to normal."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/aws-architecture-asg-suspended-processes/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/favicon-transparent.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=6d75b39c"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=bf6a32ba" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=bf6a32ba">
+<script src="/blog/assets/site-footer.js?v=bf6a32ba" data-site-footer defer></script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>AWS Architecture Series #129 — Suspend Terminate and the group grows past its maximum…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span></div>
+      <h1>AWS Architecture Series #129 — Suspend Terminate and the group grows past its maximum</h1>
+      <p class="post-description">Auto Scaling lets you suspend nine named processes to stop it interfering while you investigate something. The processes are not independent, and the dependency table is where the surprises are. Suspending Terminate leaves AZRebalance active but broken - it launches without terminating, which AWS documents as growing the group up to 10 percent larger than its maximum size, and the group can remain above its maximum until Terminate is resumed. Suspending Launch leaves ReplaceUnhealthy terminating unhealthy instances without launching replacements, so the group shrinks and cannot refill itself. And AddToLoadBalancer is the one suspension with no catch-up on resume: instances launched while it was suspended are never registered, and you must register them manually. Everything else replays its backlog the moment you resume, which makes resuming a burst of work rather than a return to normal.</p>
+      <div class="post-info">
+        <span>Nov 30, 2026</span>
+        <span class="post-info-dot"></span>
+        <span>13 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 30 November 2026.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="aws-architecture-asg-suspended-processes" data-topics="AWS,Architecture,AWS Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official AWS Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      Suspending processes is the escape hatch for every situation the previous nine posts described. A
+      refresh you want to stop, a health check replacing instances while you debug them, a scaling policy
+      fighting your investigation. AWS frames it exactly that way:
+      <em>&ldquo;It also helps prevent Amazon EC2 Auto Scaling from marking instances unhealthy and
+      replacing them while you are making changes to your Auto Scaling group.&rdquo;</em>
+    </p>
+    <p>
+      There are nine processes, and the list reads like nine independent switches. The page that matters is
+      the one describing what each suspension does to the others, because two of them produce a group that
+      cannot look after itself and one leaves damage that resuming does not repair.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>Suspending Terminate makes the group bigger, above its maximum, indefinitely</strong></div>
+      <div class="challenge-body">
+        <p>
+          <em>&ldquo;<code>AZRebalance</code> is still active but does not function properly. It can launch
+          new instances without terminating the old ones. This could cause your Auto Scaling group to grow
+          up to 10 percent larger than its maximum size, because this is allowed temporarily during
+          rebalancing activities. <strong>Your Auto Scaling group could remain above its maximum size until
+          you resume the</strong>&rdquo;</em> <code>Terminate</code> process.
+        </p>
+        <p>
+          Rebalancing is a launch followed by a terminate. Suspend the second half and the first half keeps
+          running, so the mechanism that exists to keep zones even becomes a mechanism that only adds. The
+          10 percent overshoot is a deliberate allowance for rebalancing &mdash; the same one from post
+          #125 &mdash; and it is designed to be temporary. With <code>Terminate</code> suspended it is not
+          temporary.
+        </p>
+        <p>
+          Worth being precise about what this means: <code>MaxSize</code> is not an invariant Auto Scaling
+          enforces under all conditions. It is a target that one suspension can put the group above, and
+          the group will sit there until somebody notices.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>AddToLoadBalancer is the one suspension with no catch-up</strong></div>
+      <div class="challenge-body">
+        <p>
+          <em>&ldquo;Amazon EC2 Auto Scaling launches the instances but does not add them to the load
+          balancer target group or Classic Load Balancer. When you resume the&rdquo;</em>
+          <code>AddToLoadBalancer</code> process, it resumes adding instances as they are launched.
+          <em>&ldquo;However, <strong>it does not add the instances that were launched while this process
+          was suspended. You must register those instances manually</strong>.&rdquo;</em>
+        </p>
+        <p>
+          Every other suspension on the page queues its work and replays it on resume. This one does not.
+          The result is a set of instances that are <code>InService</code>, passing health checks, counted
+          toward desired capacity and receiving no traffic.
+        </p>
+        <p>
+          Nothing about the group reports it. Capacity looks correct, the instances look healthy, and the
+          load balancer is serving from a smaller pool than the group thinks it has. If the suspension
+          overlapped a scale-out, the capacity you added during a traffic peak is the capacity that is not
+          taking traffic.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>Suspending Launch removes the group's ability to recover</strong></div>
+      <div class="challenge-body">
+        <p>
+          <em>&ldquo;<code>ReplaceUnhealthy</code> continues to terminate unhealthy instances, but does not
+          launch replacements. When you resume the&rdquo;</em> <code>Launch</code> process,
+          <em>&ldquo;Amazon EC2 Auto Scaling immediately replaces any instances that it terminated during
+          the time that</em> <code>Launch</code> <em>was suspended.&rdquo;</em>
+        </p>
+        <p>
+          So <code>Launch</code> suspended is a one-way ratchet. Health checks keep condemning instances,
+          <code>ReplaceUnhealthy</code> keeps terminating them, and nothing refills the group. A suspension
+          taken to stop Auto Scaling interfering with an investigation is also a suspension that lets the
+          fleet drain while the investigation runs.
+        </p>
+        <p>
+          The Spot case is worse and documented separately: a Spot Instance can still be interrupted while
+          <code>Terminate</code> is suspended, and
+          while <code>Launch</code> is suspended Auto Scaling cannot launch replacements from another Spot
+          pool or from the same pool when it becomes available again. The group loses instances to a
+          mechanism the suspension does not cover and cannot replace them.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <img src="/blog/assets/diagrams/arch-129-asg-suspended-processes.svg" alt="Diagram: Amazon EC2 Auto Scaling suspended processes. Nine processes can be suspended: Launch, Terminate, AddToLoadBalancer, AlarmNotification, AZRebalance, HealthCheck, InstanceRefresh, ReplaceUnhealthy and ScheduledActions. The processes are not independent. With Terminate suspended, AZRebalance is still active but does not function properly, launching new instances without terminating the old ones, which can cause the group to grow up to 10 percent larger than its maximum size and to remain above its maximum until Terminate is resumed; ReplaceUnhealthy becomes inactive although HealthCheck does not, so instances are still marked unhealthy and are all replaced immediately when Terminate resumes; an instance refresh does not replace instances; and alarms and scheduled actions remain active but cannot initiate scale-in. With Launch suspended, ReplaceUnhealthy continues to terminate unhealthy instances but does not launch replacements, so the group drains and cannot refill, and on resume Auto Scaling immediately replaces every instance it terminated during the suspension; AZRebalance stops rebalancing; an instance refresh does not replace instances; and alarms and scheduled actions remain active but cannot initiate scale-out. AddToLoadBalancer is the only suspension with no catch-up on resume: Auto Scaling launches instances but does not add them to the load balancer target group or Classic Load Balancer, and on resume it does not add the instances launched while the process was suspended, which must be registered manually, leaving instances that are in service and healthy but taking no traffic. HealthCheck suspended stops Auto Scaling marking instances unhealthy from EC2 and Elastic Load Balancing checks while custom health checks continue to work. ReplaceUnhealthy suspended still allows instances to be marked unhealthy but not replaced, and the ReplaceUnhealthy process calls Terminate first and then Launch. InstanceRefresh suspended pauses an in-progress refresh without cancelling it. AZRebalance suspended stops redistribution after certain events though scale-out and scale-in still try to balance zones, and on resume rebalancing calls Launch first and then Terminate; warm pools are unaffected. AlarmNotification on resume considers policies whose alarm thresholds are currently in breach, whereas ScheduledActions on resume only considers actions whose scheduled time has not yet passed, so missed scheduled actions are lost. When Launch or Terminate are suspended the maximum instance lifetime feature cannot replace any instances, Spot Instances can still be interrupted but not replaced, instances can be detached but not attached, and an instance can be put into Standby but not returned to service. Auto Scaling can also apply an administrative suspension itself, most commonly to groups that have been trying to launch instances for over 24 hours without succeeding.">
+
+    <h3>The nine processes</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Process</th><th>What it does when active</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>Launch</code></td><td>Adds instances on scale out, and for other reasons such as filling a warm pool</td></tr>
+          <tr><td><code>Terminate</code></td><td>Removes instances on scale in, and for a maximum lifetime or a failed health check</td></tr>
+          <tr><td><code>AddToLoadBalancer</code></td><td>Registers launched instances with the target group or Classic Load Balancer</td></tr>
+          <tr><td><code>AlarmNotification</code></td><td>Accepts CloudWatch alarm notifications for dynamic scaling policies</td></tr>
+          <tr><td><code>AZRebalance</code></td><td>Evens instances across zones when the group becomes unbalanced</td></tr>
+          <tr><td><code>HealthCheck</code></td><td>Marks instances unhealthy on EC2 or ELB signal</td></tr>
+          <tr><td><code>InstanceRefresh</code></td><td>Terminates and replaces instances for an instance refresh</td></tr>
+          <tr><td><code>ReplaceUnhealthy</code></td><td>Terminates unhealthy instances and creates replacements</td></tr>
+          <tr><td><code>ScheduledActions</code></td><td>Runs scheduled scaling actions, including predictive scaling plans</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Note what <code>HealthCheck</code> also does:
+      <em>&ldquo;This process can override the health status of an instance that you set manually.&rdquo;</em>
+      That is the reason to suspend it before marking an instance unhealthy by hand &mdash; otherwise the
+      process can put your manual verdict back.
+    </p>
+
+    <h3>Launch and Terminate are the two that matter</h3>
+    <p>
+      Seven of the nine are leaves. <code>Launch</code> and <code>Terminate</code> are the primitives
+      everything else is built from, so suspending either reaches into five other processes.
+    </p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>With <code>Launch</code> suspended</th><th>With <code>Terminate</code> suspended</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Alarms still fire; no scale out happens</td><td>Alarms still fire; no scale in happens</td></tr>
+          <tr><td>Scheduled actions run; no scale out happens</td><td>Scheduled actions run; no scale in happens</td></tr>
+          <tr><td><code>AZRebalance</code> stops rebalancing</td><td><code>AZRebalance</code> runs and only launches</td></tr>
+          <tr><td><code>ReplaceUnhealthy</code> terminates, never replaces</td><td><code>ReplaceUnhealthy</code> inactive, <code>HealthCheck</code> still marking</td></tr>
+          <tr><td>An instance refresh does not replace instances</td><td>An instance refresh does not replace instances</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      The asymmetry in the third row is the finding from challenge 1. Rebalancing is
+      <em>&ldquo;It first calls</em> <code>Launch</code> <em>and then</em> <code>Terminate</code>
+      <em>&rdquo;</em>, and <code>ReplaceUnhealthy</code> is the opposite order &mdash;
+      <em>&ldquo;The <code>ReplaceUnhealthy</code> process calls <code>Terminate</code> first and then
+      <code>Launch</code>.&rdquo;</em> Suspending one primitive therefore truncates each composite process
+      at a different point: rebalancing keeps its growth half, replacement keeps its shrink half.
+    </p>
+
+    <h3>Two halves of the health loop</h3>
+    <p>
+      <code>HealthCheck</code> and <code>ReplaceUnhealthy</code> are deliberately separate, and the split
+      is useful once you see it. Suspend <code>HealthCheck</code>:
+      <em>&ldquo;Amazon EC2 Auto Scaling stops marking instances unhealthy as a result of EC2 and Elastic
+      Load Balancing health checks. Your custom health checks continue to function properly.&rdquo;</em>
+    </p>
+    <p>
+      Suspend <code>ReplaceUnhealthy</code> instead:
+      <em>&ldquo;Amazon EC2 Auto Scaling stops replacing instances that are marked as unhealthy. Instances
+      that fail EC2 or Elastic Load Balancing health checks are still marked as unhealthy.&rdquo;</em>
+    </p>
+    <p>
+      So you can keep the diagnosis and stop the action, or stop the diagnosis and keep the action
+      available for your own verdicts. The documented pattern for an investigation is the first:
+      suspend <code>HealthCheck</code>, then set health state by hand and let
+      <code>ReplaceUnhealthy</code> act on what you decide.
+    </p>
+
+    <h3>Resuming is a burst, not a return to normal</h3>
+    <p>
+      Four of the nine queue work during suspension and release it immediately on resume. This is the
+      operational property most likely to catch somebody out, because the suspension is the deliberate act
+      and the resume feels like undoing it.
+    </p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>On resuming</th><th>What happens at once</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>Launch</code></td><td>Every instance terminated during the suspension is replaced</td></tr>
+          <tr><td><code>Terminate</code></td><td><code>ReplaceUnhealthy</code> starts and every instance marked unhealthy is replaced</td></tr>
+          <tr><td><code>ReplaceUnhealthy</code></td><td>Every instance marked unhealthy during the suspension is replaced</td></tr>
+          <tr><td><code>AlarmNotification</code></td><td>Policies whose thresholds are <em>currently</em> in breach are considered</td></tr>
+          <tr><td><code>AZRebalance</code></td><td>Rebalancing is attempted, <code>Launch</code> first then <code>Terminate</code></td></tr>
+          <tr><td><code>ScheduledActions</code></td><td>Only actions whose time has <strong>not</strong> passed &mdash; missed ones are lost</td></tr>
+          <tr><td><code>AddToLoadBalancer</code></td><td><strong>Nothing</strong> &mdash; the gap is permanent</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      The last two rows are the interesting ones, and they are opposites.
+      <code>ScheduledActions</code> discards what it missed:
+      <em>&ldquo;When you resume ScheduledActions, Amazon EC2 Auto Scaling only considers scheduled actions
+      whose scheduled time has not yet passed.&rdquo;</em> <code>AlarmNotification</code> does not discard
+      so much as re-evaluate &mdash; it looks at what is in breach now, not what was in breach then, which
+      is the right behaviour for an alarm and means a suspension that spanned a resolved spike costs you
+      nothing.
+    </p>
+
+    <h3>What else stops working</h3>
+    <p>
+      The additional considerations are short and each one is a feature from an earlier post in this
+      series going quiet:
+    </p>
+    <ul>
+      <li>
+        <em>&ldquo;When <code>Launch</code> or <code>Terminate</code> are suspended, the maximum instance
+        lifetime feature can't replace any instances.&rdquo;</em> The compliance control from post #126,
+        silently not running.
+      </li>
+      <li>
+        An instance refresh is paused rather than cancelled:
+        <em>&ldquo;If there is an instance refresh in progress, this pauses the operation without canceling
+        it.&rdquo;</em> Good behaviour, and it interacts with the 14-day active-replacement ceiling from
+        post #124.
+      </li>
+      <li>
+        Attach and detach become asymmetric: you can detach while both are suspended, but
+        <em>&ldquo;while <code>Launch</code> is suspended, you can't attach new instances to the
+        group.&rdquo;</em>
+      </li>
+      <li>
+        <em>&ldquo;When <code>Launch</code> and <code>Terminate</code> are suspended, you can put an
+        instance in the&rdquo;</em> <code>Standby</code> state, but not return it to service while
+        <code>Launch</code> is suspended. An instance parked in <code>Standby</code> during a suspension
+        is parked until you resume.
+      </li>
+      <li>
+        <em>&ldquo;Warm pools are not affected when <code>AZRebalance</code> is suspended.&rdquo;</em> The
+        one explicit statement that a suspension does <em>not</em> reach somewhere.
+      </li>
+    </ul>
+
+    <h3>AWS can suspend your processes for you</h3>
+    <p>
+      <em>&ldquo;In addition to suspensions that you initiate, Amazon EC2 Auto Scaling can also suspend
+      processes for Auto Scaling groups that repeatedly fail to launch instances. This is known as
+      an&rdquo;</em> administrative suspension.
+    </p>
+    <p>
+      With a documented trigger:
+      <em>&ldquo;An administrative suspension most commonly applies to Auto Scaling groups that have been
+      trying to launch instances for over 24 hours but have not succeeded in launching any
+      instances.&rdquo;</em>
+    </p>
+    <p>
+      This is the one to know about before you meet it, because its symptom is a group that has stopped
+      trying. A launch template pointing at a deregistered AMI, a subnet with no addresses, a service quota
+      reached &mdash; after a day of failures Auto Scaling stops, and the group then looks idle rather
+      than broken. The processes can be resumed like any other, but resuming without fixing the launch
+      failure restarts the same loop.
+    </p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <h3>Composite processes truncating rather than failing is the right default</h3>
+    <p>
+      When <code>Terminate</code> is suspended, <code>AZRebalance</code> could refuse to run at all.
+      Letting it run its launch half means a zone that recovers still gets capacity, which is the
+      availability-preserving half of the operation. The cost is the overshoot, and AWS documents both the
+      bound and its persistence rather than presenting the suspension as side-effect free.
+    </p>
+
+    <h3>Splitting HealthCheck from ReplaceUnhealthy earns its complexity</h3>
+    <p>
+      One combined process would make the useful investigation pattern impossible. Being able to stop Auto
+      Scaling forming its own opinion while keeping its ability to act on yours is exactly what you want
+      when debugging a fleet, and it only works because the diagnosis and the action are separately
+      suspendable.
+    </p>
+
+    <h3>Alarms re-evaluating and scheduled actions expiring is correct in both directions</h3>
+    <p>
+      An alarm describes a present condition, so replaying a resolved breach would be wrong. A scheduled
+      action describes a moment, so running it late would also be wrong. The two processes behave
+      oppositely on resume because the things they represent are different, not because of an
+      inconsistency.
+    </p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Suspending <code>Terminate</code></td>
+            <td>Suspend <code>AZRebalance</code> with it</td>
+            <td>Otherwise rebalancing only launches, past <code>MaxSize</code></td>
+          </tr>
+          <tr>
+            <td>Suspending <code>AddToLoadBalancer</code></td>
+            <td>Record the time, and register launches manually afterwards</td>
+            <td>It is the only suspension with no catch-up on resume</td>
+          </tr>
+          <tr>
+            <td>Suspending <code>Launch</code> on a group under load</td>
+            <td>Suspend <code>ReplaceUnhealthy</code> too</td>
+            <td>Otherwise the group drains and cannot refill</td>
+          </tr>
+          <tr>
+            <td>Investigating a fleet by hand</td>
+            <td>Suspend <code>HealthCheck</code>, keep <code>ReplaceUnhealthy</code></td>
+            <td><code>HealthCheck</code> can override a health status you set</td>
+          </tr>
+          <tr>
+            <td>Resuming after a long suspension</td>
+            <td>Expect a burst, and resume during a quiet window</td>
+            <td>Four processes release their whole backlog at once</td>
+          </tr>
+          <tr>
+            <td>Suspensions that span a scheduled action</td>
+            <td>Re-create it, or accept the miss</td>
+            <td>Actions whose time has passed are not run on resume</td>
+          </tr>
+          <tr>
+            <td>A group that has gone quiet</td>
+            <td>Check for an administrative suspension</td>
+            <td>After 24 hours of failed launches, Auto Scaling stops trying</td>
+          </tr>
+          <tr>
+            <td>Spot groups</td>
+            <td>Do not suspend <code>Launch</code> for long</td>
+            <td>Interruptions continue and replacements cannot launch</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The audit worth running</h3>
+    <ul>
+      <li>
+        Every group with any suspended process right now, and for how long &mdash; a suspension taken
+        during an incident and never resumed is the common case.
+      </li>
+      <li>
+        Every group whose current size exceeds its <code>MaxSize</code>, which with
+        <code>Terminate</code> suspended is a documented and persistent state.
+      </li>
+      <li>
+        Every target group's healthy host count against its Auto Scaling group's in-service count &mdash;
+        a gap is what an <code>AddToLoadBalancer</code> suspension leaves behind.
+      </li>
+      <li>
+        Every group with a maximum instance lifetime and a suspended <code>Launch</code> or
+        <code>Terminate</code>, where the compliance control is configured and not running.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Ten posts on Auto Scaling, and this is the one that reads back across all of them. Every feature in
+      the series &mdash; health checks, lifecycle hooks, warm pools, instance refresh, maintenance
+      policies, maximum lifetime, scale-in protection, termination policies &mdash; is implemented on top
+      of <code>Launch</code> and <code>Terminate</code>, and suspending either one changes what the others
+      do without changing what they report.
+    </p>
+    <p>
+      The finding I would act on is the load balancer one, not the maximum-size one. A group above
+      <code>MaxSize</code> is visible in the console the moment you look, and it costs money rather than
+      availability. Instances that are in service, healthy and unregistered are invisible from every
+      surface the group exposes, they persist after the suspension ends, and the only thing that reveals
+      them is comparing the target group's host count against the group's &mdash; which nobody does unless
+      they already suspect it.
+    </p>
+    <p>
+      That is the pattern this series has found ten times now: the behaviour is documented, the consequence
+      is documented, and nothing in the system tells you it happened.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Reliability &mdash; Amazon EC2 Auto Scaling lifecycle hooks revisited for the Standby state: how an instance moves to Standby and back, what it does to desired capacity on the way, and why an instance in Standby is still being paid for.</p>
+    </div>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official AWS Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/understand-how-suspending-processes-affects-other-processes.html" target="_blank" rel="noopener">How suspended processes affect other processes &#8212; the per-process cross-effects, that a suspended <code>Terminate</code> leaves <code>AZRebalance</code> launching without terminating and can hold the group above its maximum size, that a suspended <code>Launch</code> leaves <code>ReplaceUnhealthy</code> terminating without replacing, that <code>AddToLoadBalancer</code> does not register instances launched during its suspension and they must be registered manually, the immediate replacement bursts on resuming <code>Launch</code>, <code>Terminate</code> and <code>ReplaceUnhealthy</code>, the call order of <code>AZRebalance</code> and <code>ReplaceUnhealthy</code>, that <code>AlarmNotification</code> re-evaluates current breaches while <code>ScheduledActions</code> discards passed ones, that an instance refresh pauses without cancelling, that warm pools are unaffected by an <code>AZRebalance</code> suspension, and the additional considerations covering maximum instance lifetime, Spot interruptions, Capacity Rebalancing, attach and detach, and <code>Standby</code></a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-suspend-resume-processes.html" target="_blank" rel="noopener">Suspend and resume Amazon EC2 Auto Scaling processes &#8212; the nine suspendable processes and what each does, that suspending helps prevent Auto Scaling marking instances unhealthy while you change the group, that <code>HealthCheck</code> can override a health status you set manually, and administrative suspension with its over-24-hours-of-failed-launches trigger</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/suspend-resume-considerations.html" target="_blank" rel="noopener">Considerations for suspending and resuming processes &#8212; further reading on when to reach for a suspension; no claims in this post are drawn from it</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-health-checks.html" target="_blank" rel="noopener">Health checks for instances in an Auto Scaling group &#8212; further reading on the checks <code>HealthCheck</code> and <code>ReplaceUnhealthy</code> split between them; no claims in this post are drawn from it</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/week-15-golden-path/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">Week 15 — The Golden Path: 64 Seconds From Push to Running, With No Credential Anywhere</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/aws-architecture-asg-suspended-processes/';
+      this.page.identifier = 'aws-architecture-asg-suspended-processes';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=bf6a32ba"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>
