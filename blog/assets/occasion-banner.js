@@ -341,17 +341,20 @@
 
     // Falling snow effect during Christmas season (Dec 1 - Dec 26).
     //
-    // Everywhere except /blog/. A post is a thing somebody is reading, and
-    // decoration drifting across a paragraph competes with the words for
-    // no gain -- it is the same reason the music button and the hero video
-    // are not on post pages either. The banner itself still shows there;
-    // it sits above the content rather than over it.
+    // Everywhere except an actual post. A post is a thing somebody is
+    // reading, and decoration drifting across a paragraph competes with the
+    // words for no gain. The blog INDEX is not a post -- it is a list, and
+    // it gets the snow like every other page.
     //
-    // Matched on the path, not on a body class, because this file is
-    // injected by site-footer.js on every surface and cannot assume any
-    // markup the page did not already have.
-    var onBlog = location.pathname.indexOf('/blog/') === 0;
-    if (today.getMonth() === 11 && today.getDate() <= 26 && !onBlog) { whenBody(function () {
+    // Asked of the page rather than of the URL. The first version matched
+    // any path under /blog/, which swept up the index and its pagination
+    // too. og:type is the page declaring what it is: all three post builders
+    // emit it, and no listing page does. A post moved to another path stays
+    // covered, and a new listing page under /blog/ keeps its snow without
+    // anyone remembering to add it here.
+    var isArticle = !!document.querySelector(
+      'meta[property="og:type"][content="article"]');
+    if (today.getMonth() === 11 && today.getDate() <= 26 && !isArticle) { whenBody(function () {
       var snowContainer = document.createElement('div');
       snowContainer.id = 'snowfall';
       snowContainer.setAttribute('aria-hidden', 'true');
