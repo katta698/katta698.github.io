@@ -127,13 +127,15 @@
 
     /* Date-ranged events, with a link. Months are 0-based, like the
        tables above. `to` is the last day the banner shows. */
-    var EVENTS = [
-      { from: [2026, 9, 6], to: [2026, 11, 4],
-        html: '\u26A1 AWS re:Invent 2026 is coming \u2014 ' +
-              '<a href="/reinvent-2026/planner/">plan your days</a> ' +
-              'from the full session catalog',
-        gradient: 'linear-gradient(90deg,#3A4A3F 0%,#8B6A43 100%)' }
-    ];
+    //
+    // The re:Invent 2026 banner lived here and was removed on 1 December,
+    // the day after the event began. It ran to 4 December and said "is
+    // coming" for the whole run, so on the days that mattered most it was
+    // telling people to plan for something they were already standing in.
+    // A countdown has to stop before the thing arrives, not after it ends:
+    // if one goes back, give it a `to` the day before the event opens, and
+    // a separate entry for the week itself if that week needs a banner.
+    var EVENTS = [];
 
     function inRange(e, y2, mo2, dy2) {
       var t = y2 * 10000 + mo2 * 100 + dy2;
@@ -338,7 +340,18 @@
     };
 
     // Falling snow effect during Christmas season (Dec 1 - Dec 26).
-    if (today.getMonth() === 11 && today.getDate() <= 26) { whenBody(function () {
+    //
+    // Everywhere except /blog/. A post is a thing somebody is reading, and
+    // decoration drifting across a paragraph competes with the words for
+    // no gain -- it is the same reason the music button and the hero video
+    // are not on post pages either. The banner itself still shows there;
+    // it sits above the content rather than over it.
+    //
+    // Matched on the path, not on a body class, because this file is
+    // injected by site-footer.js on every surface and cannot assume any
+    // markup the page did not already have.
+    var onBlog = location.pathname.indexOf('/blog/') === 0;
+    if (today.getMonth() === 11 && today.getDate() <= 26 && !onBlog) { whenBody(function () {
       var snowContainer = document.createElement('div');
       snowContainer.id = 'snowfall';
       snowContainer.setAttribute('aria-hidden', 'true');
@@ -357,14 +370,64 @@
       if (!document.body) { return; }
       document.body.appendChild(snowContainer);
 
-      var FLAKE_COUNT = 40;
+      /* The flakes referenced .snowflake, snowfall-fall and snowfall-sway,
+         and not one of the three existed in any stylesheet. So the spans had
+         no position and flowed inline, and the animations named keyframes
+         that were never defined: forty snowflakes in a static row across the
+         top of the page, under the banner, every December since the effect
+         was written. Reported from a phone, which is the only way anyone was
+         ever going to see it. */
+      /* The flake colour was pale blue, which is invisible on a light page --
+         /connect/ is cream paper and always will be, and the themed pages can
+         be either. Pick from the body's own background rather than assuming a
+         dark one. Measured at creation time: toggling the theme mid-visit
+         leaves the existing flakes their old colour until the next load, which
+         for fourteen specks of December decoration is not worth a listener. */
+      // body is transparent on /connect/ -- the paper sits on <html> -- so a
+      // naive read there returns rgba(0,0,0,0) and calls a cream page dark.
+      // Walk up until something actually paints.
+      function groundLuma() {
+        var nodes = [document.body, document.documentElement];
+        for (var n = 0; n < nodes.length; n++) {
+          var c = getComputedStyle(nodes[n]).backgroundColor || '';
+          var m = c.match(/[\d.]+/g);
+          if (!m || m.length < 3) continue;
+          if (m.length > 3 && parseFloat(m[3]) === 0) continue;   // transparent
+          return 0.299 * +m[0] + 0.587 * +m[1] + 0.114 * +m[2];
+        }
+        return 0;                                  // assume dark, as before
+      }
+      var light = groundLuma() > 140;
+      var flakeColor = light ? '#8A9BAC' : '#DCE6F0';
+      var flakeGlow  = light ? 'rgba(255,255,255,.7)' : 'rgba(190,215,240,.45)';
+
+      var snowCss = document.createElement('style');
+      snowCss.textContent =
+        '#snowfall .snowflake{position:absolute;top:0;color:' + flakeColor + ';' +
+          'text-shadow:0 0 4px ' + flakeGlow + ';will-change:transform;' +
+          '-webkit-user-select:none;user-select:none;line-height:1}' +
+        '@keyframes snowfall-fall{from{transform:translateY(-8vh)}' +
+          'to{transform:translateY(108vh)}}' +
+        '@keyframes snowfall-sway{from{margin-left:-14px}to{margin-left:14px}}' +
+        // Motion that cannot be opted out of is motion inflicted -- the same
+        // rule the Halloween effects below already follow.
+        '@media (prefers-reduced-motion: reduce){#snowfall{display:none}}';
+      document.head.appendChild(snowCss);
+
+      /* Forty was the number chosen when the effect did not render, so it
+         had never once been looked at. On a 390px phone forty flakes at
+         up to 1.8rem sit on top of the body text and read as confetti.
+         Fewer, smaller and dimmer: this is weather behind the page, not
+         an element of it. */
+      var FLAKE_COUNT = window.innerWidth < 700 ? 14 : 26;
       for (var i = 0; i < FLAKE_COUNT; i++) {
         var flake = document.createElement('span');
         flake.className = 'snowflake';
         flake.textContent = '❄';
         flake.style.left = (Math.random() * 100) + 'vw';
-        flake.style.fontSize = (0.6 + Math.random() * 1.2) + 'rem';
-        flake.style.opacity = (0.4 + Math.random() * 0.6).toFixed(2);
+        flake.style.fontSize = (0.45 + Math.random() * 0.55) + 'rem';
+        flake.style.opacity = light ? (0.22 + Math.random() * 0.26).toFixed(2)
+                                    : (0.16 + Math.random() * 0.26).toFixed(2);
         var fallDuration = 8 + Math.random() * 10;
         var swayDuration = 3 + Math.random() * 4;
         flake.style.animation =
