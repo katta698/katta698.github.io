@@ -326,6 +326,125 @@ KILL_PATTERNS = [
 ]
 
 
+def data_relevant(items, stages, today, days=14):
+    """The recent announcements a data platform person would want to see.
+
+    Two ways in, because neither alone is enough. The stage mapping knows the
+    managed services -- Athena, BigQuery, Redshift, Fabric -- and nothing
+    else; the keyword list catches the engines and formats that are not any
+    cloud's service and so carry no service tag at all. DuckDB on 1 December
+    arrived tagged only "Athena" and "Redshift", and an engine-blind filter
+    would have shown it as two ordinary warehouse notes.
+    """
+    mapped = set()
+    for _k, _t, _m, _w, svc in stages:
+        for names in svc.values():
+            mapped.update(names or [])
+
+    # Engines, formats and the vocabulary of the field. Deliberately narrow:
+    # a loose list turns this strip into the whole feed again.
+    rx = re.compile(
+        r"\b(duckdb|motherduck|iceberg|delta lake|hudi|parquet|arrow|polars|"
+        r"clickhouse|trino|presto|dbt|airflow|spark|flink|kafka|lakehouse|"
+        r"data ?lake|warehouse|catalog(?:ue)?|lineage|data quality|"
+        r"vector (?:search|database)|embeddings?)\b", re.I)
+
+    cut = (today - datetime.timedelta(days=days)).isoformat()
+    seen, out = set(), []
+    for i in items:
+        d = i.get("d") or ""
+        if d < cut:
+            continue
+        tags = set(i.get("s") or [])
+        text = (i.get("t") or "") + " " + (i.get("st") or "")
+        if not (tags & mapped) and not rx.search(text):
+            continue
+        key = norm(i.get("t"))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(i)
+    # Newest first, but a region rollout is not the day's headline. Several
+    # land most days and they are pure repetition of an existing capability,
+    # so on 1 December "MySQL Flexible Server in India South Central" sorted
+    # above Athena being rebuilt on DuckDB. Same date, lower billing.
+    region_rx = re.compile(r"\b(?:now available|available|expand\w*|launch\w*)"
+                           r"[^.]{0,40}\b(?:region|regions)\b|\bin [A-Z][a-z]+ "
+                           r"(?:South|North|East|West|Central)\b", re.I)
+    out.sort(key=lambda x: (x.get("d") or "",
+                            0 if region_rx.search(x.get("t") or "") else 1,
+                            x.get("t") or ""), reverse=True)
+    return out
+
+
+def ticker(items, stages, today, generated):
+    """What landed in the last fortnight, and how old that answer is.
+
+    THE AGE IS THE POINT, NOT DECORATION
+    ------------------------------------
+    This strip is the first thing on the page, so it is the thing most likely
+    to be believed. On 1 December the ingest had not run for twenty-one hours
+    -- GitHub's scheduler drops runs silently -- and a strip without an age
+    would have presented 30 November as today's news, confidently, to every
+    visitor. The badge is what stops that being a lie rather than a gap.
+    """
+    rows = data_relevant(items, stages, today)
+    if not rows:
+        return ""
+
+    newest = rows[0].get("d") or ""
+    b = ['<section class="dt-now" aria-label="Latest in data">']
+    b.append('<div class="dt-now-head">'
+             '<p class="dt-now-kick">Latest in data</p>'
+             '<p class="dt-now-age" id="dt-age" data-generated="%s">'
+             '<span class="dt-dot"></span><span>checked %s</span></p>'
+             '</div>' % (esc(generated), esc(generated[:16].replace("T", " ") + " UTC")))
+
+    b.append('<ul class="dt-now-list">')
+    for i in rows[:8]:
+        label = dict(CLOUDS).get(i.get("c"), i.get("c") or "")
+        title = esc((i.get("t") or "")[:118])
+        link = ('<a href="%s" rel="noopener">%s</a>'
+                % (esc(i.get("u") or ""), title)) if i.get("u") else title
+        b.append('<li><span class="dt-now-chip dt-%s">%s</span>'
+                 '<span class="dt-now-d">%s</span>%s</li>'
+                 % (esc(i.get("c") or ""), esc(label), esc(i.get("d") or ""), link))
+    b.append("</ul>")
+
+    older = len(rows) - 8
+    b.append('<p class="dt-now-foot">%s'
+             '<a href="/intelligence/whats-new/">Every announcement, filterable '
+             "&rarr;</a></p>"
+             % (("%d more in the last fortnight &middot; " % older) if older > 0 else ""))
+    b.append("</section>")
+
+    # The age is computed in the reader's browser, not here: a figure baked in
+    # at build time says "0 minutes old" for as long as the page is cached.
+    b.append("""<script>
+(function(){
+  var el = document.getElementById('dt-age');
+  if(!el) return;
+  var gen = Date.parse(el.getAttribute('data-generated'));
+  if(isNaN(gen)) return;
+  var mins = Math.max(0, Math.round((Date.now() - gen) / 60000));
+  var txt, stale = mins > 720;              /* half a day */
+  if(mins < 90)        txt = 'checked ' + mins + ' min ago';
+  else if(mins < 2880) txt = 'checked ' + Math.round(mins/60) + ' hours ago';
+  else                 txt = 'checked ' + Math.round(mins/1440) + ' days ago';
+  el.querySelector('span:last-child').textContent = txt;
+  if(stale){
+    el.className = 'dt-now-age dt-stale';
+    var warn = document.createElement('p');
+    warn.className = 'dt-now-warn';
+    warn.textContent = 'The feeds have not been read since then, so something '
+      + 'newer may exist. The vendors\\u2019 own pages are the authority.';
+    el.parentNode.parentNode.insertBefore(warn, el.parentNode.nextSibling);
+  }
+})();
+</script>""")
+    return "".join(b)
+
+
 def graveyard(items, today, totals):
     """What each cloud is killing, counted the same way as what it ships.
 
@@ -588,6 +707,32 @@ body.dark .dt-up { color: #86C79A; } body.dark .dt-down { color: #E08C76; }
 body.light .dt-check pre { background: rgba(0, 0, 0, .05); }
 .dt-check code { font-family: var(--mono); font-size: 11.5px; line-height: 1.6;
   color: var(--text); white-space: pre; }
+.dt-now { border: 1px solid var(--border); border-radius: 8px;
+  background: var(--card-bg); padding: 14px 16px; margin: 0 0 22px; }
+.dt-now-head { display: flex; align-items: baseline; gap: 10px;
+  flex-wrap: wrap; margin: 0 0 10px; }
+.dt-now-kick { font-size: 11px; letter-spacing: .16em; text-transform: uppercase;
+  color: var(--accent); margin: 0; font-weight: 600; }
+.dt-now-age { margin: 0 0 0 auto; font-size: 11.5px; color: var(--text-muted);
+  display: flex; align-items: center; gap: 6px; font-family: var(--mono, monospace); }
+.dt-now-age .dt-dot { width: 7px; height: 7px; border-radius: 50%;
+  background: var(--accent); flex: 0 0 auto; }
+.dt-now-age.dt-stale { color: #A4551F; }
+.dt-now-age.dt-stale .dt-dot { background: #A4551F; }
+.dt-now-warn { margin: 0 0 10px; font-size: 12.5px; color: #A4551F;
+  border-left: 2px solid #A4551F; padding-left: 10px; }
+.dt-now-list { list-style: none; margin: 0; padding: 0; }
+.dt-now-list li { display: flex; flex-wrap: wrap; align-items: baseline;
+  gap: 8px; padding: 7px 0; border-top: 1px solid var(--border);
+  font-size: 14px; line-height: 1.5; }
+.dt-now-list li:first-child { border-top: 0; }
+.dt-now-chip { font-size: 10px; letter-spacing: .06em; text-transform: uppercase;
+  border: 1px solid var(--border); border-radius: 3px; padding: 2px 6px;
+  color: var(--text-muted); flex: 0 0 auto; }
+.dt-now-d { font-family: var(--mono, monospace); font-size: 11.5px;
+  color: var(--text-muted); flex: 0 0 auto; }
+.dt-now-list a { color: var(--text); }
+.dt-now-foot { margin: 10px 0 0; font-size: 12.5px; color: var(--text-muted); }
 .dt-gap { border: 1px solid var(--border); border-left: 3px solid var(--accent);
   border-radius: 8px; padding: 13px 15px; font-size: 13.5px; line-height: 1.7;
   color: var(--text-muted); margin: 14px 0 0; }
@@ -726,6 +871,11 @@ def build():
              "what the three clouds actually shipped over the last %d days. "
              "Everything with a number refreshes itself; everything that is "
              "my judgement says so.</p>" % WINDOW_DAYS)
+
+    # checked_at is a real timestamp; generated is a date and is only a
+    # fallback for a store written before that key existed.
+    b.append(ticker(items, STAGES, today,
+                    news.get("checked_at") or news.get("generated") or ""))
 
     # One finding, before anything else.
     #

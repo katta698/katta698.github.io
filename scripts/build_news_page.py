@@ -1504,6 +1504,15 @@ def build():
     for path, payload in ((JSON_OUT, rows), (MORE_OUT, more)):
         io.open(path, "w", encoding="utf-8", newline="\n").write(
             json.dumps({"generated": datetime.date.today().isoformat(),
+                        # A date cannot answer "how old is this". /data/
+                        # shows the age of its own feed, and a bare date
+                        # parses as midnight -- so at 20:00 a store read
+                        # minutes ago reported itself twenty hours stale.
+                        # Added alongside rather than replacing: five
+                        # scripts read "generated" expecting a date.
+                        "checked_at": datetime.datetime.now(
+                            datetime.timezone.utc)
+                            .strftime("%Y-%m-%dT%H:%M:%SZ"),
                         "items": payload},
                        ensure_ascii=False, separators=(",", ":")))
 
