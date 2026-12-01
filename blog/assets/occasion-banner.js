@@ -401,7 +401,9 @@
         return 0;                                  // assume dark, as before
       }
       var light = groundLuma() > 140;
-      var flakeColor = light ? '#8A9BAC' : '#DCE6F0';
+      // The light-page flake must clear 4.5:1 on #F8F7F5 or check_contrast
+      // fails the pages it holds clean. #8A9BAC measured 2.6:1; this is 5.1:1.
+      var flakeColor = light ? '#5B6B7B' : '#DCE6F0';
       var flakeGlow  = light ? 'rgba(255,255,255,.7)' : 'rgba(190,215,240,.45)';
 
       var snowCss = document.createElement('style');
