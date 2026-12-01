@@ -603,6 +603,8 @@ document.documentElement.setAttribute('data-palette',p);})();
          margin:0 0 1rem;background:var(--card)}
   #story h3{margin:0 0 .2rem;font-size:1rem;font-weight:600}
   #story .sub{margin:0 0 .75rem;font-size:.8rem;color:var(--text-muted)}
+  #story .sub.limit{border-left:2px solid var(--border);padding-left:.6rem;
+         margin:-.3rem 0 .8rem;font-size:.76rem}
   #story .kinds{display:flex;flex-wrap:wrap;gap:.35rem;margin:0 0 .8rem}
   #story .kind-pill{font-size:.72rem;border:1px solid var(--border);
          border-radius:999px;padding:.22rem .55rem;color:var(--text-muted);
@@ -1116,6 +1118,12 @@ function render(){
  * and the first match wins, so the counts answer "roughly what kind of year
  * was this" and not "exactly how many GAs were there".
  */
+/* When each cloud’s archive starts. Load-bearing: a service with four
+   announcements looks quiet, and the honest reason may be that the archive
+   is three months old rather than that the service is. A gap in the
+   instrument must never read as a fact about the subject. */
+var COVERAGE = __COVERAGE__;
+
 var KINDS = [
   ['Ending',      /deprecat|\\bretir|end[- ]of[- ](?:support|life|sale)\\b|\\beol\\b|will be removed\\b|no longer (?:supported|available)\\b|discontinu|sunset/i],
   ['Preview',     /\\b(?:public |private |limited |gated )?preview\\b|\\bbeta\\b|\\balpha\\b|early access/i],
@@ -1149,6 +1157,12 @@ function kindCanary(){
     }
   }
   return true;
+}
+
+function addDays(iso, n){
+  var d = new Date(iso + 'T00:00:00');
+  d.setDate(d.getDate() + n);
+  return d.toISOString().slice(0, 10);
 }
 
 function monthsBack(n){
@@ -1233,15 +1247,31 @@ function renderStory(shownRows){
 
   var newest = rows[0], oldest = rows[rows.length - 1], label = currentLabel();
 
+  var seen = {};
+  rows.forEach(function(r){ seen[r.c] = 1; });
+  var starts = Object.keys(seen).map(function(c){ return COVERAGE[c] || ''; })
+                     .filter(Boolean).sort();
+  var archiveFrom = starts.length ? starts[starts.length - 1] : '';
+
   var h = '<h3>' + esc(label) + '</h3>';
-  h += '<p class="sub">' + rows.length + ' announcement' + (rows.length === 1 ? '' : 's')
-     + ' from ' + esc(oldest.d) + ' to ' + esc(newest.d)
+  h += '<p class="sub"><b>Latest ' + esc(newest.d) + '</b> · '
+     + rows.length + ' announcement' + (rows.length === 1 ? '' : 's')
+     + ' back to ' + esc(oldest.d)
      + '. Counted here, not summarised.'
      + (hiddenByDate > 0
          ? ' <b>' + hiddenByDate + '</b> of them are older than the date range below,'
            + ' so the list does not show them — the prompt does.'
          : ' Every one is in the list below.')
      + '</p>';
+
+  /* Only when the oldest row sits near the start of the archive -- that is
+     when "four announcements" is at risk of being read as "four ever". */
+  if(archiveFrom && oldest.d <= addDays(archiveFrom, 45)){
+    h += '<p class="sub limit">This archive begins <b>' + esc(archiveFrom)
+       + '</b> for the cloud' + (starts.length > 1 ? 's' : '') + ' shown. A low count '
+       + 'means little news since then, not little news ever — anything earlier '
+       + 'was already off the vendor’s feed when the archive started.</p>';
+  }
 
   h += '<div class="kinds">';
   order.forEach(function(k){
@@ -1568,6 +1598,8 @@ def build():
                 .replace("__SOURCES__", sources_table())
                 .replace("__STAR__", star_html("intelligence-whats-new"))
                 .replace("__TOP__", TOP_HTML + SRC_HTML + TOP_JS)
+                .replace("__COVERAGE__",
+                         json.dumps(earliest, separators=(",", ":")))
                 .replace("__JSV__", jsv))
     io.open(os.path.join(OUT_DIR, "index.html"), "w",
             encoding="utf-8", newline="\n").write(html)
