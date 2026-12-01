@@ -4,7 +4,7 @@ date: '2026-11-30T09:00:00'
 slug: aws-architecture-asg-suspended-processes
 labels: [AWS, "AWS Architecture Series"]
 verified: '2026-11-30'
-problem: "Auto Scaling lets you suspend nine named processes to stop it interfering while you investigate something. The processes are not independent, and the dependency table is where the surprises are. Suspending Terminate leaves AZRebalance active but broken - it launches without terminating, which AWS documents as growing the group up to 10 percent larger than its maximum size, and the group can remain above its maximum until Terminate is resumed. Suspending Launch leaves ReplaceUnhealthy terminating unhealthy instances without launching replacements, so the group shrinks and cannot refill itself. And AddToLoadBalancer is the one suspension with no catch-up on resume: instances launched while it was suspended are never registered, and you must register them manually. Everything else replays its backlog the moment you resume, which makes resuming a burst of work rather than a return to normal."
+problem: "Auto Scaling lets you suspend nine named processes to stop it interfering while you investigate something. The processes are not independent, and the dependency table is where the surprises are. Suspending Terminate leaves AZRebalance active but broken - it launches without terminating, which AWS documents as growing the group up to 10 percent larger than its maximum size, and the group can remain above its maximum until Terminate is resumed. Suspending Launch leaves ReplaceUnhealthy terminating unhealthy instances without launching replacements, so the group shrinks and cannot refill itself. And AddToLoadBalancer is the one suspension with no catch-up on resume: instances launched while it was suspended are never registered, and you must register them manually. Recovery on resume is process-specific rather than a single backlog replay: Launch, Terminate and ReplaceUnhealthy replace what was marked or terminated during the suspension, AlarmNotification evaluates the breaches current at that moment, and ScheduledActions does not run actions whose time has passed."
 builds: "A precise reading of what suspending each Auto Scaling process does: all nine processes, the documented cross-effects of suspending Launch or Terminate, which suspensions queue work and replay it on resume and which lose it, the one that leaves a permanent gap, how HealthCheck and ReplaceUnhealthy split one loop in two, what administrative suspension is and what triggers it, and the features that stop working when Launch or Terminate are suspended."
 verified_claims:
   - claim: "AZRebalance is still active but does not function properly. It can launch new instances without terminating the old ones. This could cause your Auto Scaling group to grow up to 10 percent larger than its maximum size, because this is allowed temporarily during rebalancing activities. Your Auto Scaling group could remain above its maximum size until you resume the"
@@ -111,13 +111,16 @@ verified_claims:
           was suspended. You must register those instances manually</strong>.&rdquo;</em>
         </p>
         <p>
-          Every other suspension on the page queues its work and replays it on resume. This one does not.
-          The result is a set of instances that are <code>InService</code>, passing health checks, counted
-          toward desired capacity and receiving no traffic.
+          Several other suspensions have some form of recovery on resume, each specific to the process.
+          This one has none. The result is a set of instances that are <code>InService</code>, passing
+          health checks, counted toward desired capacity and receiving no traffic.
         </p>
         <p>
-          Nothing about the group reports it. Capacity looks correct, the instances look healthy, and the
-          load balancer is serving from a smaller pool than the group thinks it has. If the suspension
+          Nothing surfaces it on its own. Capacity looks correct, the instances look healthy, and the
+          load balancer is serving from a smaller pool than the group thinks it has &mdash; but it is
+          straightforwardly detectable once you look, by diffing the group's instance IDs from
+          <code>DescribeAutoScalingGroups</code> against the registered targets from
+          <code>DescribeTargetHealth</code>. If the suspension
           overlapped a scale-out, the capacity you added during a traffic peak is the capacity that is not
           taking traffic.
         </p>
@@ -153,7 +156,7 @@ verified_claims:
   <div class="section" id="architecture">
     <h2>Architecture</h2>
 
-    <img src="/blog/assets/diagrams/arch-129-asg-suspended-processes.svg" alt="Diagram: Amazon EC2 Auto Scaling suspended processes. Nine processes can be suspended: Launch, Terminate, AddToLoadBalancer, AlarmNotification, AZRebalance, HealthCheck, InstanceRefresh, ReplaceUnhealthy and ScheduledActions. The processes are not independent. With Terminate suspended, AZRebalance is still active but does not function properly, launching new instances without terminating the old ones, which can cause the group to grow up to 10 percent larger than its maximum size and to remain above its maximum until Terminate is resumed; ReplaceUnhealthy becomes inactive although HealthCheck does not, so instances are still marked unhealthy and are all replaced immediately when Terminate resumes; an instance refresh does not replace instances; and alarms and scheduled actions remain active but cannot initiate scale-in. With Launch suspended, ReplaceUnhealthy continues to terminate unhealthy instances but does not launch replacements, so the group drains and cannot refill, and on resume Auto Scaling immediately replaces every instance it terminated during the suspension; AZRebalance stops rebalancing; an instance refresh does not replace instances; and alarms and scheduled actions remain active but cannot initiate scale-out. AddToLoadBalancer is the only suspension with no catch-up on resume: Auto Scaling launches instances but does not add them to the load balancer target group or Classic Load Balancer, and on resume it does not add the instances launched while the process was suspended, which must be registered manually, leaving instances that are in service and healthy but taking no traffic. HealthCheck suspended stops Auto Scaling marking instances unhealthy from EC2 and Elastic Load Balancing checks while custom health checks continue to work. ReplaceUnhealthy suspended still allows instances to be marked unhealthy but not replaced, and the ReplaceUnhealthy process calls Terminate first and then Launch. InstanceRefresh suspended pauses an in-progress refresh without cancelling it. AZRebalance suspended stops redistribution after certain events though scale-out and scale-in still try to balance zones, and on resume rebalancing calls Launch first and then Terminate; warm pools are unaffected. AlarmNotification on resume considers policies whose alarm thresholds are currently in breach, whereas ScheduledActions on resume only considers actions whose scheduled time has not yet passed, so missed scheduled actions are lost. When Launch or Terminate are suspended the maximum instance lifetime feature cannot replace any instances, Spot Instances can still be interrupted but not replaced, instances can be detached but not attached, and an instance can be put into Standby but not returned to service. Auto Scaling can also apply an administrative suspension itself, most commonly to groups that have been trying to launch instances for over 24 hours without succeeding.">
+    <img src="/blog/assets/diagrams/arch-129-asg-suspended-processes.svg" alt="Diagram: Amazon EC2 Auto Scaling suspended processes. Nine processes can be suspended: Launch, Terminate, AddToLoadBalancer, AlarmNotification, AZRebalance, HealthCheck, InstanceRefresh, ReplaceUnhealthy and ScheduledActions. The processes are not independent. With Terminate suspended, AZRebalance is still active but does not function properly, launching new instances without terminating the old ones, which can cause the group to grow up to 10 percent larger than its maximum size and to remain above its maximum until Terminate is resumed; ReplaceUnhealthy becomes inactive although HealthCheck does not, so instances are still marked unhealthy and are all replaced immediately when Terminate resumes; an instance refresh does not replace instances; and alarms and scheduled actions remain active but cannot initiate scale-in. With Launch suspended, ReplaceUnhealthy continues to terminate unhealthy instances but does not launch replacements, so the group drains and cannot refill, and on resume Auto Scaling immediately replaces every instance it terminated during the suspension; AZRebalance stops rebalancing; an instance refresh does not replace instances; and alarms and scheduled actions remain active but cannot initiate scale-out. AddToLoadBalancer is the only suspension with no catch-up on resume: Auto Scaling launches instances but does not add them to the load balancer target group or Classic Load Balancer, and on resume it does not add the instances launched while the process was suspended, which must be registered manually, leaving instances that are in service and healthy but taking no traffic. HealthCheck suspended stops Auto Scaling marking instances unhealthy from EC2 and Elastic Load Balancing checks while custom health checks continue to work. ReplaceUnhealthy suspended still allows instances to be marked unhealthy but not replaced, and the ReplaceUnhealthy process calls Terminate first and then Launch. InstanceRefresh suspended pauses an in-progress refresh without cancelling it. AZRebalance suspended stops redistribution after certain events though scale-out and scale-in still try to balance zones, and on resume rebalancing calls Launch first and then Terminate; warm pools are unaffected. Recovery on resume is specific to each process rather than a single backlog replay: AlarmNotification on resume considers policies whose alarm thresholds are currently in breach rather than those that were in breach during the suspension, so a scale-out missed during a spike that has since resolved never runs and the group ran under-capacity for that period, whereas ScheduledActions on resume only considers actions whose scheduled time has not yet passed, so missed scheduled actions are lost. When Launch or Terminate are suspended the maximum instance lifetime feature cannot replace any instances, Spot Instances can still be interrupted but not replaced, instances can be detached but not attached, and an instance can be put into Standby but not returned to service. Auto Scaling can also apply an administrative suspension itself, which AWS describes as most commonly applying to groups that have been trying to launch instances for over 24 hours without succeeding, making it the usual circumstance rather than a guaranteed threshold. Suspended processes and the reason for each are returned by DescribeAutoScalingGroups, and instances left unregistered by an AddToLoadBalancer suspension can be found by comparing the group's instance IDs against the load balancer's registered targets.">
 
     <h3>The nine processes</h3>
     <div class="table-scroll">
@@ -223,21 +226,23 @@ verified_claims:
     </p>
     <p>
       So you can keep the diagnosis and stop the action, or stop the diagnosis and keep the action
-      available for your own verdicts. The documented pattern for an investigation is the first:
-      suspend <code>HealthCheck</code>, then set health state by hand and let
-      <code>ReplaceUnhealthy</code> act on what you decide.
+      available for your own verdicts. The documented pattern for an investigation is the second of those:
+      suspending <code>HealthCheck</code> while leaving <code>ReplaceUnhealthy</code> active stops
+      automatic health classification from EC2 and Elastic Load Balancing, while still allowing
+      replacement driven by a health status you assign manually or by your own custom health checks.
     </p>
 
-    <h3>Resuming is a burst, not a return to normal</h3>
+    <h3>Resuming is process-specific, not a single replay</h3>
     <p>
-      Four of the nine queue work during suspension and release it immediately on resume. This is the
-      operational property most likely to catch somebody out, because the suspension is the deliberate act
-      and the resume feels like undoing it.
+      Resuming is not one behaviour. Each process has its own documented recovery, and they differ in kind
+      &mdash; some act on what accumulated, one evaluates the present, one discards what it missed, and one
+      does nothing at all. This is the property most likely to catch somebody out, because the suspension
+      is the deliberate act and the resume feels like simply undoing it.
     </p>
     <div class="table-scroll">
       <table>
         <thead>
-          <tr><th>On resuming</th><th>What happens at once</th></tr>
+          <tr><th>On resuming</th><th>What that process does</th></tr>
         </thead>
         <tbody>
           <tr><td><code>Launch</code></td><td>Every instance terminated during the suspension is replaced</td></tr>
@@ -256,8 +261,9 @@ verified_claims:
       <em>&ldquo;When you resume ScheduledActions, Amazon EC2 Auto Scaling only considers scheduled actions
       whose scheduled time has not yet passed.&rdquo;</em> <code>AlarmNotification</code> does not discard
       so much as re-evaluate &mdash; it looks at what is in breach now, not what was in breach then, which
-      is the right behaviour for an alarm and means a suspension that spanned a resolved spike costs you
-      nothing.
+      is the right behaviour for an alarm. It is not free, though: a suspension that spanned a spike which
+      has since resolved means the scale-out never happened, so the group ran under-capacity for the
+      duration, and resuming does not go back and add that capacity.
     </p>
 
     <h3>What else stops working</h3>
@@ -307,11 +313,17 @@ verified_claims:
       instances.&rdquo;</em>
     </p>
     <p>
-      This is the one to know about before you meet it, because its symptom is a group that has stopped
-      trying. A launch template pointing at a deregistered AMI, a subnet with no addresses, a service quota
-      reached &mdash; after a day of failures Auto Scaling stops, and the group then looks idle rather
-      than broken. The processes can be resumed like any other, but resuming without fixing the launch
-      failure restarts the same loop.
+      Note the wording: <em>&ldquo;most commonly applies&rdquo;</em> describes the usual circumstance, not
+      a guaranteed cutoff. AWS does not commit to suspending at 24 hours, so this is something to recognise
+      rather than a timer to design against.
+    </p>
+    <p>
+      It is worth knowing about before you meet it, because its symptom is a group that has stopped trying.
+      A launch template pointing at a deregistered AMI, a subnet with no addresses, a service quota reached
+      &mdash; after a sustained run of failures Auto Scaling may stop, and the group then looks idle rather
+      than broken. Suspended processes and the reason for each are returned by
+      <code>DescribeAutoScalingGroups</code>, which is where to confirm it. The processes can be resumed
+      like any other, but resuming without fixing the launch failure restarts the same loop.
     </p>
   </div>
 
@@ -374,7 +386,7 @@ verified_claims:
           <tr>
             <td>Resuming after a long suspension</td>
             <td>Expect a burst, and resume during a quiet window</td>
-            <td>Four processes release their whole backlog at once</td>
+            <td>Each process recovers differently, and three of them replace instances</td>
           </tr>
           <tr>
             <td>Suspensions that span a scheduled action</td>
@@ -384,7 +396,7 @@ verified_claims:
           <tr>
             <td>A group that has gone quiet</td>
             <td>Check for an administrative suspension</td>
-            <td>After 24 hours of failed launches, Auto Scaling stops trying</td>
+            <td>Over 24 hours of failed launches is its most common circumstance</td>
           </tr>
           <tr>
             <td>Spot groups</td>
@@ -428,14 +440,16 @@ verified_claims:
     <p>
       The finding I would act on is the load balancer one, not the maximum-size one. A group above
       <code>MaxSize</code> is visible in the console the moment you look, and it costs money rather than
-      availability. Instances that are in service, healthy and unregistered are invisible from every
-      surface the group exposes, they persist after the suspension ends, and the only thing that reveals
-      them is comparing the target group's host count against the group's &mdash; which nobody does unless
-      they already suspect it.
+      availability. Instances that are in service, healthy and unregistered are not surfaced by anything
+      that watches the group itself, and they persist after the suspension ends. They are perfectly
+      detectable &mdash; diff the group's instance IDs against the load balancer's registered targets, and
+      read the suspended processes and their reasons from <code>DescribeAutoScalingGroups</code> &mdash;
+      but that is a check somebody has to decide to run.
     </p>
     <p>
       That is the pattern this series has found ten times now: the behaviour is documented, the consequence
-      is documented, and nothing in the system tells you it happened.
+      is documented, and nothing volunteers that it happened &mdash; the evidence is there in the APIs for
+      whoever thinks to ask.
     </p>
 
     <div class="next-post">
