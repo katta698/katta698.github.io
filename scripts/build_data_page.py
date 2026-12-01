@@ -146,8 +146,7 @@ STAGES = [
      "matters and nobody budgets for.",
      "Data stewards and governance leads, where those roles exist at all.",
      {"aws": ["Lake Formation", "DataZone", "Clean Rooms",
-              "AWS Glue Data Catalog", "Glue Data Catalog",
-              "AWS Entity Resolution"],
+              "AWS Glue Data Catalog", "AWS Entity Resolution"],
       # Microsoft Purview was missing from the Azure catalogue entirely, so
       # no announcement about it could be tagged and this cell could never
       # fill. It is curated in now; whether the number stays at zero is then

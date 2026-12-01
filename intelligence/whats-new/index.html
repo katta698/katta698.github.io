@@ -391,6 +391,30 @@ document.documentElement.setAttribute('data-palette',p);})();
   .kind{color:var(--text-muted);border:1px solid var(--border);border-radius:3px;
         padding:0 .3rem;margin-right:.15rem}
   .empty{padding:2.5rem 0;color:var(--text-muted);font-size:.9rem}
+
+  /* The shape of a service's year, above the list of individual rows.
+     Appears only once a filter has narrowed the view to something a shape
+     can be read from -- on the unfiltered 5,000-row view it would be noise. */
+  #story{border:1px solid var(--border);border-radius:6px;padding:.95rem 1rem;
+         margin:0 0 1rem;background:var(--card)}
+  #story h3{margin:0 0 .2rem;font-size:1rem;font-weight:600}
+  #story .sub{margin:0 0 .75rem;font-size:.8rem;color:var(--text-muted)}
+  #story .kinds{display:flex;flex-wrap:wrap;gap:.35rem;margin:0 0 .8rem}
+  #story .kind-pill{font-size:.72rem;border:1px solid var(--border);
+         border-radius:999px;padding:.22rem .55rem;color:var(--text-muted);
+         white-space:nowrap}
+  #story .kind-pill b{color:var(--text);font-weight:600}
+  #story .spark{display:flex;align-items:flex-end;gap:2px;height:30px;margin:0 0 .3rem}
+  #story .spark i{flex:1 1 0;background:var(--border);border-radius:1px;min-height:2px}
+  #story .spark i.on{background:var(--accent)}
+  #story .axis{display:flex;justify-content:space-between;font-size:.66rem;
+         color:var(--text-muted);font-family:var(--mono);margin:0 0 .85rem}
+  #story .ask{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center}
+  #story .ask button{font:inherit;font-size:.78rem;padding:.45rem .8rem;
+         border:1px solid var(--border);border-radius:6px;background:var(--bg);
+         color:var(--text);cursor:pointer;min-height:38px}
+  #story .ask button.primary{border-color:var(--accent);color:var(--accent)}
+  #story .ask .hint{font-size:.72rem;color:var(--text-muted)}
   .note{margin-top:2rem;padding-top:1rem;border-top:1px solid var(--border);
         font-size:.78rem;line-height:1.7;color:var(--text-muted)}
   .note code{font-family:var(--mono);font-size:.72rem}
@@ -691,7 +715,7 @@ a:active,button:active{opacity:.72}
       <span class="of">announcements from AWS, Azure and Google Cloud</span>
     </div>
     <p class="nw-fresh">Fetched 30 Nov &middot; newest announcement 30 Nov</p>
-    <p class="lede">Filterable by service and date. Each one links to the vendor's own page &mdash; nothing here is summarised or rewritten.</p>
+    <p class="lede">Filterable by service and date. Each one links to the vendor's own page &mdash; nothing here is summarised or rewritten. Filter to a service and you also get the shape of its year, and a button that copies the whole run as a prompt for whichever AI assistant you already use.</p>
     <!-- The two links sat at the end of the sentence above, 4px apart, in the
          same colour and weight and both underlined -- so they read as one long
          link, "Anything broken right now? -> Where this comes from", tacked
@@ -718,6 +742,7 @@ a:active,button:active{opacity:.72}
     </div>
     <div class="row" id="svcs"></div>
   </div>
+  <section id="story" hidden aria-live="polite"></section>
   <div id="list" class="list-reserved"></div>
   <button id="more" hidden>Show more</button>
   <p class="note">Built from the three clouds' own release feeds, not from a summary of them. Coverage begins 2026-08-25 for AWS, 2023-05-15 for Azure and 2026-08-05 for Google Cloud &mdash; anything earlier was already off the vendors' feeds before this archive existed. Blog posts and CVE bulletins are collected too but deliberately kept out of this view: they answer a different question. Service labels come from each vendor's own naming, so a few will be imprecise; the link is always the authority.</p>
@@ -807,6 +832,22 @@ function filtered(){
   });
 }
 
+/* filtered() minus the date cutoff. "What is new with EBS" is a question
+   about the service, not about the last thirty days -- the list below stays
+   governed by the date control, but the shape and the prompt should not be. */
+function allMatching(){
+  var q = document.getElementById('q').value.trim().toLowerCase();
+  return pool().filter(function(r){
+    if(cloud !== 'all' && r.c !== cloud) return false;
+    if(svc && r.s.indexOf(svc) === -1) return false;
+    if(q){
+      var hay = r.t + ' ' + r.s.join(' ') + ' ' + (r.st || '');
+      if(!qWords(q).every(function(w){ return hasWord(hay, w); })) return false;
+    }
+    return true;
+  });
+}
+
 function render(){
   var rows = filtered(), list = document.getElementById('list');
   document.getElementById('count').textContent =
@@ -821,6 +862,7 @@ function render(){
                 + ' <b>Blogs &amp; bulletins</b> above, or a wider date range.')
       + '</p>';
     document.getElementById('more').hidden = true;
+    document.getElementById('story').hidden = true;
     return;
   }
   var slice = rows.slice(0, shown), html = '', lastDay = '';
@@ -852,10 +894,195 @@ function render(){
       + '</div></div>';
   });
   list.innerHTML = html;
+  renderStory(rows);
   // The reservation has done its job once the list has content; a
   // filtered view is usually shorter and should not sit on a tall blank.
   list.classList.remove('list-reserved');
   document.getElementById('more').hidden = rows.length <= shown;
+}
+
+/* ------------------------------------------------------------------ story
+ *
+ * What a service's year looked like, computed in the browser from the rows
+ * already on the page. No model is involved and nothing is generated: every
+ * number here is a count of announcements you can click through to.
+ *
+ * The categories come from the vendors' own announcement language. They are
+ * a reading aid, not a taxonomy -- a title can legitimately be two of these
+ * and the first match wins, so the counts answer "roughly what kind of year
+ * was this" and not "exactly how many GAs were there".
+ */
+var KINDS = [
+  ['Ending',      /deprecat|\bretir|end[- ]of[- ](?:support|life|sale)\b|\beol\b|will be removed\b|no longer (?:supported|available)\b|discontinu|sunset/i],
+  ['Preview',     /\b(?:public |private |limited |gated )?preview\b|\bbeta\b|\balpha\b|early access/i],
+  ['Now GA',      /generally available|\bGA\b|now available(?! in)|general availability|now supports|now offers/i],
+  ['New regions', /available in .{0,40}\b(?:region|regions)\b|additional regions|expands? to|more regions/i],
+  ['Pricing',     /\bpric|\bcost\b|\bfree tier\b|price reduction|savings plan|\bdiscount/i],
+  ['Performance', /\bfaster\b|\bperformance\b|\bthroughput\b|\blatency\b|\bincreas(?:e|ed|es)\b|\bimproved?\b|\bup to \d/i],
+  ['Integration', /\bintegrat|\bsupport for\b|\bconnector\b|\binterop/i],
+  ['Security',    /\bencrypt|\bIAM\b|\bKMS\b|\bcompliance\b|\bFedRAMP\b|\bHIPAA\b|\baudit\b|\bpermission/i]
+];
+
+function kindOf(r){
+  var hay = r.t + ' ' + (r.st || '');
+  for(var i = 0; i < KINDS.length; i++) if(KINDS[i][1].test(hay)) return KINDS[i][0];
+  return 'Other';
+}
+
+/* A canary, run once on load. A classifier that cannot fail is worse than no
+   classifier, and these are real titles from the store. */
+function kindCanary(){
+  var cases = [
+    ['Amazon EBS now supports associating additional KMS keys with snapshots', 'Now GA'],
+    ['Policy Controller is deprecated as of November 12, 2026', 'Ending'],
+    ['Private Preview: Managed Service for Apache Spark on GKE v2', 'Preview']
+  ];
+  for(var i = 0; i < cases.length; i++){
+    if(kindOf({t: cases[i][0], st: ''}) !== cases[i][1]){
+      if(window.console) console.warn('kindOf canary failed:', cases[i][0],
+                                      'got', kindOf({t: cases[i][0], st: ''}));
+      return false;
+    }
+  }
+  return true;
+}
+
+function monthsBack(n){
+  var out = [], now = new Date();
+  for(var i = n - 1; i >= 0; i--){
+    var m = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    out.push(m.getFullYear() + '-' + ('0' + (m.getMonth() + 1)).slice(-2));
+  }
+  return out;
+}
+
+/* The prompt. This page does retrieval; whichever assistant you already use
+   does the reading. That split is deliberate: everything handed over can be
+   proved from the store, and nothing here invents a "previously it was X". */
+var PROMPT_CAP = 80;
+
+function buildPrompt(rows, label){
+  var use = rows.slice(0, PROMPT_CAP);
+  var newest = use[0], oldest = use[use.length - 1];
+  var L = [];
+  L.push('I want to understand what has actually changed with ' + label + '.');
+  L.push('');
+  L.push('Below are ' + use.length + ' announcements taken from the vendors’ own');
+  L.push('release feeds, newest first, covering ' + (oldest ? oldest.d : '?') +
+         ' to ' + (newest ? newest.d : '?') + '.');
+  L.push('Each line is: date | cloud | title | link');
+  L.push('');
+  use.forEach(function(r){
+    L.push(r.d + ' | ' + (SHORT[r.c] || r.c) + ' | ' + r.t + ' | ' + r.u);
+  });
+  if(rows.length > use.length){
+    L.push('');
+    L.push('(' + (rows.length - use.length) + ' older items omitted to keep this pasteable.)');
+  }
+  L.push('');
+  L.push('Please:');
+  L.push('1. Group these into themes and explain what each one actually changed.');
+  L.push('2. For each theme, say what the situation was BEFORE and what it is now.');
+  L.push('3. Call out anything that is a deprecation, a breaking change, or a');
+  L.push('   migration someone has to plan for, with its date.');
+  L.push('4. Say what a team already running this at scale should consider doing,');
+  L.push('   and what they can safely ignore.');
+  L.push('');
+  L.push('Work only from the announcements above. Where a title is too thin to tell');
+  L.push('what changed, say so and point me at the link rather than guessing. If you');
+  L.push('can open the links, read them before answering.');
+  return L.join('\n');
+}
+
+function currentLabel(){
+  var bits = [], q = document.getElementById('q').value.trim();
+  if(svc) bits.push(svc);
+  if(q && !svc) bits.push('"' + q + '"');
+  if(cloud !== 'all') bits.push('on ' + (SHORT[cloud] || cloud));
+  return bits.length ? bits.join(' ') : 'these cloud services';
+}
+
+function renderStory(shownRows){
+  var box = document.getElementById('story');
+  var q = document.getElementById('q').value.trim();
+  /* Only once the view is actually about something. An unfiltered 5,000-row
+     page has no story to tell, and a panel there would be decoration. */
+  if(!svc && !q){ box.hidden = true; return; }
+  var rows = allMatching();
+  if(rows.length < 2){ box.hidden = true; return; }
+  rows.sort(function(a, b){ return a.d < b.d ? 1 : (a.d > b.d ? -1 : 0); });
+  var hiddenByDate = rows.length - shownRows.length;
+
+  var counts = {}, order = [];
+  rows.forEach(function(r){
+    var k = kindOf(r);
+    if(counts[k] === undefined){ counts[k] = 0; order.push(k); }
+    counts[k]++;
+  });
+  order.sort(function(a, b){ return counts[b] - counts[a]; });
+
+  var months = monthsBack(12), per = {};
+  months.forEach(function(m){ per[m] = 0; });
+  rows.forEach(function(r){ var m = r.d.slice(0, 7); if(per[m] !== undefined) per[m]++; });
+  var peak = 1;
+  months.forEach(function(m){ if(per[m] > peak) peak = per[m]; });
+
+  var newest = rows[0], oldest = rows[rows.length - 1], label = currentLabel();
+
+  var h = '<h3>' + esc(label) + '</h3>';
+  h += '<p class="sub">' + rows.length + ' announcement' + (rows.length === 1 ? '' : 's')
+     + ' from ' + esc(oldest.d) + ' to ' + esc(newest.d)
+     + '. Counted here, not summarised.'
+     + (hiddenByDate > 0
+         ? ' <b>' + hiddenByDate + '</b> of them are older than the date range below,'
+           + ' so the list does not show them — the prompt does.'
+         : ' Every one is in the list below.')
+     + '</p>';
+
+  h += '<div class="kinds">';
+  order.forEach(function(k){
+    h += '<span class="kind-pill"><b>' + counts[k] + '</b> ' + esc(k.toLowerCase()) + '</span>';
+  });
+  h += '</div>';
+
+  h += '<div class="spark">';
+  months.forEach(function(m){
+    var v = per[m], pct = Math.round(v / peak * 100);
+    h += '<i class="' + (v ? 'on' : '') + '" style="height:' + Math.max(pct, 4) + '%"'
+       + ' title="' + esc(m) + ': ' + v + '"></i>';
+  });
+  h += '</div><div class="axis"><span>' + esc(months[0]) + '</span><span>'
+     + esc(months[months.length - 1]) + '</span></div>';
+
+  h += '<div class="ask">'
+     + '<button type="button" class="primary" id="ask-copy">Copy as a prompt</button>'
+     + '<span class="hint">Paste into ChatGPT, Claude or Gemini to have it explain '
+     + 'the change. Nothing leaves this page.</span></div>';
+
+  box.innerHTML = h;
+  box.hidden = false;
+
+  document.getElementById('ask-copy').addEventListener('click', function(){
+    var text = buildPrompt(rows, label), btn = this;
+    function done(ok){
+      btn.textContent = ok ? 'Copied — now paste it' : 'Could not copy';
+      setTimeout(function(){ btn.textContent = 'Copy as a prompt'; }, 2600);
+    }
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(text).then(function(){ done(true); },
+                                               function(){ fallbackCopy(text, done); });
+    } else { fallbackCopy(text, done); }
+  });
+}
+
+function fallbackCopy(text, done){
+  var ta = document.createElement('textarea');
+  ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+  document.body.appendChild(ta); ta.select();
+  var ok = false;
+  try { ok = document.execCommand('copy'); } catch(e) { ok = false; }
+  document.body.removeChild(ta);
+  done(ok);
 }
 
 function buildPills(){

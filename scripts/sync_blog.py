@@ -373,6 +373,15 @@ def stamp_static_pages():
     # list, so a new page in that folder is covered by existing.
     targets += sorted((REPO_ROOT / "connect").glob("*.html"))
     targets += sorted(REPO_ROOT.glob("connect-demo*.html"))
+    # /data/ and the intelligence sub-pages. Each is written by its own
+    # builder, which stamps the token current AT BUILD TIME -- so they go
+    # stale the moment a stylesheet changes and their builder is not
+    # re-run, which is most syncs. Found pinned to 26de8759 while the
+    # assets had moved to bf6a32ba. Same fault as the three above, and the
+    # fourth time this list has been short: stamp them here as well, so
+    # being out of date no longer depends on remembering to rebuild.
+    targets.append(REPO_ROOT / "data" / "index.html")
+    targets += sorted((REPO_ROOT / "intelligence").glob("*/index.html"))
     # /reinvent-2026/ and its sub-pages, the third time this list has been
     # short. They were pinned to a43406a8 on origin while the shared assets
     # had moved to 26de8759, so a reader who had been to the site before ran
