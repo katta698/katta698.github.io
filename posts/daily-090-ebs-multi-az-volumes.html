@@ -1,0 +1,495 @@
+---
+title: "AWS Daily Intelligence #90 - Nothing fails it over for you"
+date: '2026-12-01T10:00:00'
+slug: aws-daily-intelligence-ebs-multi-az-volumes
+labels: [AWS, "AWS Daily Intelligence"]
+verified: '2026-12-01'
+catch: "EBS multi-AZ volumes synchronously replicate a gp3 or io2 volume across two Availability Zones, giving an RPO of zero and ten nines of durability on io2. The announcement says you initiate failover with a single API call, and that is the detail to sit with: AWS states plainly that Amazon EBS does not automatically fail over, so this is a replication feature with a manual trigger, not an automatic one. Two more things the announcement leaves out. The standby replica does not support I/O operations until you fail over to it, so you are paying for a second copy you cannot read. And FailoverVolumes is not a readiness check - its DryRun option checks only whether you are authorised to call the action, not whether the volume could actually fail over, so the call you would naturally use to test readiness tests nothing of the sort. The unsupported list is long and includes Auto Scaling groups, Spot Instances, Multi-Attach and Fast Snapshot Restore, and write latency rises by the inter-AZ round trip, which caps achievable write IOPS at roughly your queue depth divided by that latency."
+verified_claims:
+  - claim: "With synchronous replication, Amazon EBS acknowledges each write to your application only after it stores the write on both the active replica and the standby replica"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "Your instance reads from and writes to the active replica. The standby replica does not support I/O operations until you fail over to it"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "Failover is designed to complete in under 10 seconds, 99% of the time"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "Amazon EBS does not automatically fail over from the active Availability Zone to the standby Availability Zone"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "FailoverVolumes is not a readiness check. Calling it performs the failover, and its DryRun option checks only whether you're authorized to call the action"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "The standby instance can see the device, but you cannot read from, directly write to, or mount a file system on the standby replica until you fail over"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "A multi-AZ volume has higher write latency than a single-AZ volume, because Amazon EBS synchronously replicates each write to the standby Availability Zone"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "The maximum achievable write IOPS is approximately your application's queue depth divided by the write latency. For example, to achieve 10,000 write IOPS at 900 microseconds of write latency, you need a queue depth of at least 9"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "To convert an existing single-AZ volume to a multi-AZ volume, create a snapshot of the volume, and then create a multi-AZ volume from the snapshot. You can't convert a volume in place by using"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "You can't convert a multi-AZ volume back to a single-AZ volume"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "You can attach up to 64 multi-AZ volumes to a single instance, subject to the instance type's volume attachment limit"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "Amazon EBS stops replicating to the standby replica, and the volume's ReplicationDataState changes to out-of-sync. During the transition, you might observe paused I/O, typically for up to about 60 seconds"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "As a general guideline, replicating the first 1 TiB of data takes up to 6 hours, each additional TiB up to 16 TiB takes about 1.2 hours per TiB, and data larger than 16 TiB takes up to 24 hours"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "Changing the standby Availability Zone is a billed operation"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "That instance requires Amazon EC2 capacity in the new active Availability Zone, and Amazon EC2 capacity is not guaranteed unless you reserve it"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "Snapshots and AMIs created from a multi-AZ volume don't retain the multi-AZ configuration"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "An instance-level failover is crash-consistent across the volumes, and either all of them fail over or none do"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "Multi-AZ volumes are not available in the following Regions: US West (N. California), Middle East (Bahrain), and Middle East (UAE)"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "You now have a recovery point objective of zero and 10-nines (99.99999999%) of durability for io2 volumes and 6-nines (99.9999%) of durability for gp3"
+    source: https://aws.amazon.com/about-aws/whats-new/2026/11/ebs-multi-az-volumes
+---
+
+<div id="jk-post">
+
+<p class="lead">
+  A block volume replicated synchronously across two Availability Zones, with a recovery point objective
+  of zero, is a primitive AWS has not offered before. It is a genuinely significant launch. The sentence
+  to read before you design around it is the one about who decides when to use the second copy.
+</p>
+
+<p>
+  <em>&ldquo;<strong>Amazon EBS does not automatically fail over</strong> from the active Availability
+  Zone to the standby Availability Zone.&rdquo;</em>
+</p>
+
+<div class="section" id="summary">
+  <h2>Executive summary</h2>
+  <p>
+    The replication is real and strict:
+    <em>&ldquo;With synchronous replication, Amazon EBS acknowledges each write to your application only
+    after it stores the write on both the active replica and the standby replica.&rdquo;</em> That is what
+    buys the headline figure &mdash;
+    <em>&ldquo;You now have a recovery point objective of zero and 10-nines (99.99999999%) of durability
+    for io2 volumes and 6-nines (99.9999%) of durability for gp3.&rdquo;</em>
+  </p>
+  <p>
+    Failover is fast when you call it:
+    <em>&ldquo;Failover is designed to complete in under 10 seconds, 99% of the time.&rdquo;</em> And it
+    works at instance level as well as per volume:
+    <em>&ldquo;An instance-level failover is crash-consistent across the volumes, and either all of them
+    fail over or none do.&rdquo;</em>
+  </p>
+  <p>
+    What the announcement does not set out: that nothing triggers the failover for you, that the standby
+    copy is unreadable until you do, that the dry run will not tell you whether it would work, and that
+    Auto Scaling groups and Spot Instances are on the unsupported list.
+  </p>
+</div>
+
+<div class="section" id="changed">
+  <h2>What changed</h2>
+  <div class="table-scroll">
+    <table>
+      <thead>
+        <tr><th>Property</th><th>Value</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Volume types</td><td><code>gp3</code> and <code>io2</code>, boot and data volumes</td></tr>
+        <tr><td>Replication</td><td>Synchronous to one chosen standby Availability Zone</td></tr>
+        <tr><td>RPO</td><td>Zero</td></tr>
+        <tr><td>Durability</td><td>99.99999999% (io2), 99.9999% (gp3)</td></tr>
+        <tr><td>Failover</td><td><code>FailoverVolumes</code>, manual, under 10 seconds 99% of the time</td></tr>
+        <tr><td>Per instance</td><td>Up to 64 multi-AZ volumes, within the instance's attachment limit</td></tr>
+        <tr><td>Standby instance</td><td>Optional, and cannot read the volume until failover</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>
+    <em>&ldquo;You can attach up to 64 multi-AZ volumes to a single instance, subject to the instance
+    type's volume attachment limit.&rdquo;</em> Single-AZ and multi-AZ volumes can share an instance.
+  </p>
+</div>
+
+<div class="section" id="architecture">
+  <h2>Architecture</h2>
+
+  <img src="/blog/assets/diagrams/daily-090-ebs-multi-az-volumes.svg" alt="Diagram: Amazon EBS multi-AZ volumes. A multi-AZ volume synchronously replicates a gp3 or io2 volume across two Availability Zones in one Region, as an active replica and a standby replica under a single volume ID, and Amazon EBS acknowledges each write only after storing it on both replicas, which gives a recovery point objective of zero and ten nines of durability for io2 or six nines for gp3. The instance reads from and writes to the active replica, and the standby replica does not support I/O operations until you fail over to it; a standby instance can be attached in advance and will see the device but cannot read from, directly write to, or mount a file system on the standby replica before failover. Amazon EBS does not automatically fail over from the active to the standby Availability Zone. Failover is started by calling the FailoverVolumes API and is designed to complete in under 10 seconds, 99 percent of the time, and an instance-level failover is crash-consistent across volumes so either all fail over or none do. FailoverVolumes is not a readiness check: calling it performs the failover, and its DryRun option checks only whether you are authorised to call the action, not whether the volume is ready, so readiness must be read beforehand from the FailoverReadiness and ReplicationDataState status values. Write latency is higher than a single-AZ volume because each write is synchronously replicated, approximately the single-AZ write latency plus the inter-Availability Zone network round trip and a small replication overhead, and the maximum achievable write IOPS is approximately the application's queue depth divided by the write latency, so achieving 10,000 write IOPS at 900 microseconds requires a queue depth of at least 9. Conversion is one-way and not in place: an existing single-AZ volume becomes multi-AZ only by snapshot and restore, ModifyVolume cannot convert in place, and a multi-AZ volume cannot be converted back to single-AZ. If the standby replica, standby Availability Zone or replication link has a problem the volume stays available on the active replica, replication stops, ReplicationDataState becomes out-of-sync and I/O may pause for up to about 60 seconds; rebuilding is best effort, with the first 1 TiB taking up to 6 hours, each additional TiB to 16 TiB about 1.2 hours per TiB, and data over 16 TiB up to 24 hours. Changing the standby Availability Zone is a billed operation and failover is rejected while the new standby catches up. Snapshots and AMIs created from a multi-AZ volume do not retain the multi-AZ configuration. EC2 capacity in the standby Availability Zone is not guaranteed unless reserved. Multi-AZ volumes do not support Multi-Attach, NVMe reservations, Fast Snapshot Restore, copy volume, managed instances, AWS Fault Injection Service, Auto Scaling groups, Spot Instances or the CreateReplaceRootVolumeTask API, and are unavailable in US West North California, Middle East Bahrain and Middle East UAE as well as GovCloud and the China Regions.">
+
+  <h3>The standby is a replica, not a reader</h3>
+  <p>
+    <em>&ldquo;Your instance reads from and writes to the active replica. The standby replica does not
+    support I/O operations until you fail over to it.&rdquo;</em>
+  </p>
+  <p>
+    You can attach an instance in the standby zone ahead of time, which is the sensible thing to do
+    because it removes a step from the failover path. But:
+    <em>&ldquo;The standby instance can see the device, but you cannot read from, directly write to, or
+    mount a file system on the standby replica until you fail over.&rdquo;</em>
+  </p>
+  <p>
+    So this is not a read replica and should not be budgeted as one. It is a second copy that exists to be
+    promoted. Anyone hoping to serve reads from the standby zone to halve cross-zone traffic is looking at
+    the wrong feature.
+  </p>
+
+  <h3>The dry run that does not check what you want checked</h3>
+  <p>
+    This is the sharpest operational detail on the page. EBS reports failover readiness &mdash; a
+    <code>FailoverReadiness</code> field, a <code>VolumeFailoverReadiness</code> CloudWatch metric and an
+    NVMe log field &mdash; so there is a proper way to ask. What there is not is a safe way to ask by
+    calling the failover API:
+  </p>
+  <p>
+    <em>&ldquo;<code>FailoverVolumes</code> is not a readiness check. Calling it performs the failover,
+    and its <code>DryRun</code> option checks only whether you're authorized to call the action.&rdquo;</em>
+  </p>
+  <p>
+    <code>DryRun</code> on an EC2 API conventionally means check without doing. Here it means check your
+    IAM permissions and nothing else. An operator reaching for <code>--dry-run</code> during an incident
+    to find out whether failover is possible learns only that they are allowed to try, and an operator who
+    misreads that as a readiness signal has already not failed over.
+  </p>
+  <p>
+    The documented approach is to read <code>FailoverReadiness</code> beforehand, understand that it is
+    based on the most recent metric view and may lag, and call <code>FailoverVolumes</code> only when you
+    intend to fail over. EBS evaluates readiness at call time and rejects with
+    <code>FailoverNotReady</code> if the standby cannot take over.
+  </p>
+
+  <h3>What the synchronous write costs</h3>
+  <p>
+    <em>&ldquo;A multi-AZ volume has higher write latency than a single-AZ volume, because Amazon EBS
+    synchronously replicates each write to the standby Availability Zone.&rdquo;</em> Write latency is
+    roughly the single-AZ latency plus the inter-AZ network round trip plus a small replication overhead.
+  </p>
+  <p>
+    The consequence is arithmetic rather than a tuning knob:
+    <em>&ldquo;The maximum achievable write IOPS is approximately your application's queue depth divided
+    by the write latency. For example, to achieve 10,000 write IOPS at 900 microseconds of write latency,
+    you need a queue depth of at least 9.&rdquo;</em>
+  </p>
+  <p>
+    An application with a shallow queue cannot reach its provisioned IOPS on a multi-AZ volume regardless
+    of what it provisioned, because each write now waits on another Availability Zone. This is the sort of
+    thing that does not show up in a functional test and does show up under production write load, and the
+    documentation says so: benchmark before production, and design for latency above your benchmark.
+  </p>
+  <p>
+    AWS also points at a real way to estimate it: the inter-Availability Zone latency metric in
+    Infrastructure performance gives the P50 round trip for a given zone pair, and zone pairs differ. The
+    worked example in the docs adds a 400 microsecond median round trip to an io2 volume's sub-500
+    microsecond write latency and arrives at 900 microseconds or more.
+  </p>
+
+  <h3>Conversion is one-way, and not in place</h3>
+  <ul>
+    <li>
+      <em>&ldquo;To convert an existing single-AZ volume to a multi-AZ volume, create a snapshot of the
+      volume, and then create a multi-AZ volume from the snapshot. You can't convert a volume in place by
+      using&rdquo;</em> <code>ModifyVolume</code>.
+    </li>
+    <li>
+      <em>&ldquo;You can't convert a multi-AZ volume back to a single-AZ volume.&rdquo;</em>
+    </li>
+  </ul>
+  <p>
+    So adopting this is a migration with downtime, and unadopting it is another one. Elastic Volumes can
+    change a multi-AZ volume between <code>gp3</code> and <code>io2</code>, and that is the extent of the
+    in-place flexibility.
+  </p>
+
+  <h3>The unsupported list is the design constraint</h3>
+  <p>
+    Multi-AZ volumes do not support Multi-Attach, NVMe reservations, Fast Snapshot Restore, copy volume,
+    managed instances, AWS Fault Injection Service, <strong>Auto Scaling groups</strong>,
+    <strong>Spot Instances</strong>, or the <code>CreateReplaceRootVolumeTask</code> API.
+  </p>
+  <p>
+    Two of those reshape where this fits. Auto Scaling groups being excluded means this is a feature for
+    pet instances &mdash; a database host, a licence server, a stateful singleton &mdash; and not for the
+    managed fleets that eleven posts of this architecture series have been about. Spot being excluded
+    follows from the same place: a volume you intend to fail over deliberately does not pair with compute
+    that can be reclaimed.
+  </p>
+  <p>
+    Fast Snapshot Restore being unsupported is worth noting separately, because it is the feature you
+    would normally reach for to make the restore side fast.
+  </p>
+
+  <h3>When the standby has a problem</h3>
+  <p>
+    The failure handling is sensible and the numbers are worth knowing:
+    <em>&ldquo;Amazon EBS stops replicating to the standby replica, and the volume's
+    <code>ReplicationDataState</code> changes to <code>out-of-sync</code>. During the transition, you
+    might observe paused I/O, typically for up to about 60 seconds.&rdquo;</em>
+  </p>
+  <p>
+    Your volume stays available throughout &mdash; the active replica keeps serving. But a minute of
+    paused I/O on a synchronously replicated volume is a real event for a latency-sensitive workload, and
+    it is caused by a problem in the zone you are not using.
+  </p>
+  <p>
+    Recovery is slow and explicitly best-effort:
+    <em>&ldquo;As a general guideline, replicating the first 1 TiB of data takes up to 6 hours, each
+    additional TiB up to 16 TiB takes about 1.2 hours per TiB, and data larger than 16 TiB takes up to 24
+    hours.&rdquo;</em> Until catch-up completes the volume is not ready to fail over, so a standby problem
+    costs you your resilience for hours, not minutes.
+  </p>
+
+  <h3>Two things to plan before you need them</h3>
+  <p>
+    First, compute. <em>&ldquo;That instance requires Amazon EC2 capacity in the new active Availability
+    Zone, and Amazon EC2 capacity is not guaranteed unless you reserve it.&rdquo;</em> A storage failover
+    that completes in under 10 seconds is of limited use if there is no instance to attach to, and the
+    documentation recommends treating a standby zone change as a planned configuration change rather than
+    something done reactively.
+  </p>
+  <p>
+    Second, snapshots.
+    <em>&ldquo;Snapshots and AMIs created from a multi-AZ volume don't retain the multi-AZ
+    configuration.&rdquo;</em> A volume restored from your backup is single-AZ unless you ask for
+    multi-AZ explicitly, which means a disaster-recovery runbook that restores from snapshot silently
+    drops the resilience property you adopted this feature for. There is a dedicated Data Lifecycle
+    Manager <code>MultiAvailabilityZone</code> policy that snapshots every multi-AZ volume in the Region
+    every 15 minutes and keeps the most recent.
+  </p>
+  <p>
+    And changing the standby zone is not free:
+    <em>&ldquo;Changing the standby Availability Zone is a billed operation.&rdquo;</em> Which matters
+    because after a failover your standby is the zone that just failed, so restoring two-zone resilience
+    means paying to replicate the whole volume again.
+  </p>
+</div>
+
+<div class="section" id="value">
+  <h2>Business value</h2>
+  <p>
+    The gap this fills is specific. EBS has always been a single-zone resource, so any workload that
+    needed its block storage to survive a zone had to build replication itself &mdash; database-native
+    replication, a distributed filesystem, or application-level write duplication. Each of those is a real
+    engineering commitment with its own failure modes.
+  </p>
+  <p>
+    Getting RPO zero at the block layer removes that work for the class of workload that cannot easily be
+    made zone-redundant any other way: single-writer databases, licence servers, legacy applications with
+    local state, anything where the vendor does not offer clustering.
+  </p>
+  <p>
+    Ten nines of durability on io2 is a separate benefit worth naming. That is two orders of magnitude
+    above single-AZ io2's five nines, and it comes from the data being in two independent zones rather
+    than from anything clever.
+  </p>
+</div>
+
+<div class="section" id="security">
+  <h2>Security considerations</h2>
+  <p>
+    The IAM model has a wrinkle worth planning for. Creating a multi-AZ volume needs permission in both
+    the active and the standby Availability Zone, and <code>FailoverVolumes</code> needs permission on the
+    volume and on the instances in both zones. A policy scoped by <code>ec2:AvailabilityZone</code> that
+    lists only today's zones will block a failover, and will also block a standby zone change &mdash;
+    which is exactly the operation you perform after an incident.
+  </p>
+  <p>
+    The documentation says to include any zone you might change the standby to in future. That is the kind
+    of thing to fix while writing the policy, not while recovering.
+  </p>
+  <p>
+    There is a dedicated condition key, <code>ec2:MultiAzConfigurationType</code>, with the value
+    <code>multi-az-1</code>, which lets you require or forbid multi-AZ volumes by policy. The docs note
+    that denying only <code>ec2:CreateVolume</code> leaves two other paths open &mdash;
+    <code>RunInstances</code> with a block device mapping, and
+    <code>RestoreVolumeFromRecycleBin</code> &mdash; so a deny needs all three actions to be complete.
+  </p>
+</div>
+
+<div class="section" id="cost">
+  <h2>Cost considerations</h2>
+  <p>
+    No rates are quoted, and the announcement points at the EBS pricing page, so there is no figure here
+    worth repeating. What is documented is the shape, and the shape has three parts.
+  </p>
+  <p>
+    You are storing the data twice, in two zones, and the standby copy cannot serve reads &mdash; so
+    unlike a read replica there is no workload you can move onto it to offset the cost. Second, changing
+    the standby zone is a billed operation charged on the data replicated, which is the amount written on
+    the active replica when the modification begins. Third, the compute recommendation has a cost: to make
+    failover actually usable you want reserved EC2 capacity in the standby zone, and a reservation is a
+    commitment.
+  </p>
+  <p>
+    Against that, the thing being replaced is often a self-built replication tier with its own instances,
+    licences and operational load. The comparison worth making is not against a single-AZ volume but
+    against whatever you are doing today to survive a zone.
+  </p>
+</div>
+
+<div class="section" id="operational">
+  <h2>Operational considerations</h2>
+  <p>
+    The monitoring surface is unusually complete and worth wiring up before this carries anything. EBS
+    reports <code>ReplicationDataState</code> with four values, <code>FailoverReadiness</code> with three,
+    and <code>CatchupProgress</code> and <code>CatchupTotalBytes</code> while a standby is catching up.
+    These come through <code>DescribeVolumeStatus</code>, CloudWatch metrics and an NVMe log page, and
+    they do not all carry the same fields &mdash; the catch-up values are only on
+    <code>DescribeVolumeStatus</code>.
+  </p>
+  <p>
+    One detail that will cost someone an afternoon: the multi-AZ status NVMe log page must be read from
+    the controller device, for example <code>/dev/nvme1</code>, not the namespace device
+    <code>/dev/nvme1n1</code>. Reading the wrong one fails with a <code>No such device or address</code>
+    error.
+  </p>
+  <p>
+    For deciding when to fail over, the documentation names two signal classes: per-volume performance
+    signals such as stalled I/O, and zone-level signals from Amazon Application Recovery Controller zonal
+    autoshift observer notifications. The second is the one that tells you the zone is in trouble rather
+    than your volume.
+  </p>
+  <p>
+    After calling <code>FailoverVolumes</code>, confirm with <code>DescribeVolumes</code> &mdash; the
+    zones will have swapped. An EventBridge <code>EBS Failover Notification</code> event also arrives, but
+    it can take minutes and reports <code>stalled</code> if the failover has not completed within two
+    minutes, which does not mean it has stopped.
+  </p>
+  <p>
+    Windows users: instances running EC2Launch v1 are affected after a failover and cannot reach IMDS in
+    the new zone, which stops SSM Agent and the CloudWatch agent. EC2Launch v2 instances are unaffected.
+    That is a pre-failover configuration job, not a post-failover discovery.
+  </p>
+</div>
+
+<div class="section" id="tradeoffs">
+  <h2>Tradeoffs</h2>
+  <div class="table-scroll">
+    <table>
+      <thead>
+        <tr><th>Design choice</th><th>What you get</th><th>What it costs</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Manual failover only</td>
+          <td>No automated promotion during a transient blip</td>
+          <td>Your RTO is however long it takes someone to decide</td>
+        </tr>
+        <tr>
+          <td>Standby cannot serve I/O</td>
+          <td>One writer, no split-brain, no coordination</td>
+          <td>A second copy with no workload to offset its cost</td>
+        </tr>
+        <tr>
+          <td><code>DryRun</code> checks authorisation only</td>
+          <td>No accidental failover from a test call</td>
+          <td>The obvious readiness probe is not one</td>
+        </tr>
+        <tr>
+          <td>Synchronous replication</td>
+          <td>RPO of zero, genuinely</td>
+          <td>Write latency plus a round trip; write IOPS bounded by queue depth</td>
+        </tr>
+        <tr>
+          <td>No in-place conversion either way</td>
+          <td>The configuration is unambiguous</td>
+          <td>Adopting and abandoning are both snapshot-and-restore migrations</td>
+        </tr>
+        <tr>
+          <td>Excluding Auto Scaling and Spot</td>
+          <td>A simple, deliberate failover model</td>
+          <td>It is a feature for pets, not for managed fleets</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="section" id="implementation">
+  <h2>Implementation guidance</h2>
+  <p>
+    Pick the zone pair on measured latency, not on habit. Inter-AZ round trip differs by pair and it
+    lands directly in your write path; the Infrastructure performance P50 metric is the documented way to
+    compare. Then benchmark with a representative write workload and check the queue-depth arithmetic
+    before assuming your provisioned IOPS are reachable.
+  </p>
+  <p>
+    Attach a standby instance in advance. It removes a step from the failover path, it lets you read the
+    multi-AZ status log page from the standby side, and the instance can be stopped.
+  </p>
+  <p>
+    Write the failover runbook around <code>FailoverReadiness</code>, not around <code>DryRun</code>. The
+    runbook should read readiness, decide, call <code>FailoverVolumes</code> once, confirm with
+    <code>DescribeVolumes</code>, then mount and start the application and redirect traffic &mdash;
+    because the application is now on a different instance.
+  </p>
+  <p>
+    Reserve EC2 capacity in the standby zone if the failover is meant to be usable under the conditions
+    that would cause one. And make sure your snapshot restore path explicitly re-specifies the multi-AZ
+    configuration, or your recovery quietly produces a single-AZ volume.
+  </p>
+</div>
+
+<div class="section" id="practices">
+  <h2>Best practices</h2>
+  <ul>
+    <li>Never use <code>FailoverVolumes --dry-run</code> as a readiness check; read
+      <code>FailoverReadiness</code> instead.</li>
+    <li>Benchmark write latency and queue depth before production; the IOPS you provisioned may not be
+      reachable.</li>
+    <li>Use the same standby zone for every volume in a striped set, and fail them over together at
+      instance level.</li>
+    <li>Reserve EC2 capacity in the standby zone, and treat a standby zone change as planned work.</li>
+    <li>Re-specify the multi-AZ configuration when restoring from a snapshot or launching from an AMI.</li>
+    <li>Alarm on <code>ReplicationDataState</code> leaving <code>in-sync</code> &mdash; catch-up can take
+      hours and you are unprotected throughout.</li>
+    <li>Scope IAM policies to include any zone you might later make the standby.</li>
+  </ul>
+</div>
+
+<div class="section" id="adopt">
+  <h2>Who should adopt this and when</h2>
+  <p>
+    Now, for single-writer stateful workloads that cannot be made zone-redundant any other way, and where
+    the write latency budget has room for an inter-AZ round trip. That is the case this was built for and
+    it is a strong fit.
+  </p>
+  <p>
+    Now, also, if you are running a self-built block replication tier. Replacing it with a managed
+    primitive is worth real money and real operational load, even accounting for the manual failover.
+  </p>
+  <p>
+    Not for anything in an Auto Scaling group or on Spot &mdash; both are explicitly unsupported. Not for
+    latency-critical write paths until you have benchmarked. And not if you were hoping to read from the
+    standby, because you cannot.
+  </p>
+</div>
+
+<div class="section" id="takeaways">
+  <h2>Key takeaways</h2>
+  <ul>
+    <li>Nothing fails it over for you. <em>&ldquo;Amazon EBS does not automatically fail
+      over&rdquo;</em> &mdash; your RTO includes a human decision.</li>
+    <li>The standby replica serves no I/O until you fail over, so it is a second copy you pay for and
+      cannot use.</li>
+    <li><code>FailoverVolumes</code> <code>DryRun</code> checks authorisation, not readiness. Read
+      <code>FailoverReadiness</code> instead.</li>
+    <li>Write latency gains the inter-AZ round trip, and achievable write IOPS is roughly queue depth
+      divided by write latency.</li>
+    <li>Conversion is snapshot-and-restore in, and impossible out. You cannot convert back to
+      single-AZ.</li>
+    <li>Auto Scaling groups, Spot Instances, Multi-Attach and Fast Snapshot Restore are all
+      unsupported.</li>
+    <li>Snapshots and AMIs do not retain the multi-AZ configuration, so a restore silently produces a
+      single-AZ volume.</li>
+    <li>A standby problem pauses I/O for up to about 60 seconds and can cost hours of rebuild before you
+      are protected again.</li>
+  </ul>
+</div>
+
+<div class="section" id="references">
+  <h2>Official AWS references</h2>
+  <ul>
+    <li><a href="https://aws.amazon.com/about-aws/whats-new/2026/11/ebs-multi-az-volumes" target="_blank" rel="noopener">Amazon EBS now supports multi-Availability Zone volumes &#8212; the announcement, synchronous replication across two Availability Zones, the RPO of zero and the ten-nines and six-nines durability figures, the choice of a standby Availability Zone, and failover by a single API call</a></li>
+    <li><a href="https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html" target="_blank" rel="noopener">Amazon EBS Multi-AZ volumes &#8212; that writes are acknowledged only after both replicas store them, that the standby serves no I/O until failover and what a pre-attached standby instance can and cannot do, that EBS does not fail over automatically, the sub-10-second failover design point and crash-consistent instance-level failover, that <code>FailoverVolumes</code> is not a readiness check and its <code>DryRun</code> checks only authorisation, the write latency and queue-depth arithmetic with the 10,000 IOPS example, the snapshot-and-restore conversion and the one-way nature of it, the 64-volume attachment limit, the out-of-sync behaviour and roughly 60-second I/O pause, the rebuild timing guidelines, that changing the standby zone is billed, that EC2 capacity is not guaranteed unless reserved, that snapshots and AMIs do not retain the configuration, the IAM condition key and authorisation behaviour, the full unsupported list including Auto Scaling groups and Spot Instances, the excluded Regions, and the Windows EC2Launch v1 behaviour</a></li>
+    <li><a href="https://docs.aws.amazon.com/ebs/latest/userguide/ebs-volume-types.html" target="_blank" rel="noopener">Amazon EBS volume types &#8212; further reading on the multi-AZ summary table and the maximum IOPS and throughput figures for <code>gp3</code> and <code>io2</code> multi-AZ volumes; no claims in this post are drawn from it</a></li>
+    <li><a href="https://docs.aws.amazon.com/network-manager/latest/infrastructure-performance/how-nmip-works.html" target="_blank" rel="noopener">Infrastructure performance &#8212; further reading on the inter-Availability Zone latency metric used to choose a zone pair; no claims in this post are drawn from it</a></li>
+    <li><a href="https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.html" target="_blank" rel="noopener">Zonal autoshift &#8212; further reading on the Availability Zone signals the documentation suggests using to decide when to fail over; no claims in this post are drawn from it</a></li>
+  </ul>
+</div>
+
+</div>

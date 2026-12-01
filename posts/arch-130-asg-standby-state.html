@@ -1,0 +1,391 @@
+---
+title: "AWS Architecture Series #130 — A terminated instance on standby is still reported healthy"
+date: '2026-12-01T09:00:00'
+slug: aws-architecture-asg-standby-state
+labels: [AWS, "AWS Architecture Series"]
+verified: '2026-12-01'
+problem: "The Standby state is how you take an instance out of an Auto Scaling group to patch or debug it without the group terminating it underneath you. It does that job. What it also does is stop health checks on that instance and freeze its last known status, and AWS illustrates the consequence with its own example: put a healthy instance on standby, terminate it, and Auto Scaling continues to report it as healthy. The status is not re-evaluated until you put the instance back in service. Two other things are easy to get wrong. Entering standby does not decrement desired capacity unless you ask it to, so by default Auto Scaling launches a replacement and you are running both. And you are billed for instances in a standby state, so an instance parked for an investigation that nobody finished is a line item with no traffic."
+builds: "A precise reading of the Standby state: what happens to load balancer registration and connection draining on the way in and out, the desired-capacity decrement and what happens when you omit it, why entering or exiting standby can fail against the group's minimum and maximum, why health status freezes and what that hides, that standby instances are billed, and how standby interacts with Availability Zone rebalancing and the suspended processes from the previous post."
+verified_claims:
+  - claim: "Instances that are on standby are still part of the Auto Scaling group, but they do not actively handle load balancer traffic"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-enter-exit-standby.html
+  - claim: "This feature helps you stop and start the instances or reboot them without worrying about Amazon EC2 Auto Scaling terminating the instances as part of its health checks or during scale-in events"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-enter-exit-standby.html
+  - claim: "If there is a load balancer target group or Classic Load Balancer attached to your Auto Scaling group, the instance is deregistered from the load balancer. If connection draining is enabled for the load balancer, Elastic Load Balancing waits 300 seconds by default before completing the deregistration process, which helps in-flight requests to complete"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-enter-exit-standby.html
+  - claim: "If you choose not to decrement the desired capacity of the Auto Scaling group, Amazon EC2 Auto Scaling launches an instance to replace the one on standby"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-enter-exit-standby.html
+  - claim: "If you choose to decrement the desired capacity of the Auto Scaling group, this prevents the launch of an instance to replace the one on standby"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-enter-exit-standby.html
+  - claim: "After you put the instance back in service, the desired capacity is incremented to reflect how many instances are in the Auto Scaling group"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-enter-exit-standby.html
+  - claim: "To do the increment (and decrement), the new desired capacity must be between the minimum and maximum group size. Otherwise, the operation fails"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-enter-exit-standby.html
+  - claim: "You are billed for instances that are in a standby state"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-enter-exit-standby.html
+  - claim: "Amazon EC2 Auto Scaling does not perform health checks on instances that are in a standby state. While the instance is in a standby state, its health status reflects the status that it had before you put it on standby"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-enter-exit-standby.html
+  - claim: "For example, if you put a healthy instance on standby and then terminate it, Amazon EC2 Auto Scaling continues to report the instance as healthy"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-enter-exit-standby.html
+  - claim: "If you attempt to put a terminated instance that was on standby back in service, Amazon EC2 Auto Scaling performs a health check on the instance, determines that it is terminating and unhealthy, and launches a replacement instance"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-enter-exit-standby.html
+  - claim: "If at anytime after putting an instance on standby, or returning the instance to service by exiting the standby state, your Auto Scaling group is found to not be balanced between Availability Zones, Amazon EC2 Auto Scaling compensates by rebalancing the Availability Zones unless you suspend the"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-enter-exit-standby.html
+  - claim: "Detaching instances from an Auto Scaling group is similar to putting instances on standby"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-enter-exit-standby.html
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">AWS Architecture Series &middot; #130 &middot; Reliability</div>
+  <h1 class="post-title">A terminated instance on standby is still reported healthy</h1>
+  <p class="post-subtitle">Standby takes an instance out of service so you can work on it without Auto Scaling replacing it underneath you. It does that by stopping health checks and freezing the last status it saw &mdash; and AWS's own worked example is an instance you terminate while it still reports healthy.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Dec 2026</span>
+    <span>AWS Well-Architected &middot; Reliability &middot; Cost Optimization</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      The previous post ended on suspended processes, which are the blunt instrument for stopping Auto
+      Scaling interfering with an investigation: they apply to the whole group. Standby is the precise
+      one. It takes a single instance out of service, leaves it in the group, and lets you work on it.
+    </p>
+    <p>
+      <em>&ldquo;Instances that are on standby are still part of the Auto Scaling group, but they do not
+      actively handle load balancer traffic.&rdquo;</em> And the purpose is exactly what the previous ten
+      posts kept running into:
+      <em>&ldquo;This feature helps you stop and start the instances or reboot them without worrying about
+      Amazon EC2 Auto Scaling terminating the instances as part of its health checks or during scale-in
+      events.&rdquo;</em>
+    </p>
+    <p>
+      It works. The mechanism it uses to work is the thing to understand.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>Health status freezes, and AWS's own example is a terminated instance</strong></div>
+      <div class="challenge-body">
+        <p>
+          <em>&ldquo;Amazon EC2 Auto Scaling does not perform health checks on instances that are in a
+          standby state. While the instance is in a standby state, <strong>its health status reflects the
+          status that it had before you put it on standby.</strong>&rdquo;</em>
+        </p>
+        <p>
+          That is how standby protects the instance: there is no verdict to act on, because no verdict is
+          being formed. But the stale status is still reported, and the documentation illustrates what
+          that means with the sharpest example available:
+        </p>
+        <p>
+          <em>&ldquo;For example, if you put a healthy instance on standby and then terminate it, Amazon
+          EC2 Auto Scaling continues to report the instance as healthy.&rdquo;</em>
+        </p>
+        <p>
+          A terminated instance, reported healthy, for as long as it stays in standby. Not a bug &mdash;
+          the status field means the last check, and the last check was before you started. But any
+          dashboard, script or alarm reading instance health from the group is reading a value that stopped
+          tracking reality the moment you called <code>enter-standby</code>.
+        </p>
+        <p>
+          The reckoning comes on the way back:
+          <em>&ldquo;If you attempt to put a terminated instance that was on standby back in service,
+          Amazon EC2 Auto Scaling performs a health check on the instance, determines that it is
+          terminating and unhealthy, and launches a replacement instance.&rdquo;</em>
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>By default you end up running both instances</strong></div>
+      <div class="challenge-body">
+        <p>
+          Entering standby takes an instance out of service, which leaves the group below its desired
+          capacity &mdash; unless you say otherwise, Auto Scaling fixes that the only way it knows how:
+        </p>
+        <p>
+          <em>&ldquo;If you choose not to decrement the desired capacity of the Auto Scaling group, Amazon
+          EC2 Auto Scaling launches an instance to replace the one on standby.&rdquo;</em> Against:
+          <em>&ldquo;If you choose to decrement the desired capacity of the Auto Scaling group, this
+          prevents the launch of an instance to replace the one on standby.&rdquo;</em>
+        </p>
+        <p>
+          The intent is sound &mdash; it keeps capacity up while you work. The consequence is that the
+          default path leaves you paying for the instance you are debugging <em>and</em> its replacement,
+          because of the other sentence on the page:
+          <em>&ldquo;You are billed for instances that are in a standby state.&rdquo;</em>
+        </p>
+        <p>
+          In the CLI the decrement is an explicit flag,
+          <code>--should-decrement-desired-capacity</code>. In the console it is the
+          <strong>Replace instance</strong> checkbox, selected by default &mdash; so clicking through
+          gives you the replacement, and scripting without the flag gives you the same.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>Exiting standby can fail on the group's own limits</strong></div>
+      <div class="challenge-body">
+        <p>
+          <em>&ldquo;After you put the instance back in service, the desired capacity is incremented to
+          reflect how many instances are in the Auto Scaling group.&rdquo;</em> And then the constraint:
+        </p>
+        <p>
+          <em>&ldquo;To do the increment (and decrement), the new desired capacity must be between the
+          minimum and maximum group size. <strong>Otherwise, the operation fails.</strong>&rdquo;</em>
+        </p>
+        <p>
+          So the return journey is not guaranteed. A group already at its maximum &mdash; because it scaled
+          out while your instance sat in standby &mdash; cannot increment, and
+          <code>exit-standby</code> fails. The instance stays in standby, still billed, still reporting
+          whatever status it had when you parked it.
+        </p>
+        <p>
+          The same rule applies on the way in: decrementing below the group's minimum fails too. A group of
+          two with a minimum of two cannot have an instance put into standby with the decrement.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <img src="/blog/assets/diagrams/arch-130-asg-standby-state.svg" alt="Diagram: Amazon EC2 Auto Scaling Standby state. An instance in the Standby state is still part of the Auto Scaling group but does not actively handle load balancer traffic, which lets you stop, start or reboot it without Auto Scaling terminating it through health checks or scale-in. On entering standby, if a load balancer target group or Classic Load Balancer is attached the instance is deregistered from the load balancer, and if connection draining is enabled Elastic Load Balancing waits 300 seconds by default before completing deregistration so in-flight requests can finish; on exiting standby the instance is registered with the load balancer again. Entering standby offers a choice about desired capacity: if you choose not to decrement it, Auto Scaling launches an instance to replace the one on standby, so you run and pay for both, and if you choose to decrement it no replacement is launched. The decrement is the --should-decrement-desired-capacity flag in the CLI and the Replace instance checkbox in the console, which is selected by default. After the instance returns to service the desired capacity is incremented, and both the increment and the decrement require the new desired capacity to fall between the group's minimum and maximum size or the operation fails, so exiting standby can fail if the group has since scaled to its maximum. Auto Scaling does not perform health checks on instances in a standby state, and the health status reflects the status the instance had before it was put on standby, so AWS's own example is that a healthy instance put on standby and then terminated continues to be reported as healthy. Attempting to return a terminated standby instance to service makes Auto Scaling run a health check, determine that it is terminating and unhealthy, and launch a replacement. Instances in a standby state are billed. If the group becomes unbalanced across Availability Zones after an instance enters or exits standby, Auto Scaling rebalances unless the AZRebalance process is suspended. Detaching an instance is described as similar to putting it on standby, and is the option when you want to move it to another group or manage it as a standalone instance.">
+
+    <h3>What happens at the load balancer</h3>
+    <p>
+      The deregistration is the part of standby that actually removes traffic, and it is not instant:
+      <em>&ldquo;If there is a load balancer target group or Classic Load Balancer attached to your Auto
+      Scaling group, the instance is deregistered from the load balancer. If connection draining is
+      enabled for the load balancer, Elastic Load Balancing waits 300 seconds by default before completing
+      the deregistration process, which helps in-flight requests to complete.&rdquo;</em>
+    </p>
+    <p>
+      Five minutes of default drain, in other words, before the instance is actually out of rotation. For
+      a planned patch that is exactly right. For an urgent investigation into an instance that is
+      misbehaving under load, it means standby does not stop the traffic as fast as you probably expect,
+      and the drain timeout is a load balancer setting rather than an Auto Scaling one.
+    </p>
+    <p>
+      On the way back the registration happens, but nothing in the documented flow waits for the instance
+      to pass a health check before Auto Scaling considers it <code>InService</code> &mdash; the health
+      check on exit is the one described in challenge 1, which determines whether the instance is viable
+      at all.
+    </p>
+
+    <h3>The four combinations</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Action</th><th>Desired capacity</th><th>What you end up with</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Enter, decrement</td><td>Goes down by one</td><td>One instance parked, group at its new target</td></tr>
+          <tr><td>Enter, no decrement</td><td>Unchanged</td><td>Parked instance <strong>plus</strong> a replacement, both billed</td></tr>
+          <tr><td>Exit</td><td>Goes up by one</td><td>Instance back in service and registered</td></tr>
+          <tr><td>Exit, group at maximum</td><td>Cannot increment</td><td><strong>Operation fails</strong>; instance stays in standby</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      The second row is the one that surprises people, and the fourth is the one that strands an instance.
+      Both follow from the same design decision: desired capacity is the thing standby manipulates, and
+      desired capacity is bounded.
+    </p>
+
+    <h3>Rebalancing can move underneath you</h3>
+    <p>
+      <em>&ldquo;If at anytime after putting an instance on standby, or returning the instance to service
+      by exiting the standby state, your Auto Scaling group is found to not be balanced between
+      Availability Zones, Amazon EC2 Auto Scaling compensates by rebalancing the Availability Zones unless
+      you suspend the&rdquo;</em> <code>AZRebalance</code> process.
+    </p>
+    <p>
+      Taking one instance out of a three-zone group makes that group unbalanced by definition, so this is
+      not an edge case &mdash; it is the normal consequence of using standby on a balanced group. And it
+      connects straight to post #129: suspending <code>AZRebalance</code> is the documented way to stop
+      it, which means a careful standby workflow on a multi-zone group involves two operations rather than
+      one.
+    </p>
+    <p>
+      Worth remembering from that post what suspending <code>AZRebalance</code> does and does not do: it
+      stops redistribution after events like this one, but a scale-out or scale-in still tries to balance
+      zones on its own.
+    </p>
+
+    <h3>Standby against detach</h3>
+    <p>
+      <em>&ldquo;Detaching instances from an Auto Scaling group is similar to putting instances on
+      standby.&rdquo;</em> The page puts them side by side, and the distinction is about what you intend
+      to do next.
+    </p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th></th><th>Standby</th><th>Detach</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Still in the group</td><td>Yes</td><td>No</td></tr>
+          <tr><td>Still billed</td><td>Yes</td><td>Yes &mdash; it is still an EC2 instance</td></tr>
+          <tr><td>Health checks</td><td>Stopped, status frozen</td><td>Not applicable</td></tr>
+          <tr><td>Scale-in protection</td><td>Retained</td><td>Lost, per post #127</td></tr>
+          <tr><td>Intended for</td><td>Patch or debug, then return</td><td>Move to another group, or run standalone</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      The scale-in protection row is the one that decides it in practice. Post #127 found that detaching an
+      instance loses its protection setting and reattaching inherits the group's. Standby does not do
+      that, which makes standby the right tool whenever the instance is coming back.
+    </p>
+
+    <h3>The suspended-process equivalent</h3>
+    <p>
+      Post #129 noted that with <code>Launch</code> and <code>Terminate</code> suspended you can put an
+      instance into standby but cannot return it to service. The reason is now obvious: exiting standby
+      increments desired capacity and that is a <code>Launch</code>-side operation. Standby and suspended
+      processes overlap, and the overlap is one-directional &mdash; the suspension lets you park instances
+      and not retrieve them.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+
+    <h3>Freezing the status is the only coherent option</h3>
+    <p>
+      The alternative is to keep running health checks on an instance you have deliberately taken out of
+      service to reboot, which would mark it unhealthy for doing exactly what you asked it to do. Auto
+      Scaling could report a third state &mdash; unknown &mdash; and arguably should, but the last-known
+      value at least never claims to be current. The failure mode is in what reads it, not in what writes
+      it.
+    </p>
+
+    <h3>Not decrementing by default protects the workload</h3>
+    <p>
+      The default is to keep capacity whole, which is the right choice for a feature whose stated purpose
+      is maintenance on a running service. Someone patching one instance of twenty almost certainly wants
+      the twenty to stay twenty. The cost of the extra instance is real and is the correct trade for not
+      silently shrinking a production group.
+    </p>
+
+    <h3>Bounding the capacity change is right even when it strands an instance</h3>
+    <p>
+      An exit that could push desired capacity above the group's maximum would make the maximum advisory,
+      and post #129 already found one way for a group to exceed it. Failing the operation keeps the
+      maximum meaningful. It needs an alarm rather than a redesign, because a failed
+      <code>exit-standby</code> is both silent and billed.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Reading instance health during an investigation</td>
+            <td>Do not trust the group's health status</td>
+            <td>It is frozen at whatever it was before standby</td>
+          </tr>
+          <tr>
+            <td>Parking an instance to debug it</td>
+            <td>Decide the decrement deliberately</td>
+            <td>Without it you run and pay for a replacement too</td>
+          </tr>
+          <tr>
+            <td>Groups near their maximum size</td>
+            <td>Check headroom before entering standby</td>
+            <td><code>exit-standby</code> fails if it cannot increment</td>
+          </tr>
+          <tr>
+            <td>Urgently pulling traffic from an instance</td>
+            <td>Expect the 300-second default drain</td>
+            <td>Deregistration waits for connection draining</td>
+          </tr>
+          <tr>
+            <td>Multi-zone groups</td>
+            <td>Suspend <code>AZRebalance</code> alongside</td>
+            <td>Removing one instance unbalances the group by definition</td>
+          </tr>
+          <tr>
+            <td>Instance that is coming back</td>
+            <td>Standby, not detach</td>
+            <td>Detach loses scale-in protection; standby keeps it</td>
+          </tr>
+          <tr>
+            <td>Long investigations</td>
+            <td>Put an expiry on them</td>
+            <td>A standby instance is billed for as long as it sits there</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The audit worth running</h3>
+    <ul>
+      <li>
+        Every instance currently in <code>Standby</code>, and for how long. This is the standby equivalent
+        of the never-resumed suspension from post #129, and it costs money the whole time.
+      </li>
+      <li>
+        Every group where the count of instances exceeds desired capacity, which is the signature of an
+        instance entered into standby without the decrement.
+      </li>
+      <li>
+        Every monitoring query that reads <code>HealthStatus</code> from
+        <code>DescribeAutoScalingInstances</code> without also checking
+        <code>LifecycleState</code> &mdash; those are the ones reading a frozen value as a live one.
+      </li>
+      <li>
+        Every group at or near <code>MaxSize</code> with an instance in standby, where the return journey
+        is already blocked.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Eleven posts into Auto Scaling, and standby is the one feature in the set whose surprising behaviour
+      is not really about Auto Scaling at all. Freezing the health status is the correct thing for the
+      service to do. The problem is downstream: a status field that means <em>the last check</em> gets
+      read as <em>the current state</em>, and nothing in the field name says which.
+    </p>
+    <p>
+      The finding I would act on is the pairing of that frozen status with the billing sentence. An
+      instance parked for an investigation that nobody closed out keeps reporting the health it had on the
+      day it was parked, keeps costing what it cost, and keeps its slot in the group. The only thing that
+      distinguishes it from a working instance is <code>LifecycleState</code>, which is a field most
+      health dashboards never read.
+    </p>
+    <p>
+      That is the whole Auto Scaling series in one sentence, and a reasonable place to leave it: the
+      service tells you the truth in a field you have to know to ask for.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Reliability &mdash; Amazon EBS multi-Availability Zone volumes and what they mean for an Auto Scaling group: why the two features are documented as incompatible, what a zonal failover costs an instance fleet, and where the boundary between storage resilience and compute resilience now sits.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-enter-exit-standby.html" target="_blank" rel="noopener">Temporarily remove instances from your Auto Scaling group &#8212; that standby instances remain in the group but take no load balancer traffic, the stated purpose of stopping and rebooting without Auto Scaling terminating the instance, deregistration and the 300-second default connection draining wait, the desired-capacity decrement option and the replacement launched without it, the increment on return and the minimum and maximum bound that can fail either operation, that standby instances are billed, that health checks stop and the status freezes, the worked example of a terminated instance still reported healthy, what happens when you try to return it, the Availability Zone rebalancing that follows unless <code>AZRebalance</code> is suspended, and the comparison with detaching</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-suspend-resume-processes.html" target="_blank" rel="noopener">Suspend and resume Amazon EC2 Auto Scaling processes &#8212; further reading on the <code>AZRebalance</code> suspension referenced above and on why a suspended <code>Launch</code> prevents a return from standby; no claims in this post are drawn from it</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-detach-attach-instances.html" target="_blank" rel="noopener">Detach or attach instances from your Auto Scaling group &#8212; further reading on the alternative the page compares standby with; no claims in this post are drawn from it</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-lifecycle.html" target="_blank" rel="noopener">Amazon EC2 Auto Scaling instance lifecycle &#8212; further reading on where <code>Standby</code> sits among the lifecycle states; no claims in this post are drawn from it</a></li>
+    </ul>
+  </div>
+
+</div>

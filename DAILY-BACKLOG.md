@@ -92,6 +92,33 @@ is what the backlog is for. See the never-repeat rules in CLAUDE.md.
 
 ---
 
+## 30 November - 1 December 2026 - re:Invent, covered by posts #89, #90 and #91
+
+93 announcements in the 28 November to 1 December window. Nothing at all for
+Lambda, Nitro or Trainium in those four days; Kiro appeared only inside a Quick
+announcement.
+
+| Item | Service | Status | Importance | Link |
+| --- | --- | --- | --- | --- |
+| Adaptive Volumes - charge for storage used, not provisioned (gp3a, io2a) | EBS | #89 | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/ebs-adaptive-volumes) |
+| Multi-Availability Zone volumes, RPO zero, manual failover | EBS | #90 | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/ebs-multi-az-volumes) |
+| Agent experiments, agent cost and SLOs | CloudWatch Omni | #91 | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/cloudwatch-omni-agent-observability-v2/) |
+| TRIM for all volume types, to cut snapshot storage cost | EBS | open | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/ebs-trim-command-all-volume-types/) |
+| Gated preview of EC2 at the edge | EC2 | open | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/announces-amazon-ec2-at-the-edge-preview/) |
+| Profiles (preview) | CloudWatch | open | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/amazon-cloudwatch-profiles-preview/) |
+| Observations for proactive incident detection (preview) | CloudWatch | open | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/cloudwatch-observations-preview/) |
+| AgentCore cost visibility per agent and fleet, lower-cost evaluations | Bedrock | open | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/bedrock-agentcore-cost-visibility/) |
+| Third-party guardrails in AgentCore policy | Bedrock | open | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/bedrock-agentcore-third-party-guardrails/) |
+| Stateful guardrails, gated preview | Bedrock Guardrails | open | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/bedrock-guardrails-stateful-preview/) |
+| P7-VeraRubin UltraServers and P7-Rubin instances GA | EC2 | open | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/ec2-p7-verarubin-ultraservers-p7-rubin-ga/) |
+| Omni integrates with PagerDuty | CloudWatch | open | Low | [link](https://aws.amazon.com/about-aws/whats-new/2026/11/amazon-cloudwatch-omni-pagerduty/) |
+
+**Held for tomorrow by agreement:** EBS TRIM and EC2 at the edge.
+
+**Instance launches not individually ranked:** X9gdz, I9g and I9ge, X9g and X9gd,
+C9gn preview, M9i preview, C9a preview, U8inh High Memory, and M6 and M5 Pro Mac
+previews. Weekly Intelligence #18 will carry the complete inventory.
+
 ## 27 November 2026 - covered by post #88
 
 | Item | Service | Status | Importance | Link |
