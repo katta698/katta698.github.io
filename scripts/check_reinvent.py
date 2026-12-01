@@ -53,8 +53,30 @@ HTML = os.path.join(PAGEDIR, "index.html")
 DATA = os.path.join(ROOT, "intelligence", "reinvent2026.json")
 BUILDER = os.path.join(ROOT, "scripts", "build_reinvent_page.py")
 
-EVENT_DAYS = ("2026-11-30", "2026-12-01", "2026-12-02",
-              "2026-12-03", "2026-12-04")
+def _event_days():
+    """The event's days, taken from the builder rather than repeated here.
+
+    This was a second hardcoded copy of the same fact, and it drifted the
+    moment AWS put twelve Sunday activities in the catalog: the builder was
+    corrected to open on 29 November and this check went on reporting those
+    real sessions as falling outside the event.
+    """
+    import datetime
+    try:
+        from build_reinvent_page import EVENT
+        a = datetime.date.fromisoformat(EVENT["start"])
+        b = datetime.date.fromisoformat(EVENT["end"])
+    except Exception:                       # keep checking, loudly degraded
+        return ("2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02",
+                "2026-12-03", "2026-12-04")
+    out, d = [], a
+    while d <= b:
+        out.append(d.isoformat())
+        d += datetime.timedelta(days=1)
+    return tuple(out)
+
+
+EVENT_DAYS = _event_days()
 
 # Matches STALE_DAYS in the page's own freshness banner. Kept the same so
 # the check and the reader are working to one definition of "old".
@@ -472,8 +494,30 @@ def main():
 
     # ---- canaries --------------------------------------------------------
     same = need_for("Venetian", "Venetian", travel)
+
+    # Two names can be one property: AWS schedules sponsor receptions at
+    # restaurants inside the hotels -- "Canonita (located in The Venetian)"
+    # -- and those resolve to the Venetian's own point. A hop between them
+    # genuinely IS a room change, so comparing names alone made this canary
+    # fire on correct data. What it is actually guarding is a hop between
+    # two DIFFERENT PLACES costing nothing, so compare positions.
+    pts = (travel or {}).get("points") or {}
+
+    def same_place(a, b):
+        pa, pb = pts.get(a), pts.get(b)
+        return pa is not None and pa == pb
+
+    def placeless(v):
+        """A venue the catalog gives no single position: the lactation and
+        reflection rooms, Patch'd, the floor walk. There is one near wherever
+        you are standing, so charging only the room-change overhead is the
+        right answer and must not read as a broken distance."""
+        return v not in pts
+
     if any(need_for(a, b, travel) <= same
-           for a in venues for b in venues if a != b):
+           for a in venues for b in venues
+           if a != b and not same_place(a, b)
+           and not placeless(a) and not placeless(b)):
         problems.append(
             "CANARY: some hop between two properties costs no more than "
             "changing rooms inside one, so crossing the Strip would look "

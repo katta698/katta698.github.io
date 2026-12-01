@@ -75,7 +75,11 @@ AWS_PLANNED = 2200
 
 EVENT = {
     "name": "AWS re:Invent 2026",
-    "start": "2026-11-30",
+    # 29 November, not the 30th. The catalog schedules twelve things that
+    # Sunday -- registration, the merch store, the customer showcase, the
+    # Kiro run -- and a window that excluded them made check_reinvent
+    # report real sessions as falling outside the event.
+    "start": "2026-11-29",
     "end": "2026-12-04",
     "city": "Las Vegas, NV",
 }
@@ -157,6 +161,48 @@ VENUE_POINTS_FALLBACK = {
     "MGM Grand":      (36.1026, -115.1700),
 }
 VENUE_POINTS = dict(VENUE_POINTS_FALLBACK)
+
+# Allegiant Stadium: re:Play, the 5K and the wing-eating contest. A real
+# place and genuinely far south of the Strip venues -- costing it as though
+# it were next door is exactly the mistake travel_model refuses to make.
+VENUE_POINTS_FALLBACK["Allegiant Stadium"] = (36.0909, -115.1833)
+VENUE_POINTS["Allegiant Stadium"] = (36.0909, -115.1833)
+
+# Rooms inside a property the map already knows. The catalog names them
+# machine-readably -- "Canonita (located in The Venetian)" -- so the parent
+# is read off the name rather than hardcoded per restaurant, and the five
+# sponsor receptions AWS added mid-November resolve without a code change.
+# A restaurant in the Venetian is AT the Venetian; this is resolution, not
+# approximation.
+VENUE_PARENTS = {
+    "the venetian": "Venetian",
+    "venetian": "Venetian",
+    "wynn": "Wynn/Encore",
+    "encore": "Wynn/Encore",
+    "mgm grand": "MGM Grand",
+    "caesars palace": "Caesars Palace",
+    "caesars forum": "Caesars Forum",
+}
+
+# Not a place, and must not be given one. These are facilities spread across
+# the campus -- lactation and reflection rooms, Patch'd, the floor walk. The
+# planner's fallback of charging only the room-change overhead is the right
+# answer for them for the right reason: there is one near wherever you are.
+VENUE_DISTRIBUTED = {"Various Locations"}
+
+
+def venue_point(name):
+    """Coordinates for a venue, or None if it is deliberately placeless."""
+    if name in VENUE_POINTS:
+        return VENUE_POINTS[name]
+    if name in VENUE_DISTRIBUTED:
+        return None
+    m = re.search(r"\(located in ([^)]+)\)", name or "", re.I)
+    if m:
+        parent = VENUE_PARENTS.get(m.group(1).strip().lower())
+        if parent and parent in VENUE_POINTS:
+            return VENUE_POINTS[parent]
+    return None
 
 
 def polygon_centroid(pts):
@@ -246,8 +292,11 @@ def venue_xy(venues):
     and a map that quietly squared that off would make MGM Grand look like
     a neighbour of the Venetian.
     """
-    lats = [VENUE_POINTS[v][0] for v in venues]
-    lons = [VENUE_POINTS[v][1] for v in venues]
+    # Only venues with a point can define the map's bounds. A placeless
+    # facility has no position to stretch them to.
+    placed = [v for v in venues if v in VENUE_POINTS]
+    lats = [VENUE_POINTS[v][0] for v in placed]
+    lons = [VENUE_POINTS[v][1] for v in placed]
     lo_la, hi_la = min(lats), max(lats)
     lo_lo, hi_lo = min(lons), max(lons)
     mid_la = (lo_la + hi_la) / 2.0
@@ -256,7 +305,7 @@ def venue_xy(venues):
     span_x = metres((mid_la, lo_lo), (mid_la, hi_lo))    # east-west
 
     out = {}
-    for v in venues:
+    for v in placed:
         la, lo = VENUE_POINTS[v]
         x = 0.5 if hi_lo == lo_lo else (lo - lo_lo) / (hi_lo - lo_lo)
         # y inverted: north at the top, which is how a map is read.
@@ -273,7 +322,15 @@ def travel_model(venues):
     failure with a name in it, not a silently missing warning for a reader
     standing in the wrong hotel.
     """
-    unknown = [v for v in venues if v not in VENUE_POINTS]
+    # Resolve first: a room inside a known property, or a deliberately
+    # placeless facility, is not an unknown venue.
+    for v in venues:
+        if v not in VENUE_POINTS:
+            pt = venue_point(v)
+            if pt is not None:
+                VENUE_POINTS[v] = pt
+    unknown = [v for v in venues
+               if v not in VENUE_POINTS and v not in VENUE_DISTRIBUTED]
     if unknown:
         raise SystemExit(
             "  the catalog now uses venue(s) with no coordinates: %s\n"
@@ -282,10 +339,11 @@ def travel_model(venues):
             "failure that sends somebody to the wrong end of the Strip."
             % ", ".join(sorted(unknown)))
 
+    placed = [v for v in venues if v in VENUE_POINTS]
     out = {}
-    for a in venues:
+    for a in placed:
         out[a] = {}
-        for b in venues:
+        for b in placed:
             if a == b:
                 out[a][b] = {"min": OVERHEAD_MIN, "m": 0}
                 continue
@@ -454,7 +512,11 @@ def build():
             "overhead": OVERHEAD_MIN,
             "detour": DETOUR,
             "pace": PACE_M_PER_MIN,
-            "points": {v: VENUE_POINTS[v] for v in store["venues"]},
+            # Placeless venues carry no point. The planner already treats a
+        # missing point as "no walk to cost", which is correct for a
+        # facility that exists near wherever you are standing.
+        "points": {v: VENUE_POINTS[v] for v in store["venues"]
+                   if v in VENUE_POINTS},
         },
         "map": venue_xy(store["venues"]),
         "news": news,
@@ -730,7 +792,7 @@ __SHAREDNAV__
   <p class="lede"><a href="/reinvent-2026/planner/">Build a plan from your own
    interests &rarr;</a></p>
   <ul class="facts">
-   <li><span>When</span><strong>Nov 30 &ndash; Dec 4, 2026</strong></li>
+   <li><span>When</span><strong>Nov 29 &ndash; Dec 4, 2026</strong></li>
    <li><span>Where</span><strong>Las Vegas, NV</strong></li>
    <li><span>Sessions</span><strong><b id="n-total">__TOTAL__</b> <em>(<b id="n-scheduled">__SCHEDULED__</b> scheduled)</em></strong></li>
    <li><span>Venues</span><strong>__VENUES__</strong></li>
