@@ -74,7 +74,7 @@ STAGES = [
      {"aws": ["Kinesis", "Kafka", "Managed Streaming for Kafka",
               "DataSync", "Kinesis Video Streams", "DynamoDB Streams",
               "OpenSearch Ingestion", "AWS DMS Schema Conversion",
-              "Storage Gateway", "MSK"],
+              "Storage Gateway", "Amazon MSK", "Managed Streaming for Kafka"],
       "azure": ["Azure Event Hubs", "Azure Database Migration",
                 "Azure Storage Mover", "Azure Data Share",
                 "Azure Stream Analytics", "Stream Analytics"],
@@ -146,7 +146,13 @@ STAGES = [
      "matters and nobody budgets for.",
      "Data stewards and governance leads, where those roles exist at all.",
      {"aws": ["Lake Formation", "DataZone", "Clean Rooms",
-              "AWS Glue Data Catalog", "AWS Entity Resolution"],
+              # "AWS Glue Data Catalog" was here and no longer resolves:
+              # the tagger now emits a bare "Glue", which is the ETL
+              # service as much as the catalogue. Counting it under
+              # govern would fill this cell with pipeline releases, so
+              # the entry is dropped rather than widened. Lake
+              # Formation and DataZone carry the stage.
+              "AWS Entity Resolution"],
       # Microsoft Purview was missing from the Azure catalogue entirely, so
       # no announcement about it could be tagged and this cell could never
       # fill. It is curated in now; whether the number stays at zero is then

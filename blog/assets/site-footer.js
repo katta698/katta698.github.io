@@ -2697,3 +2697,169 @@
     start();
   }
 })();
+
+/* ── Share a post ──────────────────────────────────────────────────────
+ *
+ * On a phone this is one tap into the OS share sheet -- WhatsApp, LinkedIn,
+ * X, mail, whatever is installed -- which is the whole point: copying the
+ * URL out of the address bar and pasting it somewhere was the alternative.
+ *
+ * On a desktop browser, navigator.share mostly does not exist, so the same
+ * button opens a small row of the destinations worth having plus a copy
+ * link. One control, two behaviours, nothing to choose between.
+ *
+ * ONLY ON POSTS. Asked of the page rather than the URL -- og:type=article,
+ * which every post builder emits and no listing page does -- so a post at
+ * any path is covered and the index never grows a share button for a list.
+ */
+(function () {
+  'use strict';
+
+  function isArticle() {
+    return !!document.querySelector('meta[property="og:type"][content="article"]');
+  }
+
+  function meta(name) {
+    var el = document.querySelector('meta[property="' + name + '"]')
+          || document.querySelector('meta[name="' + name + '"]');
+    return el ? (el.getAttribute('content') || '') : '';
+  }
+
+  function details() {
+    var url = meta('og:url')
+           || (document.querySelector('link[rel=canonical]') || {}).href
+           || location.href;
+    var h1 = document.querySelector('header.post-header h1');
+    /* The <title> carries " | Jayanth Katta Blog"; og:title does not. Prefer
+       the clean one so a shared card is not suffixed with the site name. */
+    var title = meta('og:title') || (h1 ? h1.textContent : '') || document.title;
+    return { url: url, title: title.trim() };
+  }
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text) n.textContent = text;
+    return n;
+  }
+
+  function fallbackCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  function copyLink(url, btn) {
+    function done(ok) {
+      var was = btn.textContent;
+      btn.textContent = ok ? 'Link copied' : 'Could not copy';
+      setTimeout(function () { btn.textContent = was; }, 2200);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(
+        function () { done(true); },
+        function () { done(fallbackCopy(url)); });
+    } else {
+      done(fallbackCopy(url));
+    }
+  }
+
+  function targets(d) {
+    var u = encodeURIComponent(d.url), t = encodeURIComponent(d.title);
+    return [
+      ['LinkedIn', 'https://www.linkedin.com/sharing/share-offsite/?url=' + u],
+      ['X',        'https://twitter.com/intent/tweet?url=' + u + '&text=' + t],
+      ['Email',    'mailto:?subject=' + t + '&body=' + t + '%0A%0A' + u]
+    ];
+  }
+
+  function buildRow(d) {
+    var row = el('div', 'jk-share');
+    var label = el('span', 'jk-share-lab', 'Share');
+    row.appendChild(label);
+
+    /* The native sheet, where it exists. Checked at click time rather than
+       at build time: a browser can expose navigator.share and still reject
+       the call, and the fallback row has to still be reachable when it does. */
+    if (navigator.share) {
+      var one = el('button', 'jk-share-btn jk-share-native', 'Share…');
+      one.type = 'button';
+      one.addEventListener('click', function () {
+        navigator.share({ title: d.title, url: d.url })['catch'](function (err) {
+          /* AbortError is the reader closing the sheet, which is not a
+             failure and must not be answered with a second UI. */
+          if (err && err.name === 'AbortError') return;
+          row.replaceChild(buildLinks(d), one);
+        });
+      });
+      row.appendChild(one);
+    } else {
+      row.appendChild(buildLinks(d));
+    }
+    return row;
+  }
+
+  function buildLinks(d) {
+    var wrap = el('span', 'jk-share-links');
+    targets(d).forEach(function (t) {
+      var a = el('a', 'jk-share-btn', t[0]);
+      a.href = t[1];
+      if (t[0] !== 'Email') {
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+      }
+      wrap.appendChild(a);
+    });
+    var copy = el('button', 'jk-share-btn', 'Copy link');
+    copy.type = 'button';
+    copy.addEventListener('click', function () { copyLink(d.url, copy); });
+    wrap.appendChild(copy);
+    return wrap;
+  }
+
+  function styles() {
+    if (document.getElementById('jk-share-css')) return;
+    var css = document.createElement('style');
+    css.id = 'jk-share-css';
+    css.textContent =
+      '.jk-share{display:flex;flex-wrap:wrap;align-items:center;gap:8px;' +
+        'margin:14px 0 0;padding-top:12px;border-top:1px solid var(--border,#DCD8CB)}' +
+      '.jk-share-lab{font-size:11px;letter-spacing:.14em;text-transform:uppercase;' +
+        'color:var(--text-muted,#6B7770)}' +
+      '.jk-share-links{display:flex;flex-wrap:wrap;gap:8px}' +
+      '.jk-share-btn{font:inherit;font-size:13px;line-height:1;' +
+        'padding:9px 13px;min-height:38px;display:inline-flex;align-items:center;' +
+        'border:1px solid var(--border,#DCD8CB);border-radius:999px;' +
+        'background:transparent;color:var(--text-muted,#6B7770);' +
+        'cursor:pointer;text-decoration:none;white-space:nowrap}' +
+      '.jk-share-btn:hover{border-color:var(--orange,#C4A484);' +
+        'color:var(--orange,#C4A484)}' +
+      '.jk-share-native{border-color:var(--orange,#C4A484);' +
+        'color:var(--orange,#C4A484);font-weight:600}';
+    document.head.appendChild(css);
+  }
+
+  function start() {
+    if (!isArticle()) return;
+    var header = document.querySelector('header.post-header');
+    if (!header || header.querySelector('.jk-share')) return;
+    var d = details();
+    if (!d.url) return;
+    styles();
+    header.appendChild(buildRow(d));
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start);
+  } else {
+    start();
+  }
+})();
