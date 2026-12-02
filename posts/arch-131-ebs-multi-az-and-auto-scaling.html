@@ -1,0 +1,426 @@
+---
+title: "AWS Architecture Series #131 — Storage that survives a zone, on compute that cannot"
+date: '2026-12-02T09:00:00'
+slug: aws-architecture-ebs-multi-az-and-auto-scaling
+labels: [AWS, "AWS Architecture Series"]
+verified: '2026-12-02'
+problem: "EBS multi-AZ volumes give a block device an RPO of zero across two Availability Zones. Auto Scaling groups give a fleet zonal resilience by replacing instances in whichever zone still works. Those are the two halves of surviving a zone, and the documentation puts Auto Scaling groups on the list of things multi-AZ volumes do not support, alongside Spot Instances, Multi-Attach, Fast Snapshot Restore and the replace-root-volume API. So the volume can fail over in under ten seconds while nothing automated exists to move the compute - the failover is manual, the standby replica serves no I/O until you call it, and EC2 capacity in the standby zone is not guaranteed unless you reserved it. Eleven posts of this series described how Auto Scaling keeps a fleet alive through a zone event. This volume type is for the workload that cannot be in one."
+builds: "A precise reading of where the storage and compute resilience boundary now sits: what multi-AZ volumes do and do not support and why Auto Scaling groups are excluded, what a zonal failover actually requires an operator to do, why the standby instance cannot be kept warm in the usual sense, the instance-type and Nitro constraints, and what the exclusion implies for designing a stateful tier against a stateless one."
+verified_claims:
+  - claim: "Multi-AZ volumes do not support the following"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "Amazon EBS does not automatically fail over from the active Availability Zone to the standby Availability Zone"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "Your instance reads from and writes to the active replica. The standby replica does not support I/O operations until you fail over to it"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "A multi-AZ volume does not need an instance in the standby Availability Zone, because Amazon EBS replicates your data to the standby replica entirely within the Amazon EBS layer, independent of any instance"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "The standby instance can see the device, but you cannot read from, directly write to, or mount a file system on the standby replica until you fail over"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "After the failover, you mount the file system and start your application on the standby instance to resume operations. Because the application now runs on a different instance, redirect client traffic to it, for example by updating DNS"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "That instance requires Amazon EC2 capacity in the new active Availability Zone, and Amazon EC2 capacity is not guaranteed unless you reserve it"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "As a best practice, provision your redundancy ahead of time and treat a standby Availability Zone change as a planned configuration change, not something you do reactively during a disruption when capacity is least likely to be available"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "You can attach multi-AZ volumes to most Nitro-based Amazon EC2 instances"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "You can attach up to 64 multi-AZ volumes to a single instance, subject to the instance type's volume attachment limit"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "You can't use ModifyInstanceAttribute to change an instance's type while multi-AZ volumes are attached. To change the instance type, detach the multi-AZ volumes, change the instance type, and then reattach them"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "An instance-level failover is crash-consistent across the volumes, and either all of them fail over or none do"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "Failover is designed to complete in under 10 seconds, 99% of the time"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "You can fail over a single volume, or fail over all of the multi-AZ volumes attached to an instance that have their active replica in the instance's Availability Zone"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "Amazon Application Recovery Controller (ARC) zonal autoshift provides observer notifications that indicate when an Availability Zone is experiencing a large-scale event"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "You can't convert a multi-AZ volume back to a single-AZ volume"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+  - claim: "Multi-AZ volumes are not supported on the"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">AWS Architecture Series &middot; #131 &middot; Reliability</div>
+  <h1 class="post-title">Storage that survives a zone, on compute that cannot</h1>
+  <p class="post-subtitle">EBS multi-AZ volumes give a block device an RPO of zero across two zones. Auto Scaling groups are on the list of things they do not support. So the two halves of surviving a zone &mdash; resilient storage and self-healing compute &mdash; are now documented as not composing.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Dec 2026</span>
+    <span>AWS Well-Architected &middot; Reliability</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      Eleven posts of this series have been about one mechanism: an Auto Scaling group notices an
+      instance or a zone is gone and replaces capacity somewhere that works. That is how compute survives
+      an Availability Zone, and it is automatic.
+    </p>
+    <p>
+      EBS multi-AZ volumes, announced last week, do the equivalent for a block device. Synchronous
+      replication across two zones, an RPO of zero, and
+      <em>&ldquo;Failover is designed to complete in under 10 seconds, 99% of the time.&rdquo;</em>
+    </p>
+    <p>
+      The two do not go together, and the documentation says so in a list.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>Auto Scaling groups are on the unsupported list</strong></div>
+      <div class="challenge-body">
+        <p>
+          <em>&ldquo;Multi-AZ volumes do not support the following&rdquo;</em> &mdash; and the list is
+          worth reading as a design statement rather than as errata:
+        </p>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr><th>Unsupported</th><th>What that rules out</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>Auto Scaling groups</strong></td><td>Any fleet whose capacity is managed for you</td></tr>
+              <tr><td><strong>Spot Instances</strong></td><td>Any compute that can be reclaimed</td></tr>
+              <tr><td>Multi-Attach</td><td>Shared-disk clustering as the failover mechanism</td></tr>
+              <tr><td>Fast Snapshot Restore</td><td>The usual way to make a restore fast</td></tr>
+              <tr><td>AWS Fault Injection Service</td><td>Testing the failover with the service built for it</td></tr>
+              <tr><td>Managed instances</td><td>The managed-compute path</td></tr>
+              <tr><td><code>CreateReplaceRootVolumeTask</code></td><td>Replacing a root volume in place</td></tr>
+              <tr><td>NVMe reservations, copy volume</td><td>Two lower-level primitives</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          The first two are the architecture. A volume designed to survive a zone cannot be attached to the
+          compute model AWS spent a decade teaching people to use, nor to the cheap compute model, nor
+          tested with the chaos-engineering service. What is left is an instance you named, launched and
+          look after.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>The failover moves the disk, and you move everything else</strong></div>
+      <div class="challenge-body">
+        <p>
+          <em>&ldquo;Amazon EBS does not automatically fail over from the active Availability Zone to the
+          standby Availability Zone.&rdquo;</em> So the ten seconds is the duration of an operation
+          somebody decides to perform.
+        </p>
+        <p>
+          And what it leaves you holding is spelled out:
+          <em>&ldquo;After the failover, you mount the file system and start your application on the
+          standby instance to resume operations. Because the application now runs on a different instance,
+          redirect client traffic to it, for example by updating DNS.&rdquo;</em>
+        </p>
+        <p>
+          Mount, start, redirect. Three steps that an Auto Scaling group with a load balancer does without
+          being asked, and that here are yours. The ten-second figure describes the first link in a chain
+          whose remaining links are a runbook.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>You cannot keep the standby warm in the way you would want to</strong></div>
+      <div class="challenge-body">
+        <p>
+          You can attach an instance in the standby zone in advance, and should &mdash; it removes a step.
+          But:
+          <em>&ldquo;The standby instance can see the device, but you cannot read from, directly write to,
+          or mount a file system on the standby replica until you fail over.&rdquo;</em>
+        </p>
+        <p>
+          So the standby instance cannot open the database, cannot warm a page cache from the volume,
+          cannot verify the filesystem mounts. It can exist, and that is all. Everything that normally
+          makes a warm standby warm requires reading the disk.
+        </p>
+        <p>
+          Nor is the instance load-bearing for the replication:
+          <em>&ldquo;A multi-AZ volume does not need an instance in the standby Availability Zone, because
+          Amazon EBS replicates your data to the standby replica entirely within the Amazon EBS layer,
+          independent of any instance.&rdquo;</em> Which is good design &mdash; and it means the instance
+          is there purely to save you an <code>AttachVolume</code> call on the worst day of the quarter.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <img src="/blog/assets/diagrams/arch-131-ebs-multi-az-and-auto-scaling.svg" alt="Diagram: where the storage and compute resilience boundary sits with Amazon EBS multi-AZ volumes. A multi-AZ volume replicates synchronously across two Availability Zones with a recovery point objective of zero, and failover is designed to complete in under 10 seconds 99 percent of the time, but Amazon EBS does not automatically fail over from the active to the standby Availability Zone. The unsupported list is the architectural statement: multi-AZ volumes do not support Auto Scaling groups, Spot Instances, Multi-Attach, NVMe reservations, Fast Snapshot Restore, copy volume, managed instances, AWS Fault Injection Service, or the CreateReplaceRootVolumeTask API, and are not supported on the p6e-gb300 Nitro instance family. Excluding Auto Scaling groups and Spot Instances rules out managed and reclaimable compute, leaving an instance the operator names, launches and maintains. After a failover the operator mounts the file system, starts the application on the standby instance, and redirects client traffic, for example by updating DNS, because the application now runs on a different instance. A standby instance can be attached in advance and can see the device, but cannot read from, directly write to, or mount a file system on the standby replica until failover, so it cannot open a database or warm a cache; the replication itself happens entirely within the Amazon EBS layer and needs no instance in the standby zone at all. EC2 capacity in the new active Availability Zone is not guaranteed unless reserved, and AWS recommends provisioning redundancy ahead of time and treating a standby Availability Zone change as planned configuration work rather than something done reactively during a disruption. Multi-AZ volumes attach to most Nitro-based instances, up to 64 per instance subject to the instance type's attachment limit, and ModifyInstanceAttribute cannot change an instance type while multi-AZ volumes are attached, so the volumes must be detached, the type changed, and the volumes reattached. An instance-level failover is crash-consistent across volumes and either all fail over or none do, and failover can be performed per volume or for all multi-AZ volumes whose active replica sits in the instance's Availability Zone. Amazon Application Recovery Controller zonal autoshift provides observer notifications indicating when an Availability Zone is experiencing a large-scale event, which is the zone-level signal for deciding to fail over. A multi-AZ volume cannot be converted back to a single-AZ volume.">
+
+    <h3>What the two mechanisms each give you</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th></th><th>Auto Scaling group</th><th>EBS multi-AZ volume</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Survives a zone</td><td>Yes, by replacing capacity elsewhere</td><td>Yes, by holding the data in two</td></tr>
+          <tr><td>Trigger</td><td>Automatic, on health checks</td><td><strong>Manual</strong>, <code>FailoverVolumes</code></td></tr>
+          <tr><td>State</td><td>Assumes instances are disposable</td><td>Assumes the data must survive</td></tr>
+          <tr><td>After the event</td><td>Traffic follows via the load balancer</td><td>You mount, start, and redirect</td></tr>
+          <tr><td>Capacity in the other zone</td><td>Requested on demand</td><td>Not guaranteed unless reserved</td></tr>
+          <tr><td>Together</td><td colspan="2"><strong>Not supported</strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      The row that explains the exclusion is the third one. An Auto Scaling group's entire premise is that
+      an instance is interchangeable and its local state worthless; replacing one is the cure for nearly
+      everything. A multi-AZ volume's premise is that the data on this device is the thing being protected
+      and must be deliberately moved, intact, with a human deciding when. Those are not compatible
+      premises, and composing them would mean an Auto Scaling group terminating an instance whose volume
+      is mid-failover.
+    </p>
+
+    <h3>Where the boundary now sits</h3>
+    <p>
+      Read across both products, AWS has drawn a line through the stateful tier:
+    </p>
+    <ul>
+      <li>
+        <strong>Stateless tiers</strong> keep using Auto Scaling groups, multiple zones and load
+        balancers. Nothing here changes for them, and they should not be using multi-AZ volumes.
+      </li>
+      <li>
+        <strong>Stateful tiers with native replication</strong> &mdash; a database that clusters, a
+        distributed store &mdash; should keep using that. It gives automatic failover, which this does
+        not.
+      </li>
+      <li>
+        <strong>Stateful tiers with nothing</strong> are the target. A single-writer database with no
+        clustering, a licence server, an appliance, a legacy application with local state. This is a real
+        and common category, and until now its only block-level option was building replication yourself.
+      </li>
+    </ul>
+    <p>
+      That third category is the one worth naming clearly, because it is where the manual failover stops
+      being a complaint. A workload that cannot cluster also cannot fail over automatically without
+      someone writing the orchestration, so a managed ten-second disk failover plus a runbook is a
+      straightforward improvement on what it had.
+    </p>
+
+    <h3>The instance-level failover is the useful primitive</h3>
+    <p>
+      <em>&ldquo;You can fail over a single volume, or fail over all of the multi-AZ volumes attached to an
+      instance that have their active replica in the instance's Availability Zone.&rdquo;</em> And
+      critically:
+      <em>&ldquo;An instance-level failover is crash-consistent across the volumes, and either all of them
+      fail over or none do.&rdquo;</em>
+    </p>
+    <p>
+      Crash-consistent and atomic across volumes is what makes this usable for a database whose data,
+      log and temp volumes are separate devices. All-or-nothing is the property you need; a partial
+      failover across a striped set or a data-plus-log pair would be worse than no failover.
+    </p>
+    <p>
+      Up to 64 multi-AZ volumes per instance,
+      <em>&ldquo;subject to the instance type's volume attachment limit&rdquo;</em>, and
+      <em>&ldquo;You can attach multi-AZ volumes to most Nitro-based Amazon EC2 instances&rdquo;</em> with
+      the <code>p6e-gb300</code> family excluded.
+    </p>
+
+    <h3>The constraint nobody will plan for</h3>
+    <p>
+      <em>&ldquo;You can't use <code>ModifyInstanceAttribute</code> to change an instance's type while
+      multi-AZ volumes are attached. To change the instance type, detach the multi-AZ volumes, change the
+      instance type, and then reattach them.&rdquo;</em>
+    </p>
+    <p>
+      Resizing an instance is ordinary maintenance: stop, change type, start. On a multi-AZ volume it
+      becomes detach, change, reattach, with the volumes unattached in between. For the stateful singleton
+      this feature targets &mdash; precisely the kind of workload that gets vertically scaled because it
+      cannot be scaled horizontally &mdash; that is a meaningful addition to a routine operation.
+    </p>
+
+    <h3>The capacity problem the failover does not solve</h3>
+    <p>
+      <em>&ldquo;That instance requires Amazon EC2 capacity in the new active Availability Zone, and
+      Amazon EC2 capacity is not guaranteed unless you reserve it.&rdquo;</em>
+    </p>
+    <p>
+      This is the sentence that decides whether the design works. A zonal event is exactly when everyone
+      else is also asking for instances in the surviving zones. The documentation's advice is unambiguous
+      and worth quoting in full:
+      <em>&ldquo;As a best practice, provision your redundancy ahead of time and treat a standby
+      Availability Zone change as a planned configuration change, not something you do reactively during a
+      disruption when capacity is least likely to be available.&rdquo;</em>
+    </p>
+    <p>
+      Which means the honest cost of this design is: two copies of the storage, plus an instance in the
+      standby zone you cannot use, plus a capacity reservation to guarantee you could use it. That is the
+      price of zonal resilience for a workload that cannot cluster, and it is worth comparing against
+      what building the replication yourself costs rather than against a single-AZ volume.
+    </p>
+
+    <h3>What tells you to fail over</h3>
+    <p>
+      Since nothing does it for you, the signal matters. Two classes, and the second is the one a zonal
+      event produces:
+      <em>&ldquo;Amazon Application Recovery Controller (ARC) zonal autoshift provides observer
+      notifications that indicate when an Availability Zone is experiencing a large-scale event.&rdquo;</em>
+    </p>
+    <p>
+      That is a sensible pairing &mdash; ARC is the service that already knows about zonal events, and it
+      is the input a failover decision should take. Worth noting what it is not: a trigger. It notifies,
+      and you still call <code>FailoverVolumes</code>.
+    </p>
+
+    <h3>And it is a one-way door</h3>
+    <p>
+      <em>&ldquo;You can't convert a multi-AZ volume back to a single-AZ volume.&rdquo;</em> Combined with
+      the snapshot-and-restore route in, adopting this is a decision to make per workload and to make
+      once.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+
+    <h3>Excluding Auto Scaling groups is correct, not an omission</h3>
+    <p>
+      An Auto Scaling group's response to a sick instance is to terminate it. A multi-AZ volume's premise
+      is that the instance's disk holds something worth preserving and moving carefully. A combination
+      would mean the group could terminate the instance holding the active replica during a failover, or
+      launch a replacement in a zone the volume is not active in. Rather than invent semantics for that,
+      AWS declined the combination and documented it. That is the better engineering decision and it is
+      honest about the consequence.
+    </p>
+
+    <h3>Manual failover is the right default for a single writer</h3>
+    <p>
+      Automatic promotion of a block device is how you get two writers. There is no quorum here, no fencing
+      protocol, no application-level coordination &mdash; just a disk with two copies. An automatic
+      failover on a transient network blip, with the old instance still running and still writing, is data
+      corruption rather than resilience. Requiring a decision is the conservative and correct choice.
+    </p>
+
+    <h3>The standby being unreadable prevents the obvious mistake</h3>
+    <p>
+      If the standby replica could be mounted read-only, people would mount it, and some of them would
+      serve stale reads from it believing they were current. Blocking all I/O until failover makes the
+      single-writer model enforceable rather than advisory, and it is why the design does not need a
+      fencing story.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Stateless web and app tiers</td>
+            <td>Auto Scaling groups, as before</td>
+            <td>Multi-AZ volumes are unsupported there and unnecessary</td>
+          </tr>
+          <tr>
+            <td>Databases that cluster natively</td>
+            <td>Keep the native replication</td>
+            <td>It fails over automatically; this does not</td>
+          </tr>
+          <tr>
+            <td>Single-writer workloads with no clustering</td>
+            <td>This is the target; adopt deliberately</td>
+            <td>The alternative is building block replication yourself</td>
+          </tr>
+          <tr>
+            <td>Budgeting it</td>
+            <td>Two storage copies, a standby instance, and a reservation</td>
+            <td>Capacity in the standby zone is not guaranteed otherwise</td>
+          </tr>
+          <tr>
+            <td>Multi-volume workloads</td>
+            <td>Use instance-level failover</td>
+            <td>Crash-consistent and all-or-nothing across the set</td>
+          </tr>
+          <tr>
+            <td>Vertical scaling on these instances</td>
+            <td>Plan a detach and reattach</td>
+            <td><code>ModifyInstanceAttribute</code> is blocked while attached</td>
+          </tr>
+          <tr>
+            <td>Deciding when to fail over</td>
+            <td>Wire ARC zonal autoshift notifications in</td>
+            <td>It is the zone-level signal, and it notifies rather than acts</td>
+          </tr>
+          <tr>
+            <td>Testing the failover</td>
+            <td>Not with Fault Injection Service</td>
+            <td>FIS is on the unsupported list</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The audit worth running</h3>
+    <ul>
+      <li>
+        Every stateful instance that is not in an Auto Scaling group and holds data you cannot lose &mdash;
+        that set is the candidate list, and it is probably longer than anyone expects.
+      </li>
+      <li>
+        For each candidate, whether the application can tolerate the inter-zone write latency, measured
+        rather than assumed.
+      </li>
+      <li>
+        For each adopted volume, whether a capacity reservation exists in the standby zone. Without one
+        the failover works and the recovery may not.
+      </li>
+      <li>
+        Every runbook that currently says the Auto Scaling group will handle it, for workloads that are
+        about to stop being in one.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Twelve posts into Auto Scaling and this is the first one where the interesting thing is a boundary
+      rather than a behaviour. Everything the series covered &mdash; health checks, lifecycle hooks, warm
+      pools, refresh, maintenance policies, lifetimes, protection, termination policies, suspended
+      processes, standby &mdash; exists to make a fleet of interchangeable instances survive things. Not
+      one of it applies to a volume that has to survive a zone with its data intact.
+    </p>
+    <p>
+      What AWS has shipped is not an extension of that model but an alternative to it, for the workloads
+      the model was never able to hold. The exclusion list is the clearest statement of intent in either
+      product's documentation: this is for the instance you named.
+    </p>
+    <p>
+      The finding I would act on is the capacity reservation. A ten-second disk failover with no instance
+      to attach to is a worse outcome than no failover at all, because it arrives with the confidence of
+      having worked. AWS says plainly that capacity is not guaranteed unless you reserve it, and that
+      sentence is the difference between a design and a hope.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Reliability &mdash; Amazon Application Recovery Controller zonal autoshift: what an observer notification actually tells you, how an autoshift moves traffic away from a zone, and why it is the signal both Auto Scaling groups and multi-AZ volumes are documented against.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html" target="_blank" rel="noopener">Amazon EBS Multi-AZ volumes &#8212; the full unsupported list including Auto Scaling groups, Spot Instances, Multi-Attach, Fast Snapshot Restore, AWS Fault Injection Service, managed instances and <code>CreateReplaceRootVolumeTask</code>, that EBS does not fail over automatically, the sub-10-second failover design point, that the standby replica serves no I/O until failover and what a pre-attached standby instance can and cannot do, the mount-start-redirect steps after a failover, that replication happens entirely within the EBS layer and needs no standby instance, the crash-consistent all-or-nothing instance-level failover, the 64-volume limit and Nitro support with the <code>p6e-gb300</code> exclusion, the <code>ModifyInstanceAttribute</code> restriction, that EC2 capacity is not guaranteed unless reserved and the static-stability best practice, the ARC zonal autoshift observer notifications, and that conversion back to single-AZ is impossible</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/auto-scaling-groups.html" target="_blank" rel="noopener">Auto Scaling groups &#8212; further reading on the compute model this volume type excludes; no claims in this post are drawn from it</a></li>
+      <li><a href="https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.html" target="_blank" rel="noopener">Zonal autoshift &#8212; further reading on the zone-level signal the documentation recommends for deciding when to fail over; no claims in this post are drawn from it</a></li>
+      <li><a href="https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/rel_withstand_component_failures_static_stability.html" target="_blank" rel="noopener">Use static stability to prevent bimodal behavior &#8212; further reading, linked from the EBS page, on why standby capacity should be provisioned ahead of an event; no claims in this post are drawn from it</a></li>
+    </ul>
+  </div>
+
+</div>

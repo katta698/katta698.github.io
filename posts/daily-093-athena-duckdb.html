@@ -1,0 +1,431 @@
+---
+title: "AWS Daily Intelligence #93 - A different dialect, not a newer engine version"
+date: '2026-12-02T10:00:00'
+slug: aws-daily-intelligence-athena-duckdb
+labels: [AWS, "AWS Daily Intelligence"]
+verified: '2026-12-02'
+catch: "Athena now runs DuckDB as a serverless engine, distributing a single DuckDB query across many workers, with AWS claiming queries up to 2x faster and up to 50 percent cheaper on large datasets than Athena version 3. The framing to get right is that this is not an engine version bump. Queries use DuckDB's SQL dialect, there is a dedicated page of SQL differences from Athena v3 including engine version 3 statements that have no replacement, and the queries you already have are not portable by assumption. Three sharper details sit in the considerations. StartQueryExecution accepts a query with a syntax error and returns an execution ID, with the error appearing when the query runs - so submitting a query no longer validates it. DROP TABLE keeps the data in Amazon S3 for Hive and Iceberg tables in the Glue Data Catalog and deletes it for S3 Tables, which is the same statement with opposite consequences depending on table type. And a write that fails with a transient-error message may already have been applied, so retries are not safe without checking. The preview is also a stateless DuckDB: SET, USE, ATTACH, INSTALL, LOAD, PREPARE, BEGIN and CREATE MACRO are unsupported or have no lasting effect, there are no transactions, and you cannot change the memory limit, thread count or time zone, which is UTC."
+verified_claims:
+  - claim: "DuckDB queries use the SQL dialect used by DuckDB"
+    source: https://docs.aws.amazon.com/athena/latest/ug/duckdb-sql-reference.html
+  - claim: "Each query is a single SQL statement. A request with more than one statement fails"
+    source: https://docs.aws.amazon.com/athena/latest/ug/duckdb-sql-reference.html
+  - claim: "Each query runs on isolated serverless capacity used for that query only, so nothing carries over from one query to the next"
+    source: https://docs.aws.amazon.com/athena/latest/ug/duckdb-sql-reference.html
+  - claim: "Because of this, session statements such as"
+    source: https://docs.aws.amazon.com/athena/latest/ug/duckdb-sql-reference.html
+  - claim: "StartQueryExecution accepts a query that has a syntax error and returns a query execution ID; the error appears when the query runs. The one exception is a multi-statement request, which fails at submission"
+    source: https://docs.aws.amazon.com/athena/latest/ug/duckdb-sql-reference.html
+  - claim: "You cannot change DuckDB settings such as the memory limit, the number of threads, or the session time zone, which is UTC. Without an ORDER BY clause, the order of rows in a result is not guaranteed"
+    source: https://docs.aws.amazon.com/athena/latest/ug/duckdb-sql-reference.html
+  - claim: "DROP TABLE keeps the data in Amazon S3 for Hive and Iceberg tables in the AWS Glue Data Catalog, and deletes it for S3 Tables"
+    source: https://docs.aws.amazon.com/athena/latest/ug/duckdb-sql-reference.html
+  - claim: "A write that fails with a transient-error message may already have been applied. Check before you retry it"
+    source: https://docs.aws.amazon.com/athena/latest/ug/duckdb-sql-reference.html
+  - claim: "You cannot create bucketed, Delta Lake, Hudi, or ORC tables"
+    source: https://docs.aws.amazon.com/athena/latest/ug/duckdb-sql-reference.html
+  - claim: "All catalogs that you query must be in your own account. Cross-account access is not supported in this Preview"
+    source: https://docs.aws.amazon.com/athena/latest/ug/duckdb-sql-reference.html
+  - claim: "A syntax error appears when the query runs, not when you submit it"
+    source: https://docs.aws.amazon.com/athena/latest/ug/duckdb-sql-reference.html
+  - claim: "work on Iceberg tables in the AWS Glue Data Catalog, not on Hive tables"
+    source: https://docs.aws.amazon.com/athena/latest/ug/duckdb-sql-reference.html
+  - claim: "cannot store"
+    source: https://docs.aws.amazon.com/athena/latest/ug/duckdb-sql-reference.html
+  - claim: "Athena can distribute a single DuckDB query over many workers, returning results in seconds on terabytes of data"
+    source: https://docs.aws.amazon.com/athena/latest/ug/use-duckdb.html
+  - claim: "Athena runs each query on DuckDB using serverless workers that Athena provisions and scales based on the query's complexity and the amount of data it processes"
+    source: https://docs.aws.amazon.com/athena/latest/ug/use-duckdb.html
+  - claim: "automatically, so you can query the data you already have in AWS without redefining tables or moving data"
+    source: https://docs.aws.amazon.com/athena/latest/ug/use-duckdb.html
+  - claim: "Query Apache Iceberg table format v3 and Parquet tables through the Data Catalog. Your data stays in Amazon S3"
+    source: https://docs.aws.amazon.com/athena/latest/ug/use-duckdb.html
+  - claim: "Amazon Athena powered by DuckDB, now available in preview"
+    source: https://aws.amazon.com/about-aws/whats-new/2026/12/amazon-athena-now-powered-by-duckdb
+---
+
+<div id="jk-post">
+
+<p class="lead">
+  DuckDB inside a managed serverless query service is a genuinely interesting piece of engineering, and
+  the performance claim is substantial. The thing to be clear about before anyone plans a migration is
+  that this is a different query engine speaking a different dialect, not a third version of the one you
+  are using.
+</p>
+
+<p>
+  <em>&ldquo;<code>StartQueryExecution</code> accepts a query that has a syntax error and returns a query
+  execution ID; the error appears when the query runs.&rdquo;</em>
+</p>
+
+<div class="section" id="summary">
+  <h2>Executive summary</h2>
+  <p>
+    The announcement is
+    <em>&ldquo;Amazon Athena powered by DuckDB, now available in preview&rdquo;</em>, with queries up to
+    2x faster and up to 50 percent cheaper on large datasets than Athena version 3, and results in
+    seconds on tens of terabytes.
+  </p>
+  <p>
+    The architecture is the interesting part. DuckDB is an in-process engine, and Athena has made it
+    distributed:
+    <em>&ldquo;Athena can distribute a single DuckDB query over many workers, returning results in seconds
+    on terabytes of data&rdquo;</em>, with
+    <em>&ldquo;serverless workers that Athena provisions and scales based on the query's complexity and
+    the amount of data it processes.&rdquo;</em>
+  </p>
+  <p>
+    Your data and catalog stay where they are &mdash;
+    <em>&ldquo;Query Apache Iceberg table format v3 and Parquet tables through the Data Catalog. Your data
+    stays in Amazon S3.&rdquo;</em> What does not carry over is the SQL.
+  </p>
+</div>
+
+<div class="section" id="changed">
+  <h2>What changed</h2>
+  <div class="table-scroll">
+    <table>
+      <thead>
+        <tr><th></th><th>Athena engine version 3</th><th>Athena powered by DuckDB (preview)</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Dialect</td><td>Trino-derived</td><td><strong>DuckDB's own</strong></td></tr>
+        <tr><td>Statements per query</td><td>Multiple supported patterns</td><td>Exactly one</td></tr>
+        <tr><td>Session state</td><td>Available</td><td>None &mdash; nothing carries over</td></tr>
+        <tr><td>Transactions</td><td>&mdash;</td><td>Unsupported</td></tr>
+        <tr><td>Table formats writable</td><td>Hive, Iceberg, and others</td><td>Hive and Iceberg; no bucketed, Delta Lake, Hudi or ORC</td></tr>
+        <tr><td>Row-level change</td><td>&mdash;</td><td>Iceberg only; <code>MERGE INTO</code> unsupported</td></tr>
+        <tr><td>Export</td><td><code>UNLOAD</code></td><td><code>COPY (SELECT ...) TO</code></td></tr>
+        <tr><td>Cross-account catalogs</td><td>Supported</td><td>Not in this preview</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>
+    New on the client side: an Apache Arrow streaming API and an ADBC driver for streaming results
+    straight into data science tools, plus an open-source DuckDB extension for Athena so you can prototype
+    locally and run the same query at scale. Preview Regions are US East (N. Virginia), US East (Ohio),
+    US West (Oregon), Europe (Ireland) and Asia Pacific (Tokyo).
+  </p>
+</div>
+
+<div class="section" id="architecture">
+  <h2>Architecture</h2>
+
+  <img src="/blog/assets/diagrams/daily-093-athena-duckdb.svg" alt="Diagram: Amazon Athena powered by DuckDB, in preview. Athena runs SQL on DuckDB as a serverless managed service over data in Amazon S3 and the AWS Glue Data Catalog, distributing a single DuckDB query across many serverless workers that Athena provisions and scales by query complexity and data volume, returning results in seconds on terabytes. AWS claims queries up to 2 times faster and up to 50 percent cheaper on large datasets than Athena engine version 3. This is a different engine rather than a version bump: queries use DuckDB's own SQL dialect, there is a dedicated page of SQL differences from Athena version 3 including a statement mapping that lists engine version 3 statements with no replacement, and DuckDB SQL additions such as FROM-first queries, GROUP BY ALL, QUALIFY, ASOF joins, PIVOT and SUMMARIZE are available. The preview is stateless: each query is a single SQL statement, a request with more than one statement fails, each query runs on isolated serverless capacity so nothing carries over between queries, and session statements including SET, USE, ATTACH, INSTALL, LOAD, PREPARE, BEGIN and CREATE MACRO are unsupported or have no lasting effect, with no transactions. DuckDB settings such as the memory limit, thread count and session time zone cannot be changed, and the time zone is UTC. Three hazards sit in the considerations. StartQueryExecution accepts a query containing a syntax error and returns a query execution ID, with the error appearing only when the query runs; the single exception is a multi-statement request, which fails at submission. DROP TABLE keeps the data in Amazon S3 for Hive and Iceberg tables in the AWS Glue Data Catalog but deletes it for S3 Tables, so the same statement has opposite data consequences depending on table type. And a write that fails with a transient-error message may already have been applied, so it must be checked before retrying. Table format restrictions also apply: bucketed, Delta Lake, Hudi and ORC tables cannot be created; UPDATE and DELETE work on Iceberg tables in the Glue Data Catalog but not on Hive tables; MERGE INTO is not supported in the preview; Hive tables cannot store HUGEINT, UBIGINT, INTERVAL, ENUM, BIT or UNION values, and because the sum of an integer column returns a HUGEINT the result must be cast. Without an ORDER BY clause the order of result rows is not guaranteed, and all catalogs queried must be in the same account because cross-account access is unsupported in the preview.">
+
+  <h3>Submitting a query no longer validates it</h3>
+  <p>
+    This is the detail most likely to break tooling, because it inverts a behaviour people depend on
+    without thinking about it:
+  </p>
+  <p>
+    <em>&ldquo;<code>StartQueryExecution</code> accepts a query that has a syntax error and returns a
+    query execution ID; the error appears when the query runs. The one exception is a multi-statement
+    request, which fails at submission.&rdquo;</em>
+  </p>
+  <p>
+    Stated again in the considerations:
+    <em>&ldquo;A syntax error appears when the query runs, not when you submit it.&rdquo;</em> Athena
+    checks each statement before DuckDB runs it, at run time rather than at submission.
+  </p>
+  <p>
+    Anything that treats a successful <code>StartQueryExecution</code> as "the SQL is valid" is now
+    wrong &mdash; a linting step, a dry-run pattern, a CI check that submits and discards. All of those
+    get an execution ID and a failure later. The one thing that still fails fast is sending two statements
+    at once, which is the opposite of what you would guess.
+  </p>
+
+  <h3>DROP TABLE means two different things</h3>
+  <p>
+    <em>&ldquo;<code>DROP TABLE</code> keeps the data in Amazon S3 for Hive and Iceberg tables in the AWS
+    Glue Data Catalog, and deletes it for S3 Tables.&rdquo;</em>
+  </p>
+  <p>
+    One statement, two opposite outcomes, selected by a property of the table rather than by anything in
+    the statement. For Glue-catalogued Hive and Iceberg tables <code>DROP TABLE</code> removes the catalog
+    entry and leaves the files &mdash; the tutorial has to tell you to delete the S3 data yourself
+    afterwards. For S3 Tables the same statement destroys the data.
+  </p>
+  <p>
+    Both behaviours are individually defensible and the combination is a genuine hazard, particularly in
+    scripted cleanup where the table type is a variable.
+  </p>
+
+  <h3>A failed write may have succeeded</h3>
+  <p>
+    <em>&ldquo;A write that fails with a transient-error message may already have been applied. Check
+    before you retry it.&rdquo;</em>
+  </p>
+  <p>
+    With no transactions available, there is no mechanism that would make this safe. The practical effect
+    is that writes are not idempotent and the error does not tell you which side of the boundary you
+    landed on, so retry logic needs a read-back rather than a counter. For an <code>INSERT INTO</code>
+    this is the difference between the right number of rows and twice the right number.
+  </p>
+
+  <h3>It is a stateless DuckDB, which is most of the point of DuckDB</h3>
+  <p>
+    <em>&ldquo;Each query runs on isolated serverless capacity used for that query only, so nothing
+    carries over from one query to the next.&rdquo;</em> And therefore:
+    <em>&ldquo;session statements such as&rdquo;</em> <code>SET</code>, <code>USE</code>,
+    <code>ATTACH</code>, <code>INSTALL</code>, <code>LOAD</code>, <code>PREPARE</code>,
+    <code>BEGIN</code> and <code>CREATE MACRO</code>
+    <em>&ldquo;are not supported or have no lasting effect.&rdquo;</em>
+  </p>
+  <p>
+    Plus: <em>&ldquo;You cannot change DuckDB settings such as the memory limit, the number of threads, or
+    the session time zone, which is UTC.&rdquo;</em>
+  </p>
+  <p>
+    Local DuckDB is appealing partly because of exactly these things &mdash; attach a Parquet directory,
+    install an extension, define a macro, tune threads, keep a session. None of that is available here,
+    which is the correct trade for a serverless multi-tenant service and does mean the "prototype locally,
+    run on Athena" story has a seam in it. A local script built around <code>ATTACH</code> and
+    <code>INSTALL</code> does not lift and shift.
+  </p>
+  <p>
+    What you do get is the DuckDB dialect's genuinely useful additions: FROM-first queries,
+    <code>GROUP BY ALL</code>, <code>QUALIFY</code>, <code>ASOF</code> joins, <code>PIVOT</code>,
+    <code>SUMMARIZE</code>, lambda functions, <code>TRY</code> and <code>TRY_CAST</code>, the
+    <code>::</code> cast operator, and the <code>FILTER</code> clause on aggregates. For analytical SQL
+    these are a real ergonomic gain over Trino.
+  </p>
+
+  <h3>The type restrictions will catch a SUM</h3>
+  <p>
+    Table format determines what types a table can hold, and the Hive restriction has a sharp edge:
+    Hive tables cannot store <code>HUGEINT</code>, <code>UBIGINT</code>, <code>INTERVAL</code>,
+    <code>ENUM</code>, <code>BIT</code> or <code>UNION</code>. And
+    <em>&ldquo;Because&rdquo;</em> <code>sum</code> of an integer column returns a <code>HUGEINT</code>,
+    you have to cast the result &mdash; <code>CAST(sum(x) AS BIGINT)</code>.
+  </p>
+  <p>
+    So the most ordinary aggregation in analytics, written into a Hive table by a CTAS, fails on types
+    unless cast. Iceberg has its own list, and widens several narrow integer types automatically.
+  </p>
+
+  <h3>What you cannot do yet</h3>
+  <ul>
+    <li><em>&ldquo;You cannot create bucketed, Delta Lake, Hudi, or ORC tables.&rdquo;</em></li>
+    <li><code>UPDATE</code> and <code>DELETE</code> work on Iceberg tables in the Glue Data Catalog, not
+      on Hive tables. <code>MERGE INTO</code> <em>&ldquo;is not supported in this Preview&rdquo;</em>
+      &mdash; which rules out the standard upsert pattern.</li>
+    <li><em>&ldquo;All catalogs that you query must be in your own account. Cross-account access is not
+      supported in this Preview.&rdquo;</em> For anyone with a central data account, that is
+      disqualifying for now.</li>
+    <li><em>&ldquo;Without an ORDER BY clause, the order of rows in a result is not guaranteed&rdquo;</em>
+      &mdash; true of any engine, and worth restating because incidental ordering is exactly what changes
+      when you swap engines.</li>
+  </ul>
+</div>
+
+<div class="section" id="value">
+  <h2>Business value</h2>
+  <p>
+    Two things are worth money here. The first is the performance and cost claim on large datasets: up to
+    2x faster and up to 50 percent cheaper than engine version 3. For an organisation whose Athena bill is
+    a line item somebody reviews, that is a straightforward reason to evaluate.
+  </p>
+  <p>
+    The second, and the more structural one, is the use case the documentation names first after
+    interactive analytics: <strong>high-volume and agentic querying</strong> &mdash; workloads that issue
+    many queries, including AI agents, getting fast, low-cost answers. An agent that explores data by
+    issuing dozens of queries has an economics problem under per-query-scanned pricing, and a faster
+    cheaper engine changes what is affordable.
+  </p>
+  <p>
+    The local-to-scale story is real even with the seam. Being able to develop against a local DuckDB and
+    then run the same analytical SQL over terabytes, through an extension, is a better development loop
+    than writing Trino against a remote service and waiting.
+  </p>
+</div>
+
+<div class="section" id="security">
+  <h2>Security considerations</h2>
+  <p>
+    The cross-account restriction is the main one, and it is a boundary rather than a risk:
+    all catalogs must be in your own account in this preview, so the common pattern of a central data
+    account queried from consumer accounts does not work here yet.
+  </p>
+  <p>
+    The <code>DROP TABLE</code> asymmetry deserves a mention under security as well as operations,
+    because destructive behaviour that depends on an invisible property of the target is how accidents
+    happen. If you grant <code>DROP</code> on S3 Tables, you are granting delete-the-data, and the
+    statement does not look like it.
+  </p>
+  <p>
+    On the positive side, nothing moves: data stays in S3, tables stay in the Glue Data Catalog, and the
+    existing permission model around both still applies.
+  </p>
+</div>
+
+<div class="section" id="cost">
+  <h2>Cost considerations</h2>
+  <p>
+    No pricing is in the announcement, and the preview documentation does not quote rates, so the only
+    figure available is the comparison: up to 50 percent less than Athena version 3 on large datasets.
+    Read "up to" as doing its usual work, and note it is scoped to large datasets &mdash; nothing claims a
+    saving on small queries.
+  </p>
+  <p>
+    The tutorial carries a reminder that is easy to overlook and has a cost attached: because
+    <code>DROP TABLE</code> leaves the files for Glue-catalogued tables, cleaning up means deleting the S3
+    data yourself. A tidy-looking catalog with orphaned Parquet underneath is a bill nobody is watching.
+  </p>
+</div>
+
+<div class="section" id="operational">
+  <h2>Operational considerations</h2>
+  <p>
+    Treat migration as a port, not an upgrade. There is a dedicated SQL differences page and a statement
+    mapping that, in the documentation's own words, lists the engine version 3 statements that have no
+    replacement. Start there rather than by running existing queries and seeing what breaks &mdash; some
+    of what breaks will break at run time, after an execution ID has been issued.
+  </p>
+  <p>
+    Fix any tooling that infers validity from a successful submission. That is the change most likely to
+    produce confusing failures in a pipeline.
+  </p>
+  <p>
+    Make write retries read-backs. A transient error is not evidence the write did not land.
+  </p>
+  <p>
+    And decide on table format early, because it determines which types you can store, whether
+    <code>UPDATE</code> and <code>DELETE</code> work, and what <code>DROP TABLE</code> does to your data.
+    Those three are more consequential here than the usual Hive-versus-Iceberg considerations.
+  </p>
+</div>
+
+<div class="section" id="tradeoffs">
+  <h2>Tradeoffs</h2>
+  <div class="table-scroll">
+    <table>
+      <thead>
+        <tr><th>Design choice</th><th>What you get</th><th>What it costs</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>DuckDB's dialect rather than Trino's</td>
+          <td>FROM-first, QUALIFY, ASOF, PIVOT, GROUP BY ALL</td>
+          <td>Existing queries are a port, and some statements have no equivalent</td>
+        </tr>
+        <tr>
+          <td>Isolated capacity per query</td>
+          <td>No noisy neighbours, no leaked session state</td>
+          <td>No sessions, no transactions, no tuning, no extensions</td>
+        </tr>
+        <tr>
+          <td>Validating at run time</td>
+          <td>Submission is cheap and never blocks</td>
+          <td>A successful submit no longer means valid SQL</td>
+        </tr>
+        <tr>
+          <td>Distributing an in-process engine</td>
+          <td>DuckDB's speed on terabyte datasets</td>
+          <td>The local-to-cloud story has a seam at session features</td>
+        </tr>
+        <tr>
+          <td><code>DROP TABLE</code> following table semantics</td>
+          <td>Each table type behaves as its own ecosystem expects</td>
+          <td>One statement, opposite data outcomes</td>
+        </tr>
+        <tr>
+          <td>Shipping as a preview beside engine v3</td>
+          <td>Nothing existing changes underneath anyone</td>
+          <td>Two engines, two dialects, one service to reason about</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="section" id="implementation">
+  <h2>Implementation guidance</h2>
+  <p>
+    Pick a few representative queries and port them by hand against the SQL differences page, rather than
+    testing the whole estate. The aim is to find out whether your SQL uses anything with no replacement,
+    and that question is answered by a handful of queries.
+  </p>
+  <p>
+    Use the DuckDB extension for Athena to develop locally, but write the queries against what the managed
+    engine supports &mdash; no <code>ATTACH</code>, no <code>INSTALL</code>, no macros, one statement at a
+    time, UTC.
+  </p>
+  <p>
+    Benchmark on your own large datasets. The claim is scoped to large data, and "up to 2x" is a ceiling.
+  </p>
+  <p>
+    Before writing anything, settle the table format and know what <code>DROP TABLE</code> will do to it.
+    If you are using S3 Tables, treat <code>DROP TABLE</code> as a data deletion in every runbook and
+    script.
+  </p>
+</div>
+
+<div class="section" id="practices">
+  <h2>Best practices</h2>
+  <ul>
+    <li>Stop treating a successful <code>StartQueryExecution</code> as SQL validation.</li>
+    <li>Read back before retrying a failed write; transient errors may have applied.</li>
+    <li>Know your table format &mdash; it decides types, row-level changes, and whether
+      <code>DROP TABLE</code> deletes data.</li>
+    <li>Cast aggregate results when writing to Hive tables; <code>sum</code> returns
+      <code>HUGEINT</code>.</li>
+    <li>Add <code>ORDER BY</code> wherever ordering matters; do not inherit it from the old engine's
+      behaviour.</li>
+    <li>Delete S3 data yourself after dropping Glue-catalogued tables.</li>
+    <li>Treat the migration as a port against the SQL differences page, not a version switch.</li>
+  </ul>
+</div>
+
+<div class="section" id="adopt">
+  <h2>Who should adopt this and when</h2>
+  <p>
+    Evaluate now if your Athena spend on large scans is material, or if you are building agentic querying
+    where query volume is the cost driver. Those are the two cases where the performance and price claim
+    translates directly.
+  </p>
+  <p>
+    Evaluate now, also, if your team already writes DuckDB locally. The dialect is the one they know and
+    the development loop is better.
+  </p>
+  <p>
+    Not yet if you query a central data account, because cross-account access is unsupported in the
+    preview. Not yet if you depend on <code>MERGE INTO</code>, Delta Lake, Hudi, ORC or bucketed tables.
+    And not as a drop-in replacement under existing pipelines, because the dialect and the run-time
+    validation both change how failures surface.
+  </p>
+</div>
+
+<div class="section" id="takeaways">
+  <h2>Key takeaways</h2>
+  <ul>
+    <li>It is DuckDB's dialect, with a dedicated differences page and engine v3 statements that have no
+      replacement. Migration is a port.</li>
+    <li><code>StartQueryExecution</code> returns an execution ID for a query with a syntax error; the
+      error appears at run time. Multi-statement requests are the one thing that fails at
+      submission.</li>
+    <li><code>DROP TABLE</code> keeps S3 data for Glue Hive and Iceberg tables and deletes it for S3
+      Tables.</li>
+    <li>A write that fails with a transient error may already have been applied &mdash; check before
+      retrying.</li>
+    <li>Stateless by design: one statement per query, no session statements, no transactions, no tuning,
+      UTC only.</li>
+    <li>Hive tables cannot store <code>HUGEINT</code>, so <code>sum</code> of an integer column needs a
+      cast.</li>
+    <li><code>MERGE INTO</code>, bucketed tables, Delta Lake, Hudi, ORC and cross-account catalogs are all
+      out in this preview.</li>
+  </ul>
+</div>
+
+<div class="section" id="references">
+  <h2>Official AWS references</h2>
+  <ul>
+    <li><a href="https://aws.amazon.com/about-aws/whats-new/2026/12/amazon-athena-now-powered-by-duckdb" target="_blank" rel="noopener">Amazon Athena powered by DuckDB, now available in preview &#8212; the announcement, the up to 2x faster and up to 50 percent cheaper claims against Athena version 3, the Arrow streaming API and ADBC driver, the open-source DuckDB extension for Athena, Apache Iceberg v3 support, the access methods and the preview Regions</a></li>
+    <li><a href="https://docs.aws.amazon.com/athena/latest/ug/duckdb-sql-reference.html" target="_blank" rel="noopener">SQL reference &#8212; that queries use DuckDB's own dialect with a dedicated differences page and a statement mapping listing engine v3 statements with no replacement, the one-statement-per-query rule and that multi-statement requests fail at submission, that isolated per-query capacity means nothing carries over and session statements have no lasting effect, that <code>StartQueryExecution</code> accepts a syntactically invalid query and the error appears at run time, that engine settings and the UTC time zone cannot be changed, the per-format type restrictions and the <code>HUGEINT</code> cast for <code>sum</code>, that <code>UPDATE</code> and <code>DELETE</code> are Iceberg-only and <code>MERGE INTO</code> is unsupported in the preview, the <code>DROP TABLE</code> behaviour differing between Glue tables and S3 Tables, that a transient write error may already have applied, the unsupported table formats, and that cross-account access is unsupported</a></li>
+    <li><a href="https://docs.aws.amazon.com/athena/latest/ug/use-duckdb.html" target="_blank" rel="noopener">Use Amazon Athena, powered by DuckDB &#8212; that Athena distributes a single DuckDB query over many workers returning results in seconds on terabytes, that serverless workers are provisioned and scaled by query complexity and data volume, that Athena connects to the AWS Glue Data Catalog automatically, the four named use cases including high-volume and agentic querying, and that Iceberg v3 and Parquet tables are queried through the Data Catalog with data staying in Amazon S3</a></li>
+    <li><a href="https://docs.aws.amazon.com/athena/latest/ug/duckdb-functions-and-schemas.html" target="_blank" rel="noopener">SQL differences from Athena v3 &#8212; further reading, and the page to port against; no claims in this post are drawn from it</a></li>
+    <li><a href="https://docs.aws.amazon.com/athena/latest/ug/duckdb-glue-catalog.html" target="_blank" rel="noopener">Work with the AWS Glue Data Catalog &#8212; further reading on database and table naming and on writing results with <code>COPY (SELECT ...) TO</code>; no claims in this post are drawn from it</a></li>
+  </ul>
+</div>
+
+</div>
