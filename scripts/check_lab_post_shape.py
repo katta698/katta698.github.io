@@ -336,7 +336,12 @@ REFERENCES_PENDING = {
 VALIDATION_HEADER = ["Test", "Expected", "Actual", "Status"]
 CHROME = ('id="jk-post"', "post-header", "post-meta", 'class="toc"')
 WORDS_MIN, WORDS_MAX = 1500, 2500
-FIGS_MIN, FIGS_MAX = 4, 7
+# Raised from 7 on 2026-12-01 for console-first figures. When every setting a
+# reader has to choose is a console screenshot of the screen where they choose
+# it, a lab runs to twenty-odd figures and all of them belong in the post --
+# a post showing five of twenty has thrown the lesson away. The ceiling still
+# exists to catch a runaway, it is no longer a budget to write to.
+FIGS_MIN, FIGS_MAX = 4, 30
 
 # Measured over-length when the rule was introduced. Named, not waived.
 WORDS_PENDING = {"week-24-chaos-engineering-fis"}
@@ -347,9 +352,22 @@ def _body(text):
 
 
 def _words(body):
+    """Prose only: not figure captions, not code.
+
+    A caption belongs to its figure, which has its own budget. Counting
+    captions as prose quietly pushes an author toward FEWER screenshots to
+    stay under the limit, which is backwards once the screenshots are the
+    teaching material. Code blocks are the same: a reader skims or runs them,
+    they are not reading minutes.
+
+    Measured across all 60 lab posts when this changed: every one stayed above
+    WORDS_MIN, so nothing was silently pushed under the floor.
+    """
     import re as _re
-    return len(_re.sub(r"<[^>]+>", " ",
-                       _re.sub(r"<svg.*?</svg>", "", body, flags=_re.S)).split())
+    b = _re.sub(r"<svg.*?</svg>", "", body, flags=_re.S)
+    b = _re.sub(r"<figure.*?</figure>", " ", b, flags=_re.S)
+    b = _re.sub(r"<pre>.*?</pre>", " ", b, flags=_re.S)
+    return len(_re.sub(r"<[^>]+>", " ", b).split())
 
 
 def _table_header(text, sid):
@@ -568,8 +586,19 @@ def self_test():
          1, "a renamed validation column"),
         (aws_post().replace('<div class="toc"></div>', ""),
          1, "a post that lost its table of contents"),
-        (aws_post(figs='<figure class="screenshot"></figure>' * 9),
+        (aws_post(figs='<figure class="screenshot"></figure>' * (FIGS_MAX + 1)),
          1, "too many screenshots"),
+        # The ceiling moved to 30 for console-first labs, so a figure count
+        # that used to be "too many" must now PASS. Pinned at the old number
+        # on purpose: it is the case the change was made for.
+        (aws_post(figs='<figure class="screenshot"></figure>' * 20),
+         0, "twenty screenshots, which console-first labs run to"),
+        # Captions are not prose. A post padded past WORDS_MAX purely with
+        # caption text must still pass, or the word budget quietly argues for
+        # fewer screenshots.
+        (aws_post(figs=('<figure class="screenshot"><figcaption>%s</figcaption>'
+                        "</figure>" % (" caption" * 400)) * 5),
+         0, "caption text does not count against the word budget"),
         (aws_post(refs="<h3>References</h3><ul><li>Some AWS doc</li></ul>"),
          1, "references not led by the lab guide"),
         (aws_post(refs=""), 1, "no References list at all"),
