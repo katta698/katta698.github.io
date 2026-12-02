@@ -2783,8 +2783,11 @@
 
   function buildRow(d) {
     var row = el('div', 'jk-share');
-    var label = el('span', 'jk-share-lab', 'Share');
-    row.appendChild(label);
+
+    /* The "SHARE" caption only appears when it is captioning something. On a
+       phone the native path is a single button that already says the word,
+       and a label beside it reads as two share controls -- which is exactly
+       how it was reported. */
 
     /* The native sheet, where it exists. Checked at click time rather than
        at build time: a browser can expose navigator.share and still reject
@@ -2798,10 +2801,12 @@
              failure and must not be answered with a second UI. */
           if (err && err.name === 'AbortError') return;
           row.replaceChild(buildLinks(d), one);
+          row.insertBefore(el('span', 'jk-share-lab', 'Share'), row.firstChild);
         });
       });
       row.appendChild(one);
     } else {
+      row.appendChild(el('span', 'jk-share-lab', 'Share'));
       row.appendChild(buildLinks(d));
     }
     return row;

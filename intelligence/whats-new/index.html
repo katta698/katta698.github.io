@@ -340,8 +340,22 @@ document.documentElement.setAttribute('data-palette',p);})();
     .count{margin-left:0}
   }
 
-  .day{font-family:var(--mono);font-size:.7rem;letter-spacing:.12em;text-transform:uppercase;
-       color:var(--text-muted);margin:1.4rem 0 .5rem;padding-bottom:.3rem;border-bottom:1px solid var(--border)}
+  /* A button now, not a <p>: it minimises its own day. Styled to stay the
+     quiet date rule it has always been -- the affordance is the chevron and
+     the count, not a change of weight. */
+  .day{display:flex;align-items:center;gap:.5rem;width:100%;
+       font-family:var(--mono);font-size:.7rem;letter-spacing:.12em;text-transform:uppercase;
+       color:var(--text-muted);margin:1.4rem 0 .5rem;padding:.35rem 0 .3rem;
+       border:0;border-bottom:1px solid var(--border);background:none;
+       text-align:left;cursor:pointer;min-height:38px}
+  .day:hover{color:var(--text)}
+  .day .day-t{flex:1}
+  .day .day-n{font-size:.68rem;opacity:.75;font-variant-numeric:tabular-nums}
+  .day .day-c{width:0;height:0;border-left:4px solid transparent;
+       border-right:4px solid transparent;border-top:5px solid currentColor;
+       transition:transform .15s;flex:0 0 auto}
+  .day.shut .day-c{transform:rotate(-90deg)}
+  .day.shut{color:var(--accent);border-bottom-style:dashed}
   /* Hold the space the announcements will fill.
      Reported from an iPhone: opening or refreshing scrolls quickly, then
      settles. The cause is measured and identical in every engine -- the
@@ -645,12 +659,12 @@ a:active,button:active{opacity:.72}
      moving under the reader.
      data-occasion-banner is the marker blog.js and site-footer.js
      both guard on, so neither injects a second copy. -->
-<script src="/blog/assets/occasion-banner.js?v=aad03809" data-occasion-banner></script>
+<script src="/blog/assets/occasion-banner.js?v=207e63a5" data-occasion-banner></script>
 <link rel="preload" as="font" type="font/woff2" crossorigin
       href="/blog/assets/fonts/dm-sans-latin.woff2">
 <link rel="preload" as="font" type="font/woff2" crossorigin
       href="/blog/assets/fonts/playfair-latin.woff2">
-<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=aad03809">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=207e63a5">
 </head>
 <body>
 <nav>
@@ -775,6 +789,9 @@ function toggleTheme(){
 applyTheme(localStorage.getItem('theme') !== 'light');
 
 var DATA = [], cloud = 'all', days = 30, svc = '', shown = 60;
+/* Which day headers the reader has shut. Outside render() on
+   purpose: re-filtering must not re-open them. */
+var collapsedDays = {};
 var allSvcs = false;   // is the service pill row expanded?
 var more = false, MORE = null, moreLoading = false;
 var NAMES = {aws:'AWS', azure:'Azure', gcp:'Google Cloud'};
@@ -850,6 +867,24 @@ function allMatching(){
   });
 }
 
+/* One row. Lifted out of render() when days became collapsible, so the
+   markup has one definition rather than one per layout. */
+function itemHtml(r){
+  var meta = [];
+  if(r.k === 'blog' || r.k === 'security')
+    meta.push('<span class="kind">' + esc(r.k === 'blog' ? 'blog post'
+                                          : 'security bulletin') + '</span>');
+  if(r.st) meta.push('<span class="status">' + esc(r.st) + '</span>');
+  if(r.s.length) meta.push(esc(r.s.join(' · ')));
+  return '<div class="item">'
+    + '<span class="chip ' + r.c + '">' + esc(SHORT[r.c] || r.c) + '</span>'
+    + '<div class="body">'
+    + '<a class="title" href="' + esc(r.u) + '" target="_blank" rel="noopener">'
+    + esc(r.t) + '</a>'
+    + (meta.length ? '<div class="meta">' + meta.join(' &middot; ') + '</div>' : '')
+    + '</div></div>';
+}
+
 function render(){
   var rows = filtered(), list = document.getElementById('list');
   document.getElementById('count').textContent =
@@ -867,40 +902,54 @@ function render(){
     document.getElementById('story').hidden = true;
     return;
   }
-  var slice = rows.slice(0, shown), html = '', lastDay = '';
-  slice.forEach(function(r){
-    if(r.d !== lastDay){
-      lastDay = r.d;
-      var dt = new Date(r.d + 'T00:00:00');
-      html += '<p class="day">' + dt.toLocaleDateString('en-GB',
-        {weekday:'short', day:'numeric', month:'long', year:'numeric'}) + '</p>';
+  /* Grouped by day, and every day can be minimised.
+     ---------------------------------------------------------------------
+     On 1 December AWS published 115 announcements. With a flat list and a
+     budget of 60 rows, the whole first page was that one day -- reaching
+     30 November meant Show more, then scrolling past all of it.
+
+     So a collapsed day costs NO budget. Minimise today and the sixty rows
+     go to the days behind it, which is the point of minimising it. The
+     collapsed set is kept outside render() so filtering or paging does not
+     silently re-open what the reader shut. */
+  var budget = shown, html = '', shownCount = 0, total = rows.length;
+  var byDay = [], order = [];
+  rows.forEach(function(r){
+    if(!byDay.length || byDay[byDay.length - 1].d !== r.d){
+      byDay.push({ d: r.d, items: [] });
     }
-    var meta = [];
-    if(r.k === 'blog' || r.k === 'security')
-      meta.push('<span class="kind">' + esc(r.k === 'blog' ? 'blog post'
-                                            : 'security bulletin') + '</span>');
-    if(r.st) meta.push('<span class="status">' + esc(r.st) + '</span>');
-    // Join with the character, not the entity. This used to join with
-    // ' &middot; ' and then .replace(/&amp;middot;/g, ...) -- but the replace
-    // ran BEFORE esc(), searching for the escaped form inside an unescaped
-    // string. It matched nothing, esc() then turned the & into &amp;, and
-    // "&middot;" shipped as visible text between the service names. Invisible
-    // until announcements began being merged across products, because a
-    // single-service row has no separator to get wrong.
-    if(r.s.length) meta.push(esc(r.s.join(' \u00b7 ')));
-    html += '<div class="item">'
-      + '<span class="chip ' + r.c + '">' + esc(SHORT[r.c] || r.c) + '</span>'
-      + '<div class="body">'
-      + '<a class="title" href="' + esc(r.u) + '" target="_blank" rel="noopener">' + esc(r.t) + '</a>'
-      + (meta.length ? '<div class="meta">' + meta.join(' &middot; ') + '</div>' : '')
-      + '</div></div>';
+    byDay[byDay.length - 1].items.push(r);
+  });
+
+  byDay.forEach(function(group){
+    if(budget <= 0 && !collapsedDays[group.d]) return;
+    var dt = new Date(group.d + 'T00:00:00');
+    var label = dt.toLocaleDateString('en-GB',
+      {weekday:'short', day:'numeric', month:'long', year:'numeric'});
+    var shut = !!collapsedDays[group.d];
+    html += '<button type="button" class="day' + (shut ? ' shut' : '') + '"'
+         + ' data-day="' + esc(group.d) + '" aria-expanded="' + (!shut) + '">'
+         + '<span class="day-t">' + esc(label) + '</span>'
+         + '<span class="day-n">' + group.items.length + '</span>'
+         + '<span class="day-c" aria-hidden="true"></span></button>';
+    if(shut) return;
+    var take = group.items.slice(0, Math.max(0, budget));
+    budget -= take.length;
+    shownCount += take.length;
+    take.forEach(function(r){ html += itemHtml(r); });
   });
   list.innerHTML = html;
   renderStory(rows);
+  /* More is offered when rows exist that no open day has shown yet.
+     Comparing rows.length against shown would keep offering it after
+     everything open had already been drawn. */
+  var hiddenByCollapse = 0;
+  byDay.forEach(function(g){ if(collapsedDays[g.d]) hiddenByCollapse += g.items.length; });
+  document.getElementById('more').hidden =
+    (shownCount + hiddenByCollapse) >= total;
   // The reservation has done its job once the list has content; a
   // filtered view is usually shorter and should not sit on a tall blank.
   list.classList.remove('list-reserved');
-  document.getElementById('more').hidden = rows.length <= shown;
 }
 
 /* ------------------------------------------------------------------ story
@@ -1115,6 +1164,16 @@ function fallbackCopy(text, done){
   done(ok);
 }
 
+/* One delegated listener, because the day headers are rebuilt on every
+   render and per-element listeners would leak with them. */
+document.addEventListener('click', function(e){
+  var b = e.target.closest ? e.target.closest('.day') : null;
+  if(!b || !b.getAttribute('data-day')) return;
+  var d = b.getAttribute('data-day');
+  if(collapsedDays[d]) { delete collapsedDays[d]; } else { collapsedDays[d] = 1; }
+  render();
+});
+
 function buildPills(){
   var cs = document.getElementById('clouds');
   cs.innerHTML = ['all','aws','azure','gcp'].map(function(c){
@@ -1274,7 +1333,7 @@ fetch('/intelligence/news.json').then(function(r){return r.json();}).then(functi
     '<p class="empty">Could not load the announcement data.</p>';
 });
 </script>
-<script src="/blog/assets/site-footer.js?v=aad03809" data-site-footer></script>
+<script src="/blog/assets/site-footer.js?v=207e63a5" data-site-footer></script>
 
 <!-- Feedback: the site's own star widget. Behaviour: /blog/assets/feedback.js?v=5f3acc71 -->
 <button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
@@ -1333,6 +1392,6 @@ fetch('/intelligence/news.json').then(function(r){return r.json();}).then(functi
      five surfaces cannot drift apart. This tag stays at the foot because
      it also wires #beach-audio just above it. -->
 <audio id="beach-audio" loop preload="none"></audio>
-<script src="/blog/assets/hero-media.js?v=aad03809"></script>
+<script src="/blog/assets/hero-media.js?v=207e63a5"></script>
 </body>
 </html>
