@@ -1,0 +1,580 @@
+---
+title: 'Week 30 - What Actually Protects a Snapshot'
+date: '2026-12-02T09:00:00'
+labels:
+- AWS
+- Terraform
+- AWS Weekly Lab
+slug: week-30-ebs-snapshot-protection
+verified: '2026-12-02'
+verified_claims:
+  - claim: "Deleted resources are moved to the Recycle Bin only if they match an existing retention rule. If you delete a resource that does not match a retention rule, or if you do not have any retention rules at that time, that resource is permanently deleted; it is not moved to the Recycle Bin"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/recycle-bin-factors.html
+  - claim: "You can't manually delete a resource from the Recycle Bin. The resource will be automatically deleted when its retention period expires"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/recycle-bin-factors.html
+  - claim: "Snapshots in the Recycle Bin are billed at the same rate as regular snapshots in your account"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/recycle-bin.html
+  - claim: "After a snapshot is locked, users with appropriate IAM permissions can unlock the snapshot and modify the lock mode and lock duration or expiry date at any time. When you lock a snapshot in governance mode, the snapshot is locked immediately; there is no cooling-off period"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/snapshot-lock-concepts.html
+  - claim: "After the cooling-off period expires, you can't unlock the snapshot, change the lock mode, or decrease the lock duration or expire date; you can only increase the lock duration or expiry date"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/snapshot-lock-concepts.html
+  - claim: "The only way to delete a snapshot that is locked in compliance mode before its lock expires is to close the associated AWS account"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/snapshot-lock-concepts.html
+  - claim: "The cooling-off period can range from 1 to 72 hours"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/snapshot-lock-concepts.html
+  - claim: "The duration can range from 1 day to 36500 days (100 years)"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/snapshot-lock-concepts.html
+  - claim: "While a snapshot is locked, it can't be deleted by any user, regardless of their IAM permissions"
+    source: https://docs.aws.amazon.com/ebs/latest/userguide/ebs-snapshot-lock.html
+  - claim: "A snapshot deleted in the console with no retention rule in the Region was permanently gone, with no Recycle Bin entry and no undo offered in the confirmation dialog"
+    source: "AWS console delete of snap-04afb12f624863ecc, recorded 2026-12-01 in results/test_delete_no_rule.json"
+  - claim: "The identical console delete, performed after a retention rule existed, left the snapshot in the Recycle Bin with a one-day exit time"
+    source: "AWS console delete of snap-0a5ea3d89c4fc80b6, recorded 2026-12-01 in results/test_delete_with_rule.json"
+  - claim: "A volume restored from the snapshot held a 512 MiB payload hashing to the same SHA-256 as the original, 5f3193a3b03394d6464848326c109a2fdf251c096d7e9500635ddfe523389983"
+    source: "sha256sum on the source and restored volumes, recorded 2026-12-01 in results/test_restore.json"
+  - claim: "LockSnapshot refused an expiration date less than a day away with 'The ExpirationDate must be one day or more after the current date and time'"
+    source: "aws ec2 lock-snapshot against snap-0a5ea3d89c4fc80b6, run 2026-12-01, captured in docs/blog/terminal/18-lock-expiry.sh"
+---
+
+<div id="jk-post">
+
+<div class="post-header">
+  <div class="post-eyebrow">AWS Platform Engineering Lab &middot; Week 30 of 52</div>
+  <div class="post-title">What actually protects a snapshot</div>
+  <div class="post-subtitle">Delete a photo on your phone and it waits thirty days in a folder called Recently Deleted. Delete a snapshot in AWS and, unless you set something up beforehand, it is simply gone.</div>
+  <div class="post-meta">
+    <span>2 December 2026</span>
+    <span>Terraform &middot; HCP &middot; EBS &middot; Recycle Bin &middot; Snapshot Lock</span>
+    <span>one delete, four outcomes</span>
+  </div>
+</div>
+
+  <div class="toc">
+    <h3>&#128203; In This Post</h3>
+    <ol>
+      <li><a href="#overview">Lab Overview</a></li>
+      <li><a href="#services">Cloud Services and Concepts</a></li>
+      <li><a href="#architecture">Architecture and Workflow</a></li>
+      <li><a href="#prerequisites">Prerequisites</a></li>
+      <li><a href="#implementation">Implementation</a></li>
+      <li><a href="#validation">Validation and Evidence</a></li>
+      <li><a href="#security-cost">Security and Cost</a></li>
+      <li><a href="#troubleshooting">Troubleshooting and Lessons</a></li>
+      <li><a href="#cleanup">Cleanup and Key Takeaways</a></li>
+    </ol>
+  </div>
+
+  <div class="section" id="overview">
+    <h2>Lab Overview</h2>
+
+    <p>Everyone has deleted the wrong photo. It is not a disaster, because
+    the phone keeps it in a folder called Recently Deleted for thirty days.
+    The safety net was there before you needed it, and nobody had to switch
+    it on.</p>
+
+    <p>Most people carry that assumption into AWS. There is a Recycle Bin,
+    so a deleted snapshot must sit in it for a while. There is not, unless
+    you created a rule for it first, in that Region, before the delete. AWS
+    is direct about this: if you delete a resource that matches no retention
+    rule, "that resource is permanently deleted; it is not moved to the
+    Recycle Bin".</p>
+
+    <p>So: one snapshot of one volume, and Delete pressed four times under
+    four different conditions &mdash; nothing in place, a Recycle Bin rule in
+    place, a governance lock, and a compliance lock. Every screen below is
+    the console at the moment of the click.</p>
+  </div>
+
+  <div class="section" id="services">
+    <h2>Cloud Services and Concepts</h2>
+
+    <table>
+      <thead><tr><th>Service</th><th>Purpose here</th><th>What it is</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Amazon EBS</strong></td><td>One encrypted 8 GiB <code>gp3</code> volume holding a 512 MiB payload with a known checksum &mdash; the thing being protected</td><td>Network-attached disks for EC2 instances</td></tr>
+        <tr><td><strong>EBS snapshots</strong></td><td>The backup under test. Incremental, stored in S3 that you never see, and restorable into a new volume</td><td>A point-in-time copy of a volume</td></tr>
+        <tr><td><strong>Recycle Bin</strong></td><td>The safety net, and the week's main finding: it is opt-in, Region by Region, and only protects deletes that happen after the rule exists</td><td>A holding area for deleted EBS resources, governed by retention rules</td></tr>
+        <tr><td><strong>EBS snapshot lock</strong></td><td>The stronger control. Governance mode for "don't delete this by accident", compliance mode for "you cannot delete this at all"</td><td>A WORM lock applied to an individual snapshot</td></tr>
+        <tr><td><strong>Amazon Data Lifecycle Manager</strong></td><td>Creates the snapshots on a schedule, selecting volumes by tag, and deletes them when the retention count is exceeded</td><td>Managed snapshot scheduling, no code to run</td></tr>
+        <tr><td><strong>HCP Terraform</strong></td><td>Builds the volume, the instance and the roles in the sandbox account over OIDC, so no AWS keys are stored anywhere</td><td>Hosted Terraform runs with short-lived credentials</td></tr>
+      </tbody>
+    </table>
+
+    <h3>The rule has to exist before the delete</h3>
+
+    <p>A Recycle Bin retention rule is not a setting on a snapshot. It is a
+    standing rule in a Region that catches matching resources as they are
+    deleted. Nothing about it is retroactive, which is the whole trap: the
+    moment you want it is the moment it is too late to create it.</p>
+
+    <p>Two consequences follow, and both cost money rather than data. Once a
+    snapshot is in the bin you cannot take it out early &mdash; AWS says
+    plainly that you "can't manually delete a resource from the Recycle
+    Bin", it leaves when its retention period expires. And while it waits,
+    snapshots in the bin "are billed at the same rate as regular snapshots
+    in your account". A thirty-day rule is a thirty-day bill for everything
+    anyone deletes.</p>
+
+    <h3>Two kinds of lock, and only one is reversible</h3>
+
+    <p>A locked snapshot "can't be deleted by any user, regardless of their
+    IAM permissions". The mode decides who can take that back.</p>
+
+    <p><strong>Governance mode</strong> locks immediately, and anyone
+    holding the right IAM permission can unlock it again. It stops
+    accidents, not decisions.</p>
+
+    <p><strong>Compliance mode</strong> has an optional cooling-off period
+    of one to seventy-two hours during which you can still change your mind.
+    After it expires &mdash; or straight away, if you asked for no
+    cooling-off &mdash; the door closes: you "can't unlock the snapshot,
+    change the lock mode, or decrease the lock duration". AWS states the
+    consequence in one sentence worth reading twice: "The only way to delete
+    a snapshot that is locked in compliance mode before its lock expires is
+    to close the associated AWS account."</p>
+
+    <p>Lock duration runs from 1 day to 36,500 days. There is no shorter
+    option, which matters more than it sounds.</p>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture and Workflow</h2>
+
+<svg viewBox="0 0 960 470" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="An encrypted 8 GiB gp3 EBS volume holding a 512 MiB payload. A snapshot is created from it in the console, and an Amazon Data Lifecycle Manager policy targets the same volume by tag on a daily schedule retaining three. A volume restored from the snapshot hashes identically to the original. Below, four outcomes of pressing Delete: with no retention rule the snapshot is permanently deleted with no undo; with a Recycle Bin retention rule it is held for one day while still being billed and cannot be purged early; with a governance lock the delete is refused and the lock can be removed by anyone with the IAM permission; with a compliance lock past its cooling-off period the delete is refused and the only way out is to wait for the lock to expire or close the account." style="width:100%;height:auto;background:#fff;border:1px solid #e6e8eb;border-radius:8px">
+<rect width="960" height="470" fill="#ffffff"/>
+<defs><marker id="w30ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5A6B7B"/></marker></defs>
+<rect x="14" y="14" width="932" height="440" rx="2" fill="none" stroke="#232F3E" stroke-width="2"/>
+<rect x="14" y="14" width="34" height="30" fill="#232F3E"/>
+<text x="21" y="34" font-family="Arial,sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">aws</text>
+<text x="58" y="34" font-family="Arial,sans-serif" font-size="13" fill="#232F3E">Sandbox account &#183; us-east-1</text>
+<g transform="translate(84,72) scale(0.6)"><g id="Icon-Architecture/48/Arch_Amazon-Elastic-Block-Store_48" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
+        <g id="Icon-Architecture-BG/48/Storage" fill="#7AA116">
+            <rect id="Rectangle" x="0" y="0" width="64" height="64"></rect>
+        </g>
+        <path d="M52,46 L54,46 L54,54 L46,54 L46,52 L50.796,52 L45.247,45.659 L46.753,44.341 L52,50.338 L52,46 Z M19.753,45.659 L14.204,52 L19,52 L19,54 L11,54 L11,46 L13,46 L13,50.338 L18.247,44.341 L19.753,45.659 Z M54,10 L54,18 L52,18 L52,13.662 L46.753,19.659 L45.247,18.341 L50.796,12 L46,12 L46,10 L54,10 Z M14.204,12 L19.753,18.341 L18.247,19.659 L13,13.662 L13,18 L11,18 L11,10 L19,10 L19,12 L14.204,12 Z M32.5,24 C26.493,24 24,22.697 24,22 C24,21.227 26.308,20 32.5,20 C38.363,20 41,21.169 41,22 C41,22.697 38.507,24 32.5,24 L32.5,24 Z M32.586,43 C26.664,43 24,41.831 24,41 L24,24.622 C26.406,25.82 30.387,26 32.5,26 C34.613,26 38.594,25.82 41,24.622 L41,41 C41,41.831 38.39,43 32.586,43 L32.586,43 Z M32.5,18 C27.71,18 22,18.694 22,22 L22,41 C22,44.306 27.757,45 32.586,45 C36.476,45 43,44.48 43,41 L43,22 C43,18.52 36.422,18 32.5,18 L32.5,18 Z" id="Amazon-Elastic-Block-Store_Icon_48_Squid" fill="#FFFFFF"></path>
+    </g></g>
+<text x="103" y="132" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" fill="#232F3E">gp3 volume, 8 GiB</text>
+<text x="103" y="147" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">encrypted, 512 MiB payload</text>
+<g transform="translate(380,72) scale(0.7999999999999999)"><g id="Icon-Resource/Storage/Res_Amazon-Elastic-Block-Store_Snapshot_48" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
+        <path d="M36.1992,30.791 L36.2782,30.208 C36.7902,30.537 37.1402,30.802 37.3492,30.991 C37.0482,30.971 36.6542,30.899 36.1992,30.791 L36.1992,30.791 Z M22.7372,26.535 C22.7372,26.429 22.8232,26.342 22.9292,26.342 C22.9602,26.342 22.9822,26.362 23.0082,26.375 L22.8612,26.674 C22.7952,26.653 22.7372,26.614 22.7372,26.535 L22.7372,26.535 Z M32.7042,41.835 C32.7032,41.839 32.5272,42.208 31.3422,42.676 C30.8032,42.889 30.1622,43.082 29.4352,43.249 C27.5532,43.684 25.2412,43.924 22.9282,43.924 C17.1472,43.924 13.4392,42.544 13.1622,41.882 C13.1622,41.837 13.1592,41.793 13.1532,41.749 L10.3892,21.228 C10.4372,21.252 10.4972,21.271 10.5462,21.294 C10.8732,21.451 11.2192,21.601 11.5912,21.738 C11.6202,21.749 11.6452,21.761 11.6762,21.771 C12.0802,21.917 12.5132,22.05 12.9602,22.174 C13.0822,22.208 13.2062,22.24 13.3302,22.272 C13.7052,22.37 14.0882,22.461 14.4822,22.545 C14.5772,22.565 14.6692,22.587 14.7642,22.607 C15.2432,22.704 15.7322,22.79 16.2282,22.868 C16.3492,22.887 16.4712,22.903 16.5942,22.921 C16.9992,22.98 17.4062,23.034 17.8142,23.082 C17.9382,23.096 18.0612,23.111 18.1852,23.124 C18.6872,23.179 19.1862,23.225 19.6802,23.261 C19.7662,23.268 19.8492,23.271 19.9352,23.277 C20.3552,23.306 20.7682,23.329 21.1752,23.346 C21.3032,23.351 21.4292,23.356 21.5562,23.36 C22.0272,23.376 22.4902,23.386 22.9282,23.386 C23.3672,23.386 23.8302,23.376 24.3012,23.36 C24.4282,23.356 24.5542,23.351 24.6832,23.346 C25.0912,23.329 25.5052,23.306 25.9272,23.277 C26.0112,23.271 26.0922,23.268 26.1772,23.261 C26.6702,23.225 27.1682,23.179 27.6692,23.125 C27.7972,23.111 27.9242,23.095 28.0522,23.081 C28.4572,23.034 28.8592,22.98 29.2622,22.921 C29.3862,22.903 29.5092,22.887 29.6322,22.867 C30.1272,22.79 30.6162,22.704 31.0952,22.607 C31.1912,22.587 31.2832,22.565 31.3792,22.544 C31.7722,22.461 32.1552,22.37 32.5302,22.272 C32.6542,22.24 32.7772,22.208 32.8982,22.174 C33.3452,22.049 33.7782,21.917 34.1832,21.771 C34.2152,21.76 34.2412,21.748 34.2712,21.736 C34.6422,21.6 34.9872,21.451 35.3142,21.294 C35.3632,21.271 35.4232,21.252 35.4702,21.228 L34.2622,30.228 C31.6532,29.365 28.0762,27.877 24.7122,26.283 C24.5882,25.406 23.8402,24.728 22.9292,24.728 C21.9322,24.728 21.1222,25.539 21.1222,26.535 C21.1222,27.532 21.9322,28.342 22.9292,28.342 C23.2622,28.342 23.5712,28.246 23.8392,28.088 C28.0672,30.116 31.4522,31.501 33.9912,32.249 L32.7042,41.835 Z M22.9282,14.922 C30.5962,14.922 35.7142,17.326 35.8562,18.354 L35.8442,18.451 C35.8332,18.485 35.8092,18.521 35.7892,18.557 C35.7712,18.588 35.7572,18.619 35.7312,18.651 C35.7032,18.687 35.6632,18.725 35.6262,18.762 C35.5912,18.797 35.5592,18.832 35.5162,18.868 C35.4712,18.906 35.4162,18.944 35.3632,18.983 C35.3102,19.021 35.2622,19.059 35.2002,19.099 C35.1412,19.136 35.0712,19.175 35.0052,19.213 C34.9332,19.254 34.8662,19.295 34.7862,19.337 C34.7142,19.375 34.6302,19.414 34.5502,19.452 C34.4602,19.495 34.3742,19.538 34.2752,19.581 C34.1902,19.618 34.0942,19.655 34.0032,19.692 C33.8942,19.737 33.7892,19.781 33.6712,19.825 C33.5722,19.862 33.4632,19.898 33.3572,19.935 C33.2312,19.978 33.1102,20.022 32.9752,20.065 C32.8632,20.102 32.7392,20.136 32.6222,20.171 C32.4792,20.214 32.3412,20.257 32.1892,20.298 C32.0622,20.333 31.9242,20.366 31.7902,20.4 C31.6342,20.44 31.4822,20.481 31.3172,20.519 C31.1742,20.552 31.0192,20.583 30.8702,20.616 C30.7002,20.652 30.5362,20.689 30.3582,20.724 C30.1992,20.755 30.0272,20.784 29.8612,20.813 C29.6802,20.845 29.5052,20.879 29.3172,20.909 C29.1372,20.938 28.9452,20.963 28.7582,20.989 C28.5702,21.016 28.3882,21.045 28.1942,21.069 C27.9902,21.095 27.7732,21.116 27.5612,21.14 C27.3722,21.16 27.1872,21.183 26.9922,21.202 C26.7622,21.223 26.5202,21.239 26.2822,21.257 C26.0922,21.272 25.9072,21.289 25.7112,21.301 C25.4462,21.318 25.1682,21.328 24.8942,21.339 C24.7142,21.347 24.5402,21.358 24.3562,21.364 C23.8922,21.378 23.4162,21.386 22.9282,21.386 C22.4402,21.386 21.9652,21.378 21.5012,21.364 C21.3232,21.359 21.1552,21.348 20.9792,21.34 C20.7002,21.328 20.4172,21.318 20.1452,21.301 C19.9652,21.29 19.7952,21.274 19.6192,21.261 C19.3652,21.242 19.1072,21.224 18.8632,21.201 C18.6882,21.185 18.5252,21.164 18.3552,21.146 C18.1232,21.121 17.8862,21.097 17.6612,21.069 C17.4882,21.047 17.3272,21.021 17.1592,20.998 C16.9502,20.968 16.7372,20.94 16.5362,20.908 C16.3712,20.881 16.2172,20.852 16.0562,20.823 C15.8682,20.791 15.6762,20.758 15.4962,20.723 C15.3382,20.692 15.1922,20.659 15.0412,20.626 C14.8712,20.59 14.6972,20.555 14.5362,20.518 C14.3912,20.484 14.2602,20.448 14.1222,20.414 C13.9682,20.375 13.8092,20.336 13.6632,20.296 C13.5292,20.26 13.4072,20.222 13.2802,20.184 C13.1452,20.144 13.0062,20.104 12.8792,20.064 C12.7592,20.025 12.6512,19.986 12.5382,19.947 C12.4182,19.906 12.2942,19.865 12.1812,19.823 C12.0772,19.784 11.9852,19.744 11.8872,19.705 C11.7842,19.663 11.6762,19.621 11.5802,19.579 C11.4902,19.54 11.4122,19.5 11.3302,19.461 C11.2422,19.419 11.1492,19.377 11.0692,19.335 C10.9962,19.297 10.9342,19.259 10.8692,19.221 C10.7962,19.18 10.7202,19.138 10.6562,19.097 C10.5992,19.06 10.5532,19.024 10.5042,18.988 C10.4472,18.947 10.3882,18.906 10.3422,18.867 C10.3012,18.833 10.2702,18.799 10.2372,18.766 C10.1982,18.727 10.1562,18.688 10.1282,18.65 C10.1022,18.619 10.0892,18.589 10.0712,18.559 C10.0502,18.522 10.0262,18.485 10.0152,18.45 L10.0032,18.354 C10.1452,17.326 15.2622,14.922 22.9282,14.922 L22.9282,14.922 Z M39.6692,31.017 C39.4982,30.1 38.5532,29.194 36.5692,28.043 L37.8122,18.817 L37.8122,18.816 L37.8122,18.816 L37.8502,18.529 C37.8562,18.485 37.8592,18.441 37.8592,18.397 C37.8592,15.123 30.1392,12.922 22.9282,12.922 C15.7192,12.922 8.0002,15.123 8.0002,18.397 C8.0002,18.441 8.0032,18.485 8.0092,18.529 L8.0472,18.816 L8.0472,18.816 L8.0472,18.817 L11.1642,41.962 C11.2892,44.867 18.2412,45.924 22.9282,45.924 C25.3882,45.924 27.8592,45.666 29.8862,45.198 C30.7082,45.008 31.4452,44.787 32.0772,44.537 C33.7722,43.866 34.6532,42.999 34.6952,41.961 L35.9382,32.731 C36.5532,32.846 37.0972,32.907 37.5592,32.907 C38.4092,32.907 38.9982,32.712 39.3252,32.322 C39.6352,31.954 39.7572,31.491 39.6692,31.017 L39.6692,31.017 Z M12.6212,13.481 L10.6212,13.481 L10.6212,10.861 C10.6212,10.309 11.0682,9.861 11.6212,9.861 L34.3302,9.861 C34.8832,9.861 35.3302,10.309 35.3302,10.861 L35.3302,13.481 L33.3302,13.481 L33.3302,11.861 L12.6212,11.861 L12.6212,13.481 Z M16.0952,4 L29.8552,4 L32.0442,6.367 L13.9072,6.367 L16.0952,4 Z M11.6212,8.367 L34.3302,8.367 C34.7272,8.367 35.0872,8.132 35.2462,7.768 C35.4052,7.404 35.3342,6.98 35.0642,6.688 L31.0272,2.321 C30.8382,2.116 30.5722,2 30.2932,2 L15.6582,2 C15.3792,2 15.1132,2.116 14.9242,2.321 L10.8872,6.688 C10.6172,6.98 10.5462,7.404 10.7052,7.768 C10.8642,8.132 11.2232,8.367 11.6212,8.367 L11.6212,8.367 Z" id="AWS-Amazon-Elastic-Block-Store_Snapshot_Resource-Icon_light-bg" fill="#7AA116"></path>
+    </g></g>
+<text x="399" y="132" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" fill="#232F3E">snapshot</text>
+<text x="399" y="147" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">created in the console</text>
+<g transform="translate(760,72) scale(0.6)"><g id="Icon-Architecture/48/Arch_Amazon-Elastic-Block-Store_48" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
+        <g id="Icon-Architecture-BG/48/Storage" fill="#7AA116">
+            <rect id="Rectangle" x="0" y="0" width="64" height="64"></rect>
+        </g>
+        <path d="M52,46 L54,46 L54,54 L46,54 L46,52 L50.796,52 L45.247,45.659 L46.753,44.341 L52,50.338 L52,46 Z M19.753,45.659 L14.204,52 L19,52 L19,54 L11,54 L11,46 L13,46 L13,50.338 L18.247,44.341 L19.753,45.659 Z M54,10 L54,18 L52,18 L52,13.662 L46.753,19.659 L45.247,18.341 L50.796,12 L46,12 L46,10 L54,10 Z M14.204,12 L19.753,18.341 L18.247,19.659 L13,13.662 L13,18 L11,18 L11,10 L19,10 L19,12 L14.204,12 Z M32.5,24 C26.493,24 24,22.697 24,22 C24,21.227 26.308,20 32.5,20 C38.363,20 41,21.169 41,22 C41,22.697 38.507,24 32.5,24 L32.5,24 Z M32.586,43 C26.664,43 24,41.831 24,41 L24,24.622 C26.406,25.82 30.387,26 32.5,26 C34.613,26 38.594,25.82 41,24.622 L41,41 C41,41.831 38.39,43 32.586,43 L32.586,43 Z M32.5,18 C27.71,18 22,18.694 22,22 L22,41 C22,44.306 27.757,45 32.586,45 C36.476,45 43,44.48 43,41 L43,22 C43,18.52 36.422,18 32.5,18 L32.5,18 Z" id="Amazon-Elastic-Block-Store_Icon_48_Squid" fill="#FFFFFF"></path>
+    </g></g>
+<text x="779" y="132" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" fill="#232F3E">restored volume</text>
+<text x="779" y="147" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">same checksum</text>
+<g transform="translate(200,176) scale(0.7999999999999999)"><g id="Icon-Resource/Storage/Res_Amazon-Elastic-Block-Store_Amazon-Data-Lifecycle-Manager_48" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
+        <path d="M41.7998,34.5498 C41.1938,34.5498 40.6998,34.0568 40.6998,33.4498 C40.6998,32.8438 41.1938,32.3498 41.7998,32.3498 C42.4058,32.3498 42.9008,32.8438 42.9008,33.4498 C42.9008,34.0568 42.4058,34.5498 41.7998,34.5498 L41.7998,34.5498 Z M41.7998,30.3498 C40.0908,30.3498 38.6998,31.7408 38.6998,33.4498 C38.6998,34.3198 39.0628,35.1038 39.6418,35.6678 C36.1048,40.8998 30.3108,43.9998 23.9498,43.9998 C18.8108,43.9998 13.9988,41.9758 10.4038,38.3008 L8.9738,39.6988 C12.9488,43.7618 18.2678,45.9998 23.9498,45.9998 C31.0908,45.9998 37.5838,42.4638 41.4738,36.5168 C41.5828,36.5288 41.6878,36.5498 41.7998,36.5498 C43.5098,36.5498 44.9008,35.1588 44.9008,33.4498 C44.9008,31.7408 43.5098,30.3498 41.7998,30.3498 L41.7998,30.3498 Z M6.1008,34.5498 C5.4938,34.5498 4.9998,34.0568 4.9998,33.4498 C4.9998,32.8438 5.4938,32.3498 6.1008,32.3498 C6.7068,32.3498 7.1998,32.8438 7.1998,33.4498 C7.1998,34.0568 6.7068,34.5498 6.1008,34.5498 L6.1008,34.5498 Z M6.1008,30.3498 C5.9898,30.3498 5.8848,30.3718 5.7768,30.3828 C5.2718,28.6578 4.9998,26.8708 4.9998,25.0498 C4.9998,17.1898 9.9438,10.0558 17.3008,7.2998 L16.5998,5.4258 C8.4648,8.4748 2.9998,16.3608 2.9998,25.0498 C2.9998,27.1618 3.3298,29.2338 3.9458,31.2288 C3.3648,31.7928 2.9998,32.5788 2.9998,33.4498 C2.9998,35.1588 4.3908,36.5498 6.1008,36.5498 C7.8098,36.5498 9.1998,35.1588 9.1998,33.4498 C9.1998,31.7408 7.8098,30.3498 6.1008,30.3498 L6.1008,30.3498 Z M23.9498,3.9998 C24.5568,3.9998 25.0498,4.4938 25.0498,5.0998 C25.0498,5.7068 24.5568,6.1998 23.9498,6.1998 C23.3438,6.1998 22.8508,5.7068 22.8508,5.0998 C22.8508,4.4938 23.3438,3.9998 23.9498,3.9998 L23.9498,3.9998 Z M23.9498,8.1998 C25.2208,8.1998 26.3138,7.4298 26.7908,6.3328 C36.0328,7.7148 42.9008,15.5948 42.9008,25.0498 C42.9008,25.6668 42.8698,26.2898 42.8108,26.9028 L44.8008,27.0968 C44.8668,26.4198 44.9008,25.7308 44.9008,25.0498 C44.9008,14.5468 37.2358,5.8028 26.9428,4.3348 C26.5998,2.9968 25.3938,1.9998 23.9498,1.9998 C22.2408,1.9998 20.8508,3.3908 20.8508,5.0998 C20.8508,6.8098 22.2408,8.1998 23.9498,8.1998 L23.9498,8.1998 Z M32.9498,16.1458 L32.9498,33.9548 C32.9498,34.7058 31.5028,35.7598 28.3258,36.2998 C28.2828,36.3068 28.2288,36.3148 28.1658,36.3228 C27.2348,36.4448 24.3408,36.6418 23.9708,36.6488 C22.4708,36.5558 20.0908,36.3878 19.5728,36.2998 C16.3978,35.7598 14.9498,34.7058 14.9498,33.9548 L14.9498,16.1458 C14.9498,15.1778 17.9578,13.4498 23.9498,13.4498 C29.9428,13.4498 32.9498,15.1778 32.9498,16.1458 L32.9498,16.1458 Z M12.9498,16.1458 L12.9498,33.9548 C12.9498,36.0188 15.2418,37.5928 19.2378,38.2718 C20.0618,38.4118 23.5158,38.6498 23.9498,38.6498 C24.3848,38.6498 27.8388,38.4118 28.6608,38.2718 C32.6578,37.5928 34.9498,36.0188 34.9498,33.9548 L34.9498,16.1458 C34.9498,13.3808 30.4268,11.4498 23.9498,11.4498 C17.4738,11.4498 12.9498,13.3808 12.9498,16.1458 L12.9498,16.1458 Z M23.2918,24.4168 C23.4608,24.2408 23.6888,24.1418 23.9328,24.1368 C23.9388,24.1368 23.9458,24.1368 23.9508,24.1368 C24.1878,24.1368 24.4118,24.2268 24.5828,24.3918 C24.7588,24.5608 24.8588,24.7878 24.8628,25.0318 C24.8678,25.2758 24.7778,25.5068 24.6088,25.6828 C24.4398,25.8588 24.2118,25.9588 23.9678,25.9628 C23.7408,26.0008 23.4918,25.8778 23.3178,25.7088 C23.1418,25.5398 23.0418,25.3118 23.0368,25.0688 C23.0318,24.8238 23.1228,24.5928 23.2918,24.4168 L23.2918,24.4168 Z M21.0368,25.1068 C21.0528,25.8848 21.3698,26.6108 21.9308,27.1498 C22.4948,27.6928 23.2228,27.9618 23.9488,27.9618 C24.7148,27.9618 25.4788,27.6628 26.0498,27.0688 C26.5888,26.5078 26.8778,25.7708 26.8628,24.9928 C26.8478,24.2148 26.5298,23.4888 25.9698,22.9498 C24.8108,21.8368 22.9638,21.8728 21.8508,23.0308 C21.3118,23.5918 21.0228,24.3288 21.0368,25.1068 L21.0368,25.1068 Z M24.4898,21.5038 C24.7678,21.5028 25.0308,21.3858 25.2198,21.1818 L26.2308,20.0858 L27.9428,21.3318 L27.2028,22.6478 C27.0678,22.8898 27.0378,23.1768 27.1218,23.4418 L27.4358,24.4248 C27.5218,24.6938 27.7158,24.9128 27.9718,25.0298 L29.3458,25.6618 L28.6908,27.6758 L27.2038,27.3778 C26.9308,27.3218 26.6438,27.3848 26.4168,27.5508 L25.5808,28.1628 C25.3568,28.3268 25.2108,28.5768 25.1788,28.8538 L25.0038,30.3488 L22.8858,30.3468 L22.7128,28.8638 C22.6808,28.5898 22.5368,28.3408 22.3148,28.1758 L21.4688,27.5498 C21.2408,27.3828 20.9538,27.3158 20.6778,27.3738 L19.2058,27.6678 L18.5538,25.6528 L19.9348,25.0188 C20.1888,24.9028 20.3818,24.6858 20.4688,24.4208 L20.7858,23.4468 C20.8718,23.1808 20.8438,22.8908 20.7068,22.6478 L19.9638,21.3248 L21.6788,20.0818 L22.6968,21.1878 C22.8878,21.3948 23.1218,21.5028 23.4388,21.5098 L24.4898,21.5038 Z M22.5468,18.0728 C22.2028,17.6978 21.6338,17.6438 21.2248,17.9408 L18.0698,20.2288 C17.6578,20.5278 17.5358,21.0858 17.7838,21.5288 L18.7478,23.2438 L18.7018,23.3838 L16.9108,24.2058 C16.4498,24.4178 16.2208,24.9408 16.3768,25.4228 L17.5778,29.1318 C17.7348,29.6138 18.2248,29.8998 18.7258,29.8038 L20.6358,29.4218 L20.7768,29.5258 L21.0018,31.4618 C21.0608,31.9658 21.4878,32.3458 21.9938,32.3458 L25.8928,32.3498 L25.8938,32.3498 C26.4008,32.3498 26.8278,31.9698 26.8868,31.4668 L27.1138,29.5188 L27.2428,29.4248 L29.1698,29.8118 C29.6598,29.9118 30.1588,29.6228 30.3178,29.1408 L31.5238,25.4338 C31.6808,24.9508 31.4508,24.4278 30.9888,24.2158 L29.2068,23.3968 L29.1598,23.2488 L30.1218,21.5358 C30.3698,21.0938 30.2478,20.5358 29.8388,20.2378 L26.6878,17.9448 C26.2768,17.6458 25.7068,17.7018 25.3628,18.0748 L24.0438,19.5068 L23.8688,19.5078 L22.5468,18.0728 Z" id="Fill-1" fill="#7AA116"></path>
+    </g></g>
+<text x="219" y="236" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" fill="#232F3E">Data Lifecycle Manager</text>
+<text x="219" y="251" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">daily 03:00 UTC, keep 3, by tag</text>
+<path d="M128 91 L372 91" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#w30ah)"/>
+<circle cx="238" cy="79" r="11" fill="#232F3E"/><text x="238" y="83" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">1</text>
+<path d="M426 91 L752 91" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#w30ah)"/>
+<circle cx="589" cy="79" r="11" fill="#232F3E"/><text x="589" y="83" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">3</text>
+<path d="M219 172 L219 100" fill="none" stroke="#5A6B7B" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#w30ah)"/>
+<circle cx="252" cy="136" r="11" fill="#232F3E"/><text x="252" y="140" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">2</text>
+<text x="589" y="116" text-anchor="middle" font-family="Arial,sans-serif" font-size="11" font-weight="600" fill="#232F3E">restore, then hash both: 5f3193a3&#8230;89983 on each</text>
+<text x="30" y="290" font-family="Arial,sans-serif" font-size="12" font-weight="700" fill="#232F3E">Now press Delete. What happens depends entirely on what was already in place.</text>
+<rect x="30" y="300" width="206" height="140" rx="3" fill="#F2F3F3" stroke="#687078" stroke-width="1.4"/>
+<text x="46" y="326" font-family="Arial,sans-serif" font-size="10.5" font-weight="700" fill="#687078">NOTHING IN PLACE</text>
+<text x="46" y="356" font-family="Arial,sans-serif" font-size="13.5" font-weight="700" fill="#D13212">permanently deleted</text>
+<text x="46" y="384" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">no undo, no grace period</text>
+<text x="46" y="400" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">the confirmation says nothing</text>
+<rect x="262" y="300" width="206" height="140" rx="3" fill="#F2F3F3" stroke="#687078" stroke-width="1.4"/>
+<text x="278" y="326" font-family="Arial,sans-serif" font-size="10.5" font-weight="700" fill="#687078">RECYCLE BIN RULE</text>
+<text x="278" y="356" font-family="Arial,sans-serif" font-size="13.5" font-weight="700" fill="#B7791F">held for 1 day</text>
+<text x="278" y="384" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">billed at the normal rate</text>
+<text x="278" y="400" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">cannot be purged early</text>
+<rect x="494" y="300" width="206" height="140" rx="3" fill="#F2F3F3" stroke="#687078" stroke-width="1.4"/>
+<text x="510" y="326" font-family="Arial,sans-serif" font-size="10.5" font-weight="700" fill="#687078">GOVERNANCE LOCK</text>
+<text x="510" y="356" font-family="Arial,sans-serif" font-size="13.5" font-weight="700" fill="#1A7F37">delete refused</text>
+<text x="510" y="384" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">removable by anyone with</text>
+<text x="510" y="400" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">the IAM permission to unlock</text>
+<rect x="726" y="300" width="206" height="140" rx="3" fill="#F2F3F3" stroke="#687078" stroke-width="1.4"/>
+<text x="742" y="326" font-family="Arial,sans-serif" font-size="10.5" font-weight="700" fill="#687078">COMPLIANCE LOCK</text>
+<text x="742" y="356" font-family="Arial,sans-serif" font-size="13.5" font-weight="700" fill="#1A7F37">delete refused</text>
+<text x="742" y="384" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">past cooling-off, no unlock:</text>
+<text x="742" y="400" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">wait, or close the account</text>
+</svg>
+    <p>The numbers in the diagram are the order things happen:</p>
+
+    <ol>
+      <li><strong>Take the snapshot</strong> from the volume, in the console,
+      so every setting on the form is visible.</li>
+      <li><strong>Let Data Lifecycle Manager take the rest.</strong> The
+      policy selects volumes by the tag <code>Backup=daily</code> and keeps
+      three. The tag is the selector, so an untagged volume is simply not
+      backed up, and nothing anywhere says so.</li>
+      <li><strong>Restore and check the bytes.</strong> A volume that mounts
+      proves nothing. The 512 MiB payload has to hash to the same SHA-256 it
+      had on the original.</li>
+    </ol>
+
+    <p>Then the four deletes, which are the bottom half of the diagram and
+    the rest of this post.</p>
+  </div>
+
+  <div class="section" id="prerequisites">
+    <h2>Prerequisites</h2>
+
+    <ul>
+      <li>An AWS account, and Terraform 1.10 or later.</li>
+      <li>A Recycle Bin retention rule in <em>the same Region</em> you will
+      delete in. Rules are Region-scoped, and a rule in another Region is
+      not a safety net, it is a line on an invoice.</li>
+      <li>IAM permissions for <code>ec2:LockSnapshot</code> and
+      <code>ec2:UnlockSnapshot</code>, and <code>rbin:*</code> for the
+      retention rules. Holding the unlock permission is what makes
+      governance mode reversible.</li>
+      <li>An instance you can reach with Session Manager, to write the
+      payload and hash it afterwards. No SSH key, no inbound port.</li>
+    </ul>
+  </div>
+
+  <div class="section" id="implementation">
+    <h2>Implementation</h2>
+
+    <h3>What was deployed</h3>
+
+    <table>
+      <thead>
+        <tr><th>Resource</th><th>How many</th><th>Its job</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>aws_ebs_volume</code></td><td>1</td><td>8 GiB <code>gp3</code>, encrypted, tagged <code>Backup=daily</code> &mdash; the data under test</td></tr>
+        <tr><td><code>aws_instance</code></td><td>1</td><td><code>t3.micro</code>, writes the payload and hashes it, reachable only by Session Manager</td></tr>
+        <tr><td><code>aws_volume_attachment</code></td><td>1</td><td>Attaches the volume at <code>/dev/sdf</code></td></tr>
+        <tr><td><code>aws_dlm_lifecycle_policy</code></td><td>1</td><td>Daily at 03:00 UTC, keep 3, selecting by tag</td></tr>
+        <tr><td><code>aws_iam_role</code></td><td>2</td><td>The instance profile, and the role Data Lifecycle Manager assumes</td></tr>
+        <tr><td><code>aws_security_group</code> and its rule</td><td>2</td><td>Egress only &mdash; Session Manager dials out, nothing dials in</td></tr>
+        <tr><td>Instance profile and role attachments</td><td>3</td><td>Binding the two roles to their managed policies</td></tr>
+      </tbody>
+    </table>
+
+    <p>Eleven resources, and not one of them is a protection control. The
+    snapshot, the retention rule, the locks, the deletes and the restore are
+    all console work, and all of it is below.</p>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-30-ebs-snapshot-protection/docs/blog/screenshots/01-hcp-runs.png" alt="The HCP Terraform run page for workspace week-30-dev, showing a plan and a completed apply of eleven resources into the sandbox account.">
+      <figcaption>Eleven resources into the sandbox account, over OIDC. The
+      interesting part of the week starts after this finishes.</figcaption>
+    </figure>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-30-ebs-snapshot-protection/docs/blog/screenshots/02-hcp-variables.png" alt="The HCP workspace variables page showing TFC_AWS_PROVIDER_AUTH set to true and the sandbox role ARN marked sensitive.">
+      <figcaption>No stored keys. The run assumes a role in the sandbox
+      account, and the role ARN points there rather than at the management
+      account, where a deny policy could not reach it.</figcaption>
+    </figure>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-30-ebs-snapshot-protection/docs/blog/screenshots/03-volume-ready.png" alt="The EC2 Volumes console showing the gp3 volume in the in-use state, attached to the instance, with numbered callouts on its state and attachment.">
+      <figcaption>The volume, in use and attached. Everything after this is
+      measured against it.</figcaption>
+    </figure>
+
+    <h3>Taking the snapshot</h3>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-30-ebs-snapshot-protection/docs/blog/screenshots/04-create-snapshot.png" alt="The EC2 create snapshot form, with numbered callouts on the source volume and the description field, before it is confirmed.">
+      <figcaption>The whole form. The only field it asks for is a
+      description &mdash; nothing here asks about retention, protection, or
+      what happens if someone deletes this later.</figcaption>
+    </figure>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-30-ebs-snapshot-protection/docs/blog/screenshots/05-snapshot-completed.png" alt="The EC2 Snapshots list showing the new snapshot at 100 percent with its size, with numbered callouts on the progress and the size column.">
+      <figcaption>Completed. The size shown is the volume's size, not what
+      is billed &mdash; snapshots are incremental.</figcaption>
+    </figure>
+
+    <h3>And the ones nobody takes by hand</h3>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-30-ebs-snapshot-protection/docs/blog/screenshots/06-dlm-policy-create.png" alt="The Data Lifecycle Manager create policy wizard, with numbered callouts on the target tag, the schedule time and the retention count.">
+      <figcaption>The setting that matters is the first one: the policy
+      targets volumes by <strong>tag</strong>. An untagged volume is not
+      backed up, and no screen anywhere tells you that.</figcaption>
+    </figure>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-30-ebs-snapshot-protection/docs/blog/screenshots/07-dlm-policy-enabled.png" alt="The Data Lifecycle Manager policy list showing the policy in the ENABLED state with its execution role, with numbered callouts on the state and the role.">
+      <figcaption>Enabled, with the role it assumes. A policy that exists
+      and a policy that runs are different things, and this column is the
+      difference.</figcaption>
+    </figure>
+  </div>
+
+  <div class="section" id="validation">
+    <h2>Validation and Evidence</h2>
+
+    <table>
+      <thead><tr><th>Test</th><th>Expected</th><th>Actual</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>Delete a snapshot, no retention rule</td><td>recoverable from the bin</td><td><strong>permanently gone</strong>, no bin entry</td><td>&#10060;</td></tr>
+        <tr><td>Delete a snapshot, rule in place</td><td>held in the bin</td><td>held, exit time one day later</td><td>&#9989;</td></tr>
+        <tr><td>Recover it from the bin</td><td>back in the snapshot list</td><td>recovered, fully usable</td><td>&#9989;</td></tr>
+        <tr><td>Delete a governance-locked snapshot</td><td>refused</td><td>refused: "The snapshot is locked"</td><td>&#9989;</td></tr>
+        <tr><td>Restore a volume and compare the data</td><td>byte-identical</td><td>SHA-256 identical on both</td><td>&#9989;</td></tr>
+        <tr><td>Lock a snapshot for less than a day</td><td>allowed, for a lab</td><td><strong>refused</strong> &mdash; one day is the floor</td><td>&#10060;</td></tr>
+        <tr><td>Take a snapshot out of the bin early</td><td>possible</td><td><strong>no such action exists</strong></td><td>&#10060;</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Delete one, with nothing in place</h3>
+
+    <p>The first row is the week. Here is the console at the moment it
+    happens, with no retention rule in the Region:</p>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-30-ebs-snapshot-protection/docs/blog/screenshots/08-delete-no-rule.png" alt="The EC2 console delete-snapshot confirmation dialog, which asks the user to type the word delete to confirm, with numbered callouts marking the snapshot and the confirmation field.">
+      <figcaption>The confirmation asks you to type the word
+      <em>delete</em>. It does not mention the Recycle Bin, a retention
+      period, or any way back, because with no rule in the Region there is
+      none. The snapshot was gone a second later.</figcaption>
+    </figure>
+
+    <h3>Now switch the safety net on</h3>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-30-ebs-snapshot-protection/docs/blog/screenshots/09-rbin-rule-create.png" alt="The Recycle Bin create retention rule form, with numbered callouts on the resource type, the retention period in days and the rule lock setting.">
+      <figcaption>Two things to read on this form: the retention period, and
+      the note under it &mdash; minimum 1 day, maximum 365. That number is
+      chosen once, for everything the rule will ever catch.</figcaption>
+    </figure>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-30-ebs-snapshot-protection/docs/blog/screenshots/10-rbin-rule-list.png" alt="The Recycle Bin retention rules list showing the new rule as available, with its resource type and retention period.">
+      <figcaption>Available, and scoped to this Region only. A rule in
+      another Region protects nothing here.</figcaption>
+    </figure>
+
+    <p>Now the same delete, on an identical snapshot. Same console, same
+    button, same typed word:</p>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-30-ebs-snapshot-protection/docs/blog/screenshots/11-rbin-holds-snapshot.png" alt="The Recycle Bin console showing the deleted snapshot with its retention period and the date and time it will leave the bin, with numbered callouts on the resource and the Recycle Bin exit time.">
+      <figcaption>The same delete, caught. The exit time is the part to
+      notice: it bills at the normal snapshot rate until then, and there is
+      no action anywhere that takes it out early.</figcaption>
+    </figure>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-30-ebs-snapshot-protection/docs/blog/screenshots/12-rbin-recover.png" alt="The Recycle Bin recover confirmation, and the recovered snapshot back in the EC2 snapshots list, with numbered callouts on the recover action and the restored snapshot.">
+      <figcaption>Recovered, and usable exactly as before. The confirm
+      button is labelled <strong>Recover resources</strong>, which is worth
+      knowing when you are looking for a button called Recover.</figcaption>
+    </figure>
+
+    <h3>The stronger control</h3>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-30-ebs-snapshot-protection/docs/blog/screenshots/13-lock-governance.png" alt="The manage snapshot lock form in governance mode, with numbered callouts on the mode selection and the lock duration in days.">
+      <figcaption>Governance mode, and a duration in whole days. Note the
+      minimum under the field.</figcaption>
+    </figure>
+
+    <p>With the lock on it, the console offers the Delete button exactly as
+    before, and then declines:</p>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-30-ebs-snapshot-protection/docs/blog/screenshots/14-delete-refused.png" alt="The EC2 snapshots console showing a red error banner reading that the snapshot is locked and cannot be deleted, with numbered callouts on the error message and on the Delete button that is still offered.">
+      <figcaption>The lock stops the action, not the attempt. Worth knowing
+      if you were relying on the console to warn someone before they
+      try.</figcaption>
+    </figure>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-30-ebs-snapshot-protection/docs/blog/screenshots/15-lock-compliance.png" alt="The manage snapshot lock form in compliance mode, showing the cooling-off period field and the acknowledgement checkbox, with numbered callouts on both.">
+      <figcaption>Compliance mode, and the only two ways out of it: a
+      cooling-off period of 1 to 72 hours, or the acknowledgement you tick
+      when you want none. Configured and photographed here, deliberately not
+      confirmed &mdash; past the cooling-off period there is no unlock at
+      all.</figcaption>
+    </figure>
+
+    <h3>Does the backup actually restore?</h3>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-30-ebs-snapshot-protection/docs/blog/screenshots/16-restore-volume.png" alt="The create volume from snapshot form, with numbered callouts on the source snapshot and the Availability Zone.">
+      <figcaption>Create volume from snapshot. The Availability Zone has to
+      match the instance that will mount it, and the form will happily let
+      you choose one that does not.</figcaption>
+    </figure>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-30-ebs-snapshot-protection/docs/blog/screenshots/17-restored-data.png" alt="The restored volume attached to the instance, and the payload hashing to the same SHA-256 as the original, with numbered callouts on the attachment and the matching checksum.">
+      <figcaption>Attached, mounted, and hashing to
+      <code>5f3193a3&hellip;89983</code> &mdash; the same value the original
+      payload had. A volume that mounts is not evidence. This is.</figcaption>
+    </figure>
+
+    <h3>The one thing the console cannot do</h3>
+
+    <p>The lock form offers a duration in whole days and says "Min: 1 Day".
+    The API takes a timestamp instead, which looks like a way round it. A
+    lock asked to expire two hours later:</p>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-30-ebs-snapshot-protection/docs/blog/screenshots/18-lock-expiry-cli.png" alt="A terminal running aws ec2 lock-snapshot with an expiration date two hours in the future, answered with an InvalidRequest error stating that the ExpirationDate must be one day or more after the current date and time.">
+      <figcaption>Refused. The one-day minimum is not a console
+      simplification, it is the service. A lock set to try it out outlives
+      the lab that set it.</figcaption>
+    </figure>
+  </div>
+
+  <div class="section" id="security-cost">
+    <h2>Security and Cost</h2>
+
+    <p>The volume is encrypted, and a snapshot inherits the volume's
+    encryption, so the backup is encrypted without anyone choosing to
+    encrypt it. The instance has no inbound rule at all: Session Manager is
+    an outbound connection, so writing and hashing the payload needed no SSH
+    key and no open port.</p>
+
+    <p>The account-level guardrail got stricter this week. The deny
+    service control policy at the organization root now refuses volumes
+    above 100 GiB, refuses the provisioned-IOPS types, caps IOPS at the
+    <code>gp3</code> maximum, and denies <code>ec2:ModifyVolume</code>
+    outright. That last one is there because the size and type condition
+    keys do not apply to a resize: an 8 GiB volume could be grown to 200 GiB
+    with every other rule still in place.</p>
+
+    <h3>What this means for a platform team</h3>
+
+    <p>Two of the three protections here are bills as much as they are
+    controls. A retention rule means every deleted snapshot keeps costing
+    for the full retention period, with no way to stop it early, and a
+    thirty-day rule across a busy account is a standing charge nobody
+    decided to accept. A compliance lock is worse if it is set wrongly: the
+    documented escape is closing the account.</p>
+
+    <p>So pick the retention period as a cost decision, not a safety one,
+    and test a lock in governance mode before anyone types the word
+    compliance.</p>
+
+    <h3>Cost</h3>
+
+    <p><strong>$0.38 measured</strong>, read from Cost Explorer on
+    2026-12-02 once both usage days had stopped moving: the
+    <code>t3.micro</code> $0.20, the public IPv4 address on it $0.10,
+    every EBS volume and snapshot in the lab $0.04, AWS Config $0.03, tax
+    $0.02.</p>
+
+    <p>Read that order again. <strong>The subject of the week cost four
+    cents.</strong> All the storage, every snapshot, the restore, the
+    Recycle Bin, the locks &mdash; four cents out of thirty-eight. The
+    public IPv4 address attached to the instance cost two and a half times
+    more than the thing the lab was about, and it was never mentioned in
+    any of the screens above.</p>
+
+    <p>The Config line is the one worth checking in your own account. This
+    account has a configuration recorder left over from an unrelated
+    project, recording exactly two resource types:
+    <code>AWS::EC2::Instance</code> and <code>AWS::EC2::Volume</code>. It
+    billed nothing at all for the seven days before this lab, because there
+    were none of either. Creating eleven resources and deleting them again
+    cost $0.03 in configuration items &mdash; nine percent of the week, from
+    a service this lab never used and never configured.</p>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-30-ebs-snapshot-protection/docs/blog/screenshots/20-cost.png" alt="The Cost Explorer cost and usage breakdown for 1 and 2 December 2026, grouped by service: total 0.38 dollars, EC2-Instances 0.20, VPC 0.10, EC2-Other 0.04, Config 0.03, Tax 0.02, with numbered callouts on the first three.">
+      <figcaption>The bill, grouped by service, for the two days the lab
+      existed. The lab's own storage is the fourth line down.</figcaption>
+    </figure>
+  </div>
+
+  <div class="section" id="troubleshooting">
+    <h2>Troubleshooting and Lessons</h2>
+
+    <p><strong>Problem.</strong> A snapshot locked for a few hours, so
+    that a short-lived environment can still be torn down the same
+    evening.</p>
+
+    <p><strong>Root cause.</strong> There is no such lock. The console
+    offers whole days with a minimum of one, and the API, which takes a
+    timestamp and looks like it would accept anything, answers "The
+    ExpirationDate must be one day or more after the current date and
+    time".</p>
+
+    <p><strong>Resolution.</strong> Governance mode, which can be unlocked
+    on the way out. Compliance mode belongs nowhere near a short-lived
+    environment: it is a snapshot you keep paying for until its lock
+    expires, and no permission shortens that.</p>
+
+    <p><strong>Lesson.</strong> Check whether a control can be undone before
+    you switch it on, not after. The minimum duration of a protection is
+    part of its cost.</p>
+
+    <p><strong>Problem.</strong> A snapshot that landed in the Recycle Bin
+    could not be removed from it.</p>
+
+    <p><strong>Root cause.</strong> That is the design. Resources leave the
+    bin when their retention period expires, or when you restore them, and
+    there is no third option.</p>
+
+    <p><strong>Lesson.</strong> The retention period is the one number that
+    matters, and it is chosen once, in advance, for everything the rule
+    catches. Treat it as a budget line.</p>
+  </div>
+
+  <div class="section" id="cleanup">
+    <h2>Cleanup and Key Takeaways</h2>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-30-ebs-snapshot-protection/docs/blog/screenshots/19-destroyed.png" alt="The EC2 console showing no snapshots and no volumes for the account, and the Recycle Bin showing no resources, after teardown.">
+      <figcaption>Snapshots, volumes and the Recycle Bin, all empty, read in
+      the console rather than taken from the destroy output.</figcaption>
+    </figure>
+
+    <p>The retention rule had to be deleted <em>before</em> the snapshots,
+    or they would have gone to the bin and billed for another day with no
+    way to empty it. The order of a teardown is part of its cost.</p>
+
+    <h3>Key takeaways</h3>
+
+    <ul>
+      <li><strong>The Recycle Bin is not on.</strong> A deleted snapshot is
+      permanently deleted unless a retention rule already existed in that
+      Region. There is no grace period and the confirmation dialog does not
+      hint at one.</li>
+      <li><strong>Protection you can configure after the fact is not
+      protection.</strong> Every control here only works if it was in place
+      before the mistake.</li>
+      <li><strong>The bin is a bill.</strong> Snapshots in it are charged at
+      the normal rate, and nothing takes them out early.</li>
+      <li><strong>Governance before compliance.</strong> Governance mode
+      refuses the delete and can still be unlocked. Compliance mode refuses
+      everyone, including you, and the documented way out is closing the
+      account.</li>
+      <li><strong>Restores are proved with a checksum.</strong> A volume
+      that attaches and mounts is not evidence that the data survived.</li>
+      <li><strong>The backup was not the expensive part.</strong> Every
+      volume and snapshot came to four cents of a thirty-eight cent week.
+      The public IP address on the instance cost more than twice that.</li>
+    </ul>
+
+    <p>One sentence worth carrying to any backup, in any cloud: the question
+    is not "can I take a backup", it is "what happens the moment someone
+    deletes it", and the answer was decided before anyone pressed the
+    button.</p>
+
+    <h3>References</h3>
+    <ul>
+      <li><a href="https://github.com/katta698/AWS-Platform-Engineering-Lab/blob/main/week-30-ebs-snapshot-protection/README.md"><strong>The full lab guide</strong></a> &mdash; the runbook, the Terraform, and every console step with its screenshot</li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/recycle-bin-factors.html">Recycle Bin considerations</a> &mdash; that a rule must exist before the delete, and that nothing can be taken out of the bin early</li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/recycle-bin.html">Recycle Bin, and its pricing</a> &mdash; resources in the bin are billed at the normal rate</li>
+      <li><a href="https://docs.aws.amazon.com/ebs/latest/userguide/snapshot-lock-concepts.html">Snapshot lock concepts</a> &mdash; governance and compliance mode, the cooling-off period, and the lock duration limits</li>
+      <li><a href="https://docs.aws.amazon.com/ebs/latest/userguide/ebs-snapshot-lock.html">EBS snapshot lock</a> &mdash; that a locked snapshot cannot be deleted by any user, whatever their permissions</li>
+      <li><a href="https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/dlm_lifecycle_policy">Terraform &mdash; <code>aws_dlm_lifecycle_policy</code></a></li>
+    </ul>
+  </div>
+
+</div>
