@@ -92,6 +92,43 @@ is what the backlog is for. See the never-repeat rules in CLAUDE.md.
 
 ---
 
+## 2 December 2026 - 1 December news, covered by posts #92 and #93
+
+34 What's New items on 1 December, plus 3 News Blog posts, 2 security bulletins
+and 1 Security Blog post. Two deep-dives taken from the same day because the
+window carried two unrelated items worth one each.
+
+| Item | Service | Status | Importance | Link |
+| --- | --- | --- | --- | --- |
+| AI cost governance: AI cost budgets for Bedrock, Kiro and Quick, alerts within minutes, Bedrock blocking via SCP | Billing and Cost Management | #92 | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/ai-cost-governance/) |
+| Athena powered by DuckDB, preview - a different SQL dialect, not an engine version bump | Athena | #93 | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/amazon-athena-now-powered-by-duckdb) |
+| Agent and workload identity (preview) | IAM | open | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-iam-agent-workload-identity/) |
+| Agent and workload identity support (preview) | EKS | open | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/eks-supports-iam-for-agents-preview/) |
+| Bedrock Gateway and smart routing, gated preview - the only per-user spend enforcement | Bedrock | open | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/amazon-bedrock-gateway-smart-routing-gated-preview/) |
+| AWS Assurance GA - AI-powered continuous compliance monitoring and audit readiness | Assurance | open | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-assurance-ga/) |
+| Credential Daemon preview, on-host credentials management | IAM | open | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-credential-daemon/) |
+| AWS Context GA, and Quick consuming agent context from it | Context / Quick | open | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-context-is-now-generally-available/) |
+| Agent Registry fleet view for centralized agent governance | Agent Registry | open | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-agent-registry-fleet-view-governance/) |
+| Redshift extension for DuckDB - warehouse scale from local SQL | Redshift | open | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/amazon-redshift-duckdb-extension/) |
+| Redshift Serverless express configuration - SQL within seconds, no setup | Redshift | open | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/redshift-serverless-express-configuration/) |
+| Service-affiliated operating mode GA | Private CA | open | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/private-ca-service-affiliated-mode/) |
+| AWS Greenlight, preview | Greenlight | open | Low-Med | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-greenlight-preview) |
+
+**Not individually ranked.** The Continuum family shipped six announcements the
+same day (software supply chain, agents, web app, threats, continuous
+penetration testing GA, and an OpenAI Daybreak integration), and the AgentCore
+and Bedrock model announcements another seven (Ergo harness and open weights,
+Strands Box runtime, third-party guardrails in policy, per-agent cost
+visibility, Claude Managed Agents preview, and the OpenAI Daybreak models).
+AgentCore cost visibility and third-party guardrails are already held as `open`
+in the section below. Weekly Intelligence #18 carries the complete inventory.
+
+**Instance launches not individually ranked:** X9gdz high-frequency Graviton5,
+I9g and I9ge, X9g and X9gd, C9gn preview, P7-VeraRubin UltraServers and P7-Rubin
+GA, and M6 and M5 Pro Mac previews.
+
+**Still held by agreement:** EBS TRIM and EC2 at the edge.
+
 ## 30 November - 1 December 2026 - re:Invent, covered by posts #89, #90 and #91
 
 93 announcements in the 28 November to 1 December window. Nothing at all for
