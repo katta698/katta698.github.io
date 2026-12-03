@@ -92,6 +92,41 @@ is what the backlog is for. See the never-repeat rules in CLAUDE.md.
 
 ---
 
+## 2 December 2026 - same-day news, covered by post #94
+
+13 What's New items, 1 News Blog post, 3 security bulletins and 1 Cloud Operations
+blog post. Written same-day rather than a day behind, because the day-two keynote
+(Swami Sivasubramanian, Data and AI) was the context for the Aurora cluster.
+The day splits almost entirely into two clusters: five Aurora previews and seven
+AWS Ops Agent announcements.
+
+| Item | Service | Status | Importance | Link |
+| --- | --- | --- | --- | --- |
+| Database branching, preview - isolated copy-on-write branches per developer, agent and pull request, with no merge path back | Aurora | #94 | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aurora-postgresql-branching-preview/) |
+| S3 Tables integration, preview - continuous replication to Apache Iceberg within minutes, no pipelines | Aurora | open | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aurora-postgresql-s3-tables-preview/) |
+| AI Factories bring Anthropic and OpenAI models to customers' own data centers | AI Factories | open | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/ai-factories-frontiermodels-on-premises/) |
+| Code change risk analysis GA | Ops Agent | open | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/ops-agent-code-change-analysis/) |
+| Database cluster groups, preview - many clusters as one, single routing endpoint, consistent point-in-time restore (MySQL 8.4) | Aurora | open | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/announcing-database-cluster-groups-amazon-aurora-mysql-preview/) |
+| Data groups, preview - per-tenant KMS key, independent restore and second-scale tenant moves in a shared cluster | Aurora | open | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/amazon-aurora-data-groups/) |
+| Domain expertise for networking, AI workload ops, FinOps and architecture - networking and FinOps preview, the other two GA | Ops Agent | open | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-ops-agent-adds-domain-expertise/) |
+| Ops Agent for networking, preview, 10 Regions | Ops Agent | open | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/announcing-AWS-ops-agent-for-networking-preview/) |
+| Ops Agent for FinOps now works across an Organization - preview, N. Virginia only | Ops Agent | open | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-ops-agent-finops/) |
+| Constellations for cross-team incident response | Ops Agent | open | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-ops-agent-constellations/) |
+| Directed mitigation plans to speed up incident response | Ops Agent | open | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-ops-agent-directed-mitigation-plans/) |
+| Well-Architected optimization integration | Ops Agent | open | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/well-architected-optimization/) |
+| Global Shared Delivery for deliverability across Regions | SES | open | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/amazon-ses-global-shared-delivery/) |
+
+**The rename worth noting:** AWS DevOps Agent is now AWS Ops Agent, and seven of the
+day's thirteen items are that product. A single post on the rename plus what moved to
+GA is the stronger shape than any one of the seven alone.
+
+**Security bulletins:** CVE-2026-141517, improper resolution of path equivalence in
+the containment of Strands Box on macOS - reissued the same day as a CORRECTION, so
+read the corrected bulletin. And CVE-2026-142134, uncontrolled search path element in
+the workflow linting tools in the AWS HealthOmics MCP Server.
+
+**Still held by agreement:** EBS TRIM and EC2 at the edge.
+
 ## 2 December 2026 - 1 December news, covered by posts #92 and #93
 
 34 What's New items on 1 December, plus 3 News Blog posts, 2 security bulletins
