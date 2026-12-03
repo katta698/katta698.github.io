@@ -270,6 +270,26 @@ def main():
         # every month, or a machine rubber-stamping three rows it cannot
         # actually check. The distinction is the point.
         v = e.get("verified")
+
+        # An event that has finished cannot go stale.
+        #
+        # This rule asks "is the claim about the future still true", and for
+        # a past event there is no such claim -- its dates are history. Yet
+        # Microsoft Ignite 2026 ended on 20 November and went on demanding
+        # re-verification every thirty days, failing refresh-events on every
+        # run and asking somebody to re-read a page about something that had
+        # already happened. The only honest answers were to rubber-stamp it
+        # or to delete a true record.
+        #
+        # Judged on the end date, not the start: a conference is still a
+        # claim about the future on its third morning.
+        end = e.get("end") or e.get("start")
+        try:
+            if end and dt.date.fromisoformat(end) < today:
+                continue
+        except ValueError:
+            pass                       # a malformed date is caught elsewhere
+
         limit = STALE_DAYS if e.get("source") != "api" else STALE_DAYS * 2
         if not v:
             problems.append("%s: never verified" % who)
