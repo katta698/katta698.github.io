@@ -48,18 +48,91 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python scripts/health_report.py --markdown health-report.md
 
-      - name: Open today's issue
+      # One rolling issue, and a notification only when something CHANGES.
+      #
+      # This opened a new issue every day regardless. By 2 December there
+      # were nine open, every one titled "needs attention", every one
+      # carrying roughly the same ten FAILs. Each of tonight's fixes --
+      # on-publish dead since 30 November, subscriber emails silently not
+      # sent, the events page missing a stop -- had been named in those
+      # issues for over a week and read by nobody.
+      #
+      # That is the failure check_contrast already taught this repo: a
+      # finding nobody can distinguish from noise is not a finding. A daily
+      # issue saying the same thing is weather, not an alarm.
+      #
+      # So: the body is refreshed every day silently, because editing a body
+      # notifies no one; a comment is posted ONLY when the set of failures
+      # changes, because a comment does notify; and the issue is closed when
+      # the site is clean, so an open "health" issue means something is
+      # actually wrong right now.
+      - name: Keep one health issue, and only speak when it changes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TITLE="Site health — $(date -u '+%d %b %Y')"
-          # The verdict goes in the title so it is legible from an email
-          # subject line without opening anything.
-          if grep -q "NEEDS ATTENTION" health-report.md; then
-            TITLE="$TITLE — needs attention"
+          set -euo pipefail
+
+          # Ages drift every run ("last run 10.2h ago"), so the fingerprint
+          # is taken from the failure NAMES with every number stripped.
+          # Without that, the set would look different each day and the
+          # change-detection would be as noisy as the thing it replaces.
+          FAILS=$(grep -E '^\s*FAIL' health-report.md || true)
+          COUNT=$(printf '%s' "$FAILS" | grep -c . || true)
+          FP=$(printf '%s' "$FAILS" | sed 's/[0-9][0-9.]*//g' | sort \
+               | sha1sum | cut -c1-12)
+          echo "$COUNT failing, fingerprint $FP"
+
+          # Nine of these were open when the rolling issue was introduced,
+          # one per day. Adopt the newest and close the rest, so the fix does
+          # not need anyone to tidy up by hand first -- and so that from then
+          # on "an open health issue" means exactly one thing.
+          OPEN=$(gh issue list --label health --state open --limit 50 \
+                   --json number --jq '.[].number' || true)
+          NUM=$(echo "$OPEN" | head -1)
+          for n in $(echo "$OPEN" | tail -n +2); do
+            [ -z "$n" ] && continue
+            gh issue comment "$n" --body \
+              "Superseded: site health is now one rolling issue." || true
+            gh issue close "$n" || true
+            echo "closed superseded #$n"
+          done
+
+          if [ "$COUNT" -eq 0 ]; then
+            if [ -n "$NUM" ]; then
+              gh issue comment "$NUM" --body \
+                "Everything is green as of $(date -u '+%d %b %Y %H:%M') UTC. Closing."
+              gh issue close "$NUM"
+              echo "closed #$NUM"
+            else
+              echo "nothing failing and no open issue -- silent, as it should be."
+            fi
+            exit 0
           fi
-          gh issue create \
-            --title "$TITLE" \
-            --body-file health-report.md \
-            --label "health" \
-          || gh issue create --title "$TITLE" --body-file health-report.md
+
+          BODY=$(mktemp)
+          {
+            cat health-report.md
+            echo
+            echo "<!-- health-fingerprint: $FP -->"
+          } > "$BODY"
+          TITLE="Site health — $COUNT failing"
+
+          if [ -z "$NUM" ]; then
+            gh issue create --title "$TITLE" --body-file "$BODY" --label health
+            echo "opened a new issue"
+            exit 0
+          fi
+
+          OLD=$(gh issue view "$NUM" --json body --jq '.body' \
+                | grep -o 'health-fingerprint: [a-f0-9]*' | awk '{print $2}' || true)
+          gh issue edit "$NUM" --title "$TITLE" --body-file "$BODY"
+
+          if [ "$OLD" != "$FP" ]; then
+            gh issue comment "$NUM" --body \
+              "The set of failures changed ($COUNT now failing).
+
+          $FAILS"
+            echo "set changed -- commented on #$NUM"
+          else
+            echo "same failures as yesterday -- body refreshed, no notification"
+          fi
