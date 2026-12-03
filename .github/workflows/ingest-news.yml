@@ -61,6 +61,25 @@ on:
     - cron: "10 5,13,21 * * *"
   workflow_dispatch:
 
+  # Event-driven, because the schedule above is not dependable.
+  #
+  # Measured 1-2 December 2026: this workflow asked for three runs a day and
+  # then stopped firing entirely -- active, every past run green, nothing
+  # between 30 November 16:50 UTC and 3 December. AWS published 13
+  # announcements on 2 December and not one reached the site. Raising the
+  # frequency to hourly the night before produced zero runs in twenty-one
+  # hours, so the interval is not the lever.
+  #
+  # What does run, every single time, is a push. Four windows publish to this
+  # branch through the day, so hanging the ingest off that turns somebody
+  # else's post into this feed's refresh.
+  #
+  # It cannot feed itself: GitHub does not fire workflows for pushes made with
+  # GITHUB_TOKEN, so the commit this job makes raises no event. The throttle
+  # below is for human pushes arriving in a burst.
+  push:
+    branches: [main]
+
 permissions:
   contents: write
 
@@ -78,11 +97,43 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Three pushes in ten minutes should not be three fetches. The marker
+      # news_store.py writes when it actually reaches the vendors is the one
+      # honest record of when that last happened, so the throttle reads it
+      # rather than guessing from commit times.
+      - name: Skip if the feeds were read very recently
+        id: throttle
+        run: |
+          set -euo pipefail
+          MARK=intelligence/data/last_ingest.json
+          if [ "${{ github.event_name }}" != "push" ] || [ ! -f "$MARK" ]; then
+            echo "run=yes" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          AT=$(python -c "import json;print(json.load(open('$MARK')).get('fetched_at',''))")
+          if [ -z "$AT" ]; then echo "run=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
+          AGE=$(python - <<'PY'
+          import datetime, json
+          at = json.load(open("intelligence/data/last_ingest.json"))["fetched_at"]
+          t = datetime.datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ")
+          t = t.replace(tzinfo=datetime.timezone.utc)
+          print(int((datetime.datetime.now(datetime.timezone.utc) - t).total_seconds() // 60))
+          PY
+          )
+          echo "feeds last read $AGE minute(s) ago"
+          if [ "$AGE" -lt 45 ]; then
+            echo "run=no" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping -- read $AGE minute(s) ago."
+          else
+            echo "run=yes" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/setup-python@v5
+        if: steps.throttle.outputs.run == 'yes'
         with:
           python-version: "3.12"
 
       - name: Fetch and store
+        if: steps.throttle.outputs.run == 'yes'
         run: |
           python scripts/news_store.py ingest
           python scripts/news_tag.py apply
@@ -90,6 +141,7 @@ jobs:
           python scripts/build_data_page.py
 
       - name: Verify the store before committing anything
+        if: steps.throttle.outputs.run == 'yes'
         # A bad ingest must not be committed. check_news.py catches an emptied
         # month, a corrupt line, duplicate ids, future dates and a tagging
         # regression -- all of which are silent, and all of which would
@@ -105,6 +157,7 @@ jobs:
         run: python scripts/check_news.py --online
 
       - name: Commit and push, regenerating rather than merging on a conflict
+        if: steps.throttle.outputs.run == 'yes'
         run: |
           if git diff --quiet -- intelligence/; then
             echo "No new announcements."

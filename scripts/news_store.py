@@ -391,6 +391,33 @@ def main():
 
     if args.dry_run:
         print("\n  dry run -- nothing written")
+        return 0
+
+    # When the feeds were actually read.
+    #
+    # /data/ shows the age of its own data, and that timestamp used to be
+    # stamped by build_news_page.py -- a PAGE BUILDER. Rebuilding the page
+    # therefore reset the clock without a single feed being read, so the
+    # badge under-reported staleness by however long ago the last real
+    # fetch was. A capture date written by something that does not capture
+    # is not a capture date.
+    #
+    # Written here, by the one step that talks to the vendors, and only when
+    # a fetch really happened: a run that reaches no feed leaves the previous
+    # value alone rather than claiming the attempt as a success.
+    if summary and any(f for _c, f, _a, _u, _m in summary):
+        stamp = {
+            "fetched_at": datetime.datetime.now(datetime.timezone.utc)
+                          .strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "clouds": dict((c, f) for c, f, _a, _u, _m in summary),
+            "failed": [str(e)[:160] for e in errors],
+        }
+        path = os.path.join(ROOT, "intelligence", "data", "last_ingest.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with io.open(path, "w", encoding="utf-8", newline=chr(10)) as fh:
+            json.dump(stamp, fh, indent=1, ensure_ascii=False)
+            fh.write(chr(10))
+        print(chr(10) + "  feeds read at " + stamp["fetched_at"])
     return 0
 
 

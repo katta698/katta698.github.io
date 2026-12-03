@@ -1552,6 +1552,26 @@ __TOP__
 """
 
 
+def last_fetch():
+    """When news_store.py last actually read the vendors' feeds.
+
+    Not now(). This value is what /data/ shows as its own age, and stamping
+    it here -- in a page builder -- meant any rebuild reset the clock while
+    no feed had been read. Running build_news_page.py by hand reported the
+    data as minutes old when the last real fetch was eighteen hours back.
+
+    Returns None when the marker is absent, and the page then falls back to
+    the build date: an older, more pessimistic answer, which is the right
+    direction for a staleness warning to be wrong in.
+    """
+    path = os.path.join(ROOT, "intelligence", "data", "last_ingest.json")
+    try:
+        with io.open(path, encoding="utf-8") as fh:
+            return (json.load(fh) or {}).get("fetched_at") or None
+    except (OSError, ValueError):
+        return None
+
+
 def build():
     rows = collect(KEEP_CLASSES)
     more = collect(MORE_CLASSES)
@@ -1569,9 +1589,10 @@ def build():
                         # minutes ago reported itself twenty hours stale.
                         # Added alongside rather than replacing: five
                         # scripts read "generated" expecting a date.
-                        "checked_at": datetime.datetime.now(
-                            datetime.timezone.utc)
-                            .strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        # Now read from the ingest marker rather than
+                        # stamped here: a page builder saying when the
+                        # feeds were read is a claim it cannot make.
+                        "checked_at": last_fetch(),
                         "items": payload},
                        ensure_ascii=False, separators=(",", ":")))
 
