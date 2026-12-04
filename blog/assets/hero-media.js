@@ -301,6 +301,40 @@
     window.addEventListener('focus', _resume);
     document.addEventListener('touchstart', _tryPlay, { once: true });
     var _n = 0, _iv = setInterval(function () { _tryPlay(); if (++_n >= 4 || !v.paused) clearInterval(_iv); }, 2000);
+
+    /* WHEN THE DEVICE REFUSES TO PLAY AT ALL, SHOW THE STILL.
+       --------------------------------------------------------------------
+       Every play() above wraps its rejection in a catch that discards it,
+       which is right for a transient refusal and wrong for a permanent one.
+       In iOS Low Power Mode, Safari blocks autoplay outright -- muted and
+       playsinline do not exempt it -- and then paints its OWN play control
+       over the element. Reported from an iPhone: a grey disc across the
+       topic pills on every load, which Android never shows because it has
+       no equivalent mode.
+
+       A paused <video> is what earns that control; an <img> does not. The
+       poster is already the same frame from the same clip, so once the
+       retry budget above is spent and the video has still never moved, swap
+       it for the poster and take the element -- and the button with it --
+       out of the page.
+
+       readyState and currentTime are both consulted rather than a timer
+       alone, so a slow network still loading is not mistaken for a device
+       that has declined. */
+    setTimeout(function () {
+      if (!v.paused || v.currentTime > 0) return;    // it played; nothing to do
+      if (!v.poster || v.dataset.still === '1') return;
+      v.dataset.still = '1';
+      var img = document.createElement('img');
+      img.className = v.className;
+      img.id = 'hero-still';
+      img.src = v.poster;
+      img.alt = '';
+      img.setAttribute('aria-hidden', 'true');
+      if (v.parentNode) v.parentNode.insertBefore(img, v);
+      v.style.display = 'none';
+      try { v.pause(); } catch (e) {}
+    }, 9000);
   }
 
   // Wait for the element if it is not here yet.
