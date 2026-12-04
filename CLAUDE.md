@@ -704,6 +704,61 @@ carries two such lines in its Challenges section. Left in place deliberately —
 editing published content is Jay's call, not a silent cleanup. Raise it, do not
 rewrite it.
 
+## The error is never in the quote — it is in the sentence beside it
+
+Raised by Jay 2026-12-04, after corrections on #107, #110, #111, #112 (twice),
+#113, #117, #118, #120, #121, #122 (twice), #123 (twice), #124, #125, #127,
+#129, #131 and #132. His question was "why always theres a factual error?" and
+the answer is structural, so it belongs here rather than in one window's memory.
+
+**Every check in this repo verifies the parts that are already right.**
+`verify_claims.py` confirms each `claim:` appears on its cited page. A verbatim
+pass confirms each quoted sentence is quoted exactly. Both come back clean —
+arch-132 reported 36/36 claims and 29/29 quotes while carrying three factual
+errors. **Not one correction in that list was a quotation defect.** All of them
+were the unquoted prose built on top of a correct quote.
+
+That is not bad luck. The format is "here is the non-obvious catch", and a catch
+is an inference. The sharper the finding, the more likely it has over-reached —
+arch-131's fencing claim existed because it made a better paragraph.
+
+### The three shapes, which repeat
+
+| Shape | What happens | Seen in |
+| --- | --- | --- |
+| **Absolute** | A true, scoped fact sharpened into `only` / `never` / `no way to` | #110, #111, #113, #124, #127, #132 |
+| **Recommended → required** | A strong recommendation read as a service-enforced prerequisite | #123, and **again at #132** nine posts later |
+| **Asserted mechanism** | Stating *why* or *how* something works internally when the docs state only *that* it does | #107, #118, #120, #131 |
+
+The second row is the one to take seriously: the same mistake twice, nine posts
+apart, because the lesson lived in chat and nothing carried it forward.
+
+### What to do, concretely
+
+- **An absolute needs a quote in the same paragraph.** If you write `only`,
+  `never`, `cannot`, `required`, `guarantees` or `proves` about vendor
+  behaviour, either quote the sentence that says it or soften it to what the
+  page supports. "The documentation describes no mechanism for X" is honest;
+  "there is no X" is a claim about the product.
+- **Absence of documentation is not absence of capability.** The docs not
+  mentioning a thing is not evidence against it. This produced #131's fencing
+  paragraph and, on 2026-12-03, a flat assertion that Compute Optimizer could
+  not find unattached volumes — it can, via Automation, which is a different
+  page from the one being read.
+- **Fetch the siblings, not just the page that answers the question.** The
+  qualifying language lives on *considerations*, *limitations* and *best
+  practices* pages. #132's three corrections were all on the considerations
+  page, which had not been opened. Same root cause as the Compute Optimizer
+  error the same week.
+- **Separate what the service enforces from what AWS advises.** "We strongly
+  recommend" is not a prerequisite. Say which it is.
+
+`check_unbacked_absolutes.py` runs in `prepublish.py` as an **advisory** read-list
+for exactly this. It is low precision on purpose — about seven sentences a post,
+most of them fine — and its canaries are the real pre-correction sentences from
+#124, #127, #131 and #132. Read its output once before committing and ask of
+each line: does a cited page say this, or did I infer it?
+
 ## Verification badge — REQUIRED on every technical post, ALL series
 
 Applies to **every** series: AWS Weekly Lab, Architecture Series, and AWS Daily

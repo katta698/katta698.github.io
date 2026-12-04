@@ -112,6 +112,21 @@ CHECKS = [
     ("validate_arch_post.py",   True,  True,  True,  True),
     ("verify_claims.py",        True,  True,  True,  True),
     ("check_prose.py",          True,  False, True,  True),
+    # The half of a post nothing else reads. verify_claims.py confirms every
+    # claim is on its cited page and the verbatim pass confirms every quotation
+    # is exact -- both come back clean. Every correction Jay has sent has been
+    # about the unquoted sentence next to the quote: an absolute the docs never
+    # stated (#110, #111, #113, #124, #127, #132), a recommendation read as a
+    # requirement (#123, then #132 again nine posts later), or a mechanism
+    # asserted from an outcome (#107, #118, #120, #131).
+    #
+    # ADVISORY and low precision on purpose. It flags absolute language in
+    # paragraphs that cite nothing, which catches editorial absolutes as well
+    # as factual ones -- roughly seven sentences a post, most of them fine.
+    # It is a read-list, not a gate, and promoting it to blocking would make it
+    # the thing people learn to skip. Its canaries are the real pre-correction
+    # sentences, so it fails loudly if it stops catching what it was built for.
+    ("check_unbacked_absolutes.py", False, False, True,  True),
     ("check_page_structure.py", True,  False, False, False),
     # Diagrams, not prose: an inline SVG that leans on currentColor renders
     # correctly inline and vanishes once blog.js lightboxes it. Every other

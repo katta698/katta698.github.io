@@ -206,7 +206,14 @@ SKIP = {"check_links", "check_query_shapes", "check_status_fresh",
 ADVISORY = {"validate_arch_post", "check_news_reserve", "check_contrast",
             "check_nav", "check_footer_clear",
             "check_instrument_glyphs", "check_narration_true",
-            "check_shell_parts"}
+            "check_shell_parts",
+            # A read-list rather than a gate, and low precision on purpose: it
+            # flags absolute language in paragraphs that cite nothing, which
+            # catches editorial absolutes alongside factual ones. It exits
+            # non-zero whenever it has anything to show, so without this entry
+            # it would stop every push in all four windows from the day it
+            # landed. Advisory is the whole design, not a grace period.
+            "check_unbacked_absolutes"}
 
 # Site state rather than post state: nothing a post can cause. Blocking in CI,
 # advisory everywhere else.
