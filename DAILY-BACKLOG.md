@@ -92,6 +92,35 @@ is what the backlog is for. See the never-repeat rules in CLAUDE.md.
 
 ---
 
+## 3 December 2026 - 2 December news, covered by post #95
+
+Post #95 is a consolidation rather than a single-item deep dive: seven of the day's
+thirteen What's New items were AWS Ops Agent, so the post covers the rename and all
+seven together, against the pricing page and the user guide's feature-availability
+table. The five Aurora previews from the same day were covered by #94 and remain
+`open` in the section below.
+
+| Item | Service | Status | Importance | Link |
+| --- | --- | --- | --- | --- |
+| Rename from AWS DevOps Agent, plus networking, AI workload ops, FinOps and architecture domains | Ops Agent | #95 | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-ops-agent-adds-domain-expertise/) |
+| Code change risk analysis GA - free through 2 February 2027, then per agent-second | Ops Agent | #95 | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/ops-agent-code-change-analysis/) |
+| Well-Architected optimization integration - an AWS Support service, Business+ or Enterprise | Ops Agent | #95 | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/well-architected-optimization/) |
+| Ops Agent for FinOps across an Organization - preview, N. Virginia only | Ops Agent | #95 | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-ops-agent-finops/) |
+| Ops Agent for networking - preview, 10 Regions | Ops Agent | #95 | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/announcing-AWS-ops-agent-for-networking-preview/) |
+| Constellations for cross-team incident response - a lead Agent Space engages members autonomously | Ops Agent | #95 | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-ops-agent-constellations/) |
+| Directed mitigation plans - the agent executes inside an allowlist, with approval | Ops Agent | #95 | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-ops-agent-directed-mitigation-plans/) |
+
+**Why one post for seven items.** Ranked individually, each of the seven is a Medium
+that loses to the Aurora previews. Read together they are one product with nine
+different availability footprints, a support-plan gate and a dated pricing cliff -
+which no single announcement states. The consolidation is the finding.
+
+**Still open from 2 December:** Aurora S3 Tables zero-ETL, Aurora cluster groups,
+Aurora data groups, AI Factories frontier models on-premises, SES Global Shared
+Delivery.
+
+**Still held by agreement:** EBS TRIM and EC2 at the edge.
+
 ## 2 December 2026 - same-day news, covered by post #94
 
 13 What's New items, 1 News Blog post, 3 security bulletins and 1 Cloud Operations
