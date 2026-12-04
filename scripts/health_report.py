@@ -291,6 +291,55 @@ def agreement():
 # A workflow failing since Tuesday looks like nothing at all from the site.
 # Two were failing when this was written, and neither had been noticed.
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Is the store behind the vendor?
+#
+# check_news.py already answers this -- feed_lag_problem compares the store's
+# newest finished day against AWS's own feed, and its comment records that it
+# exists because somebody once asked "no new AWS posts yesterday?".
+#
+# It runs inside ingest-news.yml. So on 30 November the ingest stopped firing
+# and the detector stopped with it: the one thing that would have reported the
+# gap only ran when the thing it was watching ran. Three days of AWS
+# announcements went missing and the question came from a person again.
+#
+# A watchdog must not live inside what it watches. This report runs on its own
+# schedule, in its own workflow, and now asks the same question independently.
+# ---------------------------------------------------------------------------
+def feed_lag():
+    try:
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import check_news
+        import fetch_week
+    except Exception as exc:                                    # noqa: BLE001
+        note("feed", WARN, "cannot load the feed comparison (%s)" % str(exc)[:60])
+        return
+
+    try:
+        store = json.loads(text("intelligence/news.json") or "{}")
+        aws = [i for i in (store.get("items") or []) if i.get("c") == "aws"]
+        newest = max((i.get("d") or "" for i in aws), default=None)
+    except Exception as exc:                                    # noqa: BLE001
+        note("feed", WARN, "cannot read the store (%s)" % str(exc)[:60])
+        return
+
+    try:
+        rows = fetch_week.parse(fetch_week.fetch(check_news.AWS_FEED))
+    except Exception as exc:                                    # noqa: BLE001
+        # An unreachable feed is not evidence the store is wrong, so it is a
+        # warning. Silence would be the real failure.
+        note("feed", WARN, "could not reach AWS What's New (%s)" % str(exc)[:60])
+        return
+
+    problem = check_news.feed_lag_problem(newest, [r[0] for r in rows],
+                                          dt.date.today())
+    if problem:
+        note("feed", FAIL, problem[:300])
+    else:
+        note("feed", OK, "the store holds every day AWS has finished "
+                         "publishing (newest %s)" % (newest or "-"))
+
+
 def jobs():
     try:
         out = subprocess.run(
@@ -1031,10 +1080,15 @@ TITLES = {
     "availability": "Is every page actually being served",
     "secrets":      "Nothing private, nothing insecure",
     "metadata":     "What a search result and a shared link will show",
+    "feed":         "Our store against the vendors' own feeds",
 }
-ORDER = ["claims", "incidents", "regions", "freshness", "agreement", "jobs",
-         "availability", "vendors", "metadata", "secrets", "prose",
-         "rendering", "leftovers"]
+# "feed" sits second: after what the pages claim, before anything else.
+# A section missing from ORDER is collected and never printed -- which
+# is what happened to this one on its first run, so the detector built
+# to stop silent gaps was itself silently dropped.
+ORDER = ["claims", "feed", "incidents", "regions", "freshness",
+         "agreement", "jobs", "availability", "vendors", "metadata",
+         "secrets", "prose", "rendering", "leftovers"]
 MARK = {OK: "ok  ", WARN: "note", FAIL: "FAIL"}
 
 
@@ -1051,6 +1105,7 @@ def main():
     claims()
     freshness()
     agreement()
+    feed_lag()
     jobs()
     incidents()
     vendors(not args.no_network)
@@ -1090,7 +1145,18 @@ def main():
         lines += ["**Reported nothing at all, which is not the same as passing:** "
                   + ", ".join(TITLES.get(k, k) for k in silent) + ".", ""]
 
-    for key in ORDER:
+    # A section nobody listed in ORDER was collected and never printed. The
+    # feed-lag check shipped that way on its first run: the detector built to
+    # stop silent gaps was itself silently dropped, and only looking at the
+    # rendered output caught it. Render strays rather than losing them.
+    stray = [k for k in dict.fromkeys(f[0] for f in findings) if k not in ORDER]
+    if stray:
+        lines += ["**%d finding(s) belong to no listed section and would "
+                  "otherwise not appear here: %s. Add them to ORDER.**"
+                  % (sum(1 for f in findings if f[0] in stray),
+                     ", ".join(stray)), ""]
+
+    for key in list(ORDER) + stray:
         rows = [f for f in findings if f[0] == key]
         if not rows:
             continue
