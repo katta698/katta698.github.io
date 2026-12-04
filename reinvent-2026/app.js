@@ -191,7 +191,8 @@
                     into the Now view rather than a number
        afterwards   it is over, and says so
 
-     Everything comes from CFG.event and CFG.days -- the same dates the
+     Everything comes from CFG.cdays -- the five conference days, not the
+     wider data window CFG.days, which also holds the Sunday. The
      rest of the page runs on -- and is recomputed every minute, so a page
      left open overnight does not still say yesterday's number. */
   function isoOf(d) {
@@ -219,7 +220,8 @@
 
   function renderCountdown() {
     var box = $("#countdown");
-    if (!box || !CFG.event || !CFG.days || !CFG.days.length) return;
+    var CD = (CFG.cdays && CFG.cdays.length) ? CFG.cdays : CFG.days;
+    if (!box || !CFG.event || !CD || !CD.length) return;
     var num = $("#cd-num"), note = $("#cd-note"), row = $("#cd-marks");
     /* The pulsing dot lives inside the unit line, so the words go in a
        span of their own -- setting textContent on the line itself would
@@ -231,7 +233,7 @@
       unitBox.appendChild(unit);
     }
     var today = isoOf(new Date());
-    var first = CFG.days[0], last = CFG.days[CFG.days.length - 1];
+    var first = CD[0], last = CD[CD.length - 1];
     var to = daysBetween(today, first);
     box.hidden = false;
     box.classList.remove("is-live");
@@ -239,11 +241,11 @@
     row.textContent = "";
 
     if (today >= first && today <= last) {
-      var n = CFG.days.indexOf(today) + 1;
+      var n = CD.indexOf(today) + 1;
       box.classList.add("is-live");
       num.textContent = n;
-      unit.textContent = "of " + CFG.days.length + " — happening now";
-      marks(row, CFG.days.length, n - 1, 14);
+      unit.textContent = "of " + CD.length + " — happening now";
+      marks(row, CD.length, n - 1, 14);
       note.appendChild(document.createTextNode(
         dayLabel(today) + ". "));
       var a = el("a", null, "What is on right now");
