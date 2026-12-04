@@ -179,6 +179,29 @@ def main():
                         INIT_TMPL % json.dumps(ANCHORS.get(p, "body")))
                     pg = ctx.new_page()
                     pg.goto(base + p, wait_until="load", timeout=60000)
+                    # MEASURE AFTER PAINT, WHICH IS WHAT THIS CLAIMS.
+                    #
+                    # The sampler starts at document-start, so everything
+                    # before load was being counted too -- and that is the
+                    # page being BUILT, not a page moving. On /blog/ the grid
+                    # sits wherever 612 unrendered cards leave it, so its
+                    # early position has nothing to do with its final one.
+                    #
+                    # Measured 2026-12-04, same commit, same browser, only
+                    # the PAGES list differing: /blog/ read 1px alone and
+                    # 541px with "/" loaded first. A verdict that depends on
+                    # which page was measured before it is not measuring this
+                    # page. It had already reported 3px, 21px, 24px, 108px and
+                    # 547px for one settled page, and sent a morning after a
+                    # 523px regression that did not exist.
+                    #
+                    # Dropping the pre-load samples keeps the whole point: the
+                    # defect this exists for -- content inserted or revealed
+                    # after the page is up, which reads as the page refreshing
+                    # itself -- happens after load by definition. The 39px
+                    # news ticker that shipped hidden and appeared on a fetch
+                    # is still caught, and the canary proves it every run.
+                    pg.evaluate("() => { window.__settle = []; }")
                     pg.wait_for_timeout(3400)
                     rows = pg.evaluate("() => window.__settle")
                     ys = [r["c"] for r in rows if r["c"] is not None]

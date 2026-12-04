@@ -48,11 +48,14 @@ CLAIMS = {
     "cloud-economics.json": "intelligence/cloud-economics.json",
     "build_clouds_page.py": "scripts/build_clouds_page.py",
     "build_services_page.py": "scripts/build_services_page.py",
+    "build_data_page.py": "scripts/build_data_page.py",
+    "build_observability_page.py": "scripts/build_observability_page.py",
     "fetch_cloud_economics.py": "scripts/fetch_cloud_economics.py",
     "reinvent2026.json": "intelligence/reinvent2026.json",
     "build_reinvent_page.py": "scripts/build_reinvent_page.py",
     "build_reinvent_plan.py": "scripts/build_reinvent_plan.py",
     "build_reinvent_planner.py": "scripts/build_reinvent_planner.py",
+    "build_reinvent_insights.py": "scripts/build_reinvent_insights.py",
     ".github/workflows": ".github/workflows",
     "sitemap.xml": "sitemap.xml",
     "robots.txt": "robots.txt",
@@ -160,10 +163,11 @@ ARCHITECTURE = """
     <text class="at" x="250" y="275">build_ai_page.py</text>
   </g>
   <g class="ab bld">
-    <rect x="236" y="296" width="176" height="46" rx="6"/>
-    <text class="at" x="250" y="312">build_reinvent_page.py</text>
-    <text class="as" x="250" y="325">build_reinvent_plan.py</text>
-    <text class="as" x="250" y="337">build_reinvent_planner.py</text>
+    <rect x="236" y="296" width="176" height="50" rx="6"/>
+    <text class="at" x="250" y="309">build_reinvent_page.py</text>
+    <text class="as" x="250" y="320">build_reinvent_plan.py</text>
+    <text class="as" x="250" y="331">build_reinvent_planner.py</text>
+    <text class="as" x="250" y="342">build_reinvent_insights.py</text>
   </g>
 
   <path class="aa a1" d="M 156 65H 236"/>
@@ -185,6 +189,13 @@ ARCHITECTURE = """
     <text class="at" x="250" y="569">build_services_page.py</text>
   </g>
   <path class="aa a7" d="M 156 565H 236"/>
+
+  <g class="ab bld">
+    <rect x="236" y="586" width="176" height="38" rx="6"/>
+    <text class="at" x="250" y="602">build_data_page.py</text>
+    <text class="as" x="250" y="616">build_observability_page.py</text>
+  </g>
+  <path class="aa a7" d="M 156 605H 236"/>
 
   <g class="ab bld">
     <rect x="236" y="400" width="176" height="46" rx="6"/>

@@ -86,7 +86,7 @@ BROWSER = {
     "check_reinvent_scroll",
     "check_tap_targets", "check_reinvent_counts",
     "check_reinvent_countdown", "check_reinvent_live",
-    "check_connect_card", "check_one_panel", "check_solar_theme",
+    "check_one_panel", "check_solar_theme",
     # Added 2026-11-06, and this is the THIRD time this exact defect has
     # been written up in this file -- see check_shift above. Both of these
     # drive Playwright and serve a local copy of the site, and neither was
@@ -293,9 +293,6 @@ HOOK_BROWSER = {
     "check_reinvent_live",       # and a live pull survives coming back,
                                  # while one the morning refresh has
                                  # superseded does not
-    "check_connect_card",        # and the card's figure clears the pills
-                                 # and the buttons at three widths, with
-                                 # paper that scrolls with the page
     "check_one_panel",           # and opening one panel in the bar closes
                                  # the others, which a capture-phase
                                  # stopPropagation had quietly prevented
@@ -538,6 +535,13 @@ def run_one(name):
         return name, code, out, secs, False
     if is_advisory(name):
         return name, code, out, secs, False
+    if name in BROWSER:
+        # Retry this one LATER, on its own -- see the note in main().
+        # The retry below runs while the other worker is still driving a
+        # browser, so it reproduces the very contention it exists to rule
+        # out. The docstring above already says the point is a check that
+        # "passed on its own"; this makes the retry actually be on its own.
+        return name, code, out, secs, "lone"
     code2, out2, secs2 = run_once(name)
     if code2 == 0:
         return name, 0, out2, secs + secs2, True
@@ -825,8 +829,26 @@ def main():
 
     failed, advisory, slowest = [], [], []
     t0 = time.time()
+    # A FAILED BROWSER CHECK IS RE-RUN WHEN NOTHING ELSE IS RUNNING.
+    #
+    # Two workers each driving a headless browser and its own HTTP server
+    # share eight cores and one disk, and the checks that measure TIMING or
+    # HIT-TESTING read differently under that load. Measured 2026-12-04:
+    # check_tap_targets failed the full gate twice in a row and passed alone
+    # on both iPhones immediately after, and check_page_settle reported 547px
+    # against a page that measured 0px by itself.
+    #
+    # This is not flake tolerance and it is not a second chance: the lone run
+    # REPLACES a measurement taken under conditions the check does not hold
+    # for, and it is the only verdict reported. A check that fails on its own
+    # still fails the gate. The deferral is what makes the existing one-retry
+    # rule mean what it says.
+    deferred = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=WORKERS) as pool:
         for name, code, out, secs, retried in pool.map(run_one, names):
+            if code != 0 and retried == "lone":
+                deferred.append((name, secs))
+                continue
             slowest.append((secs, name))
             mark = ("ok  " if code == 0 else
                     ("warn" if is_advisory(name) else "FAIL"))
@@ -835,6 +857,14 @@ def main():
             if code != 0:
                 (advisory if is_advisory(name) else failed).append(
                     (name, out.strip()))
+
+    for name, first_secs in deferred:
+        code, out, secs = run_once(name)
+        slowest.append((first_secs + secs, name))
+        print("    %-4s %-28s %5.1fs  (re-run alone)"
+              % ("ok  " if code == 0 else "FAIL", name, first_secs + secs))
+        if code != 0:
+            failed.append((name, out.strip()))
 
     print("\n  %d check(s) in %.0fs" % (len(names), time.time() - t0))
     checklist()

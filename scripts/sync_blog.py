@@ -381,6 +381,11 @@ def stamp_static_pages():
     # fourth time this list has been short: stamp them here as well, so
     # being out of date no longer depends on remembering to rebuild.
     targets.append(REPO_ROOT / "data" / "index.html")
+    # /observability/ joins them on the day it is created rather than
+    # the day check_asset_stamps catches it. Every other page written
+    # by its own builder reached this list only after shipping a stale
+    # script to readers; this is the fifth, and the first added early.
+    targets.append(REPO_ROOT / "observability" / "index.html")
     targets += sorted((REPO_ROOT / "intelligence").glob("*/index.html"))
     # /reinvent-2026/ and its sub-pages, the third time this list has been
     # short. They were pinned to a43406a8 on origin while the shared assets
@@ -3484,6 +3489,33 @@ def build_index_page(posts, page_posts=None, page=1, total_pages=1):
     all_questions = [dict(q, source="aws") for q in AWS_QUIZ_BANK] + blog_questions
     quiz_json = json.dumps(all_questions)
 
+    # The news crawl, rendered HERE rather than left for the fetch to fill.
+    # It used to ship empty and hidden, so ~39px of ticker appeared above the
+    # first post once /intelligence/news.json came back -- the whole grid
+    # dropped after paint, which check_page_settle measures and readers see as
+    # the page refreshing itself. The client script still runs and still
+    # refreshes the text; it just no longer decides the height.
+    ticker_items, ticker_hidden = "", " hidden"
+    try:
+        with open(REPO_ROOT / "intelligence" / "news.json",
+                  encoding="utf-8") as _f:
+            _rows = (json.load(_f).get("items") or [])[:20]
+        _short = {"aws": "AWS", "azure": "Azure", "gcp": "GCP"}
+        _one = "".join(
+            '<a class="wn-tick" href="%s" target="_blank" rel="noopener">'
+            '<span class="wn-tick-chip %s">%s</span>'
+            '<span class="wn-tick-text">%s</span></a>'
+            % (escape(r.get("u") or ""), escape(r.get("c") or ""),
+               escape(_short.get(r.get("c"), r.get("c") or "")),
+               escape(r.get("t") or ""))
+            for r in _rows if r.get("t") and r.get("u"))
+        if _one:
+            # Twice, for the same reason the client does it: the track is
+            # translated -50% and any other count leaves a visible seam.
+            ticker_items, ticker_hidden = _one + _one, ""
+    except (OSError, ValueError, KeyError):
+        pass
+
     return f"""{html_head(
         "Blog | Jayanth Katta",
         "AWS Platform Engineer writing about cloud infrastructure, Terraform, Kubernetes, and life.",
@@ -3558,10 +3590,10 @@ document.documentElement.setAttribute('data-palette',p);}})();</script>
      crawl the reader cannot stop is a crawl they cannot read, and motion they
      did not ask for is a genuine accessibility problem rather than a taste
      one. -->
-<section class="wn-ticker" id="wn-ticker" hidden aria-label="Latest cloud announcements">
+<section class="wn-ticker" id="wn-ticker"{ticker_hidden} aria-label="Latest cloud announcements">
   <a class="wn-ticker-label" href="/intelligence/whats-new/">What&rsquo;s new</a>
   <div class="wn-ticker-window">
-    <div class="wn-ticker-track" id="wn-ticker-track"></div>
+    <div class="wn-ticker-track" id="wn-ticker-track">{ticker_items}</div>
   </div>
 </section>
 <script>
