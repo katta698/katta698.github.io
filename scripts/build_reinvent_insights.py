@@ -42,6 +42,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -67,6 +68,95 @@ def asset_v(rel):
 def esc(s):
     return (str(s or "").replace("&", "&amp;").replace("<", "&lt;")
             .replace(">", "&gt;").replace('"', "&quot;"))
+
+
+NAV_SEL = re.compile(r"\bnav\b|brand|ck-|pal-|subnav|theme-toggle|audio-toggle")
+
+
+def nav_css():
+    """The bar's styling, taken from the page it sits beside.
+
+    The re:Invent page keeps its nav rules in its own inline style block,
+    NOT in page.css -- so linking page.css and copying the nav MARKUP gave a bare
+    <ul> with bullets and a wrapped wordmark, shipped and live on a phone.
+    Rather than hand-copying 40 rules into an eleventh place, they are read
+    from the sibling page at build time, with their @media context intact.
+
+    Raises rather than returning something thin: an unstyled nav is not a
+    degraded page, it is a broken one, and it must not be buildable.
+    """
+    src = os.path.join(ROOT, "reinvent-2026", "index.html")
+    with io.open(src, encoding="utf-8") as f:
+        html = f.read()
+    # The character classes keep the literal tags out of THIS file:
+    # check_css_balance scans every file for a style block and would read
+    # the Python between them as a stylesheet, which it did.
+    blocks = re.findall(r"<st[y]le[^>]*>(.*?)</st[y]le>", html, re.S)
+    if not blocks:
+        raise SystemExit("build_reinvent_insights: no style block in %s" % src)
+    css = "\n".join(blocks)
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)       # comments carry braces
+
+    out, kept = _harvest(css)
+    if kept < 12:
+        raise SystemExit(
+            "build_reinvent_insights: only %d nav rule(s) found in %s. The bar "
+            "would render as an unstyled list, which is how this shipped once."
+            % (kept, src))
+    text = "\n".join(out)
+    # Balanced, or do not emit it. An orphan closer silently drops every rule
+    # after it, and the first version of this scanner took the first "}" it
+    # found -- which lands INSIDE @keyframes and desynced everything after,
+    # for five unclosed blocks. check_css_balance caught that; this makes it
+    # unbuildable rather than merely caught.
+    if text.count("{") != text.count("}"):
+        raise SystemExit(
+            "build_reinvent_insights: extracted nav CSS is unbalanced "
+            "(%d open, %d close)" % (text.count("{"), text.count("}")))
+    return text
+
+
+def _blocks(css):
+    """Yield (selector, body) per top-level block, matching braces by depth.
+
+    @media and @keyframes nest, so "the next closing brace" is the wrong
+    answer and silently is one.
+    """
+    i, n = 0, len(css)
+    while i < n:
+        brace = css.find("{", i)
+        if brace < 0:
+            return
+        depth, k = 0, brace
+        while k < n:
+            if css[k] == "{":
+                depth += 1
+            elif css[k] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            k += 1
+        if k >= n:
+            return
+        yield css[i:brace].strip(), css[brace + 1:k]
+        i = k + 1
+
+
+def _harvest(css):
+    """Nav rules only, @media wrappers preserved, everything else dropped."""
+    out, kept = [], 0
+    for sel, body in _blocks(css):
+        if sel.startswith("@media"):
+            inner, n = _harvest(body)
+            if inner:
+                out.append(sel + "{" + "\n".join(inner) + "}")
+                kept += n
+        elif sel.startswith("@"):
+            continue                       # keyframes, supports, font-face
+        elif sel and NAV_SEL.search(sel):
+            out.append(sel + "{" + body.strip() + "}")
+            kept += 1
+    return out, kept
 
 
 NAV = """<nav>
@@ -460,7 +550,8 @@ def page(data, idx, sizes):
 <meta property="og:description" content="2,027 unique sessions from 2,955 catalog entries, classified into technical domains and scored for enterprise platform engineering.">
 <meta property="og:url" content="https://jayanthkatta.com/reinvent-2026/insights/">
 <link rel="stylesheet" href="../page.css?v=%(pv)s">
-<style>%(css)s</style>
+<style>%(navcss)s
+%(css)s</style>
 </head>
 <body>
 %(nav)s
@@ -613,7 +704,7 @@ def page(data, idx, sizes):
 """ % {
         "pv": asset_v("reinvent-2026/page.css"),
         "fv": asset_v("blog/assets/site-footer.js"),
-        "css": CSS, "js": JS, "nav": NAV,
+        "css": CSS, "js": JS, "nav": NAV, "navcss": nav_css(),
         "stats": stats, "domrows": dom_rows, "conrows": con_rows,
         "cap": esc(cap),
         "built": datetime.date.today().isoformat(),
