@@ -1,0 +1,504 @@
+---
+title: "Azure Architecture Series #113 — VM Sizing: The Mistakes That Recur"
+date: '2026-12-04T10:30:00'
+slug: azure-architecture-vm-sizing-the-mistakes-that-recur
+labels: [Azure, "Azure Architecture Series"]
+verified: '2026-12-04'
+verified_claims:
+  - claim: "After you create a VM you can scale it up or down by changing the VM size, and this process works whether the VM is currently running or has already been deallocated"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/resize-vm
+  - claim: "In some cases you must deallocate the VM before resizing, and deallocation may be required if the new size isn't available on the hardware cluster currently hosting the VM"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/resize-vm
+  - claim: "Even when deallocation isn't required, changing the size of a running VM will cause it to restart, so resizing a VM should be considered a disruptive operation, especially for stateful workloads"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/resize-vm
+  - claim: "Deallocating the VM also releases any dynamic IP addresses assigned to the VM, while the OS and data disks are not affected"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/resize-vm
+  - claim: "If a VM is still running and you don't see the size you want in the list, stopping the virtual machine may reveal more sizes"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/resize-vm
+  - claim: "Get-AzVMSize lists the VM sizes that are available on the hardware cluster where the VM is hosted, rather than all sizes available in the region"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/resize-vm
+  - claim: "If a resize operation fails the VM model will still display the requested size, but the VM will continue running on its previous size until the resize is successfully allocated"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/resize-vm
+  - claim: "The behaviour where a failed resize still displays the requested size applies to both the Azure portal and all GET operations, because the displayed size always reflects the latest applied configuration and not the actual running size"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/resize-vm
+  - claim: "If a VM uses Premium Storage you must choose an s version of the size to get Premium Storage support, for example choosing Standard_E4s_v3 instead of Standard_E4_v3"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/resize-vm
+  - claim: "Resizing between VM sizes that have a local temp disk and VM sizes that have no local temp disk is supported for Linux VMs, but for Windows VMs only resizes from a size with a local temp disk to another size with a local temp disk, or from a size with no local temp disk to another size with no local temp disk, are allowed"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/resize-vm
+  - claim: "The documented workaround for moving a Windows VM between a size with no local temp disk and a size with a local temp disk is to create a snapshot of the VM, create a disk from the snapshot, and create a VM from the disk with an appropriate size"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/resize-vm
+  - claim: "You can't resize a VM size that has a SCSI-based VM to a VM size that has a remote NVMe-enabled VM"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/resize-vm
+  - claim: "If the new size for a VM in an availability set isn't available on the hardware cluster currently hosting the VM, then you need to deallocate all VMs in the availability set to resize the VM, and you might also need to update the size of other VMs in the availability set afterwards"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/resize-vm
+  - claim: "Azure VMs have IOPS and throughput limits based on the VM type and size, while managed OS disks and data disks have their own IOPS and throughput limits"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "Your application's performance gets capped when it requests more IOPS or throughput than what is allotted for the virtual machines or attached disks, and when capped the application experiences suboptimal performance which can lead to increased latency"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "Disks attached to an Azure VM use three I/O paths, the uncached managed disk path used when host caching is set to none, the cached managed disk path which uses an SSD close to the VM with its own provisioned IOPS and throughput, and the temporary disk path available only on VMs that support temporary disks"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "Uncached managed disk I/O runs based on disk-level provisioning and then VM network-level provisioning for IOPS and throughput"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "A cached managed disk read that misses the server SSD runs based on SSD-level provisioning, then disk-level provisioning, then VM network-level provisioning, while a cache hit runs based on the SSD-level provisioning only"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "Writes that a cached managed disk initiates always follow the path of a cached miss, going through SSD-level, disk-level and VM network-level provisioning"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "The documentation notes that the system prevents a Standard_D2s_v3 VM from achieving the 5,000 IOPS potential of a P30 disk, whether it's cached or not, because of limits at the SSD and network levels"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "Azure uses a prioritized network channel for disk traffic so that disk traffic takes precedence over low-priority network traffic, which helps disks maintain their expected performance if there's network contention"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "In the documented disk-level capping example a Standard_D8s_v3 with 12,800 uncached IOPS has an E30 OS disk and two E30 data disks each capable of 500 IOPS, and an application request for 10,000 IOPS is allowed by the VM because the VM can execute up to 12,800 IOPS"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "In the documented disk-level capping example the 10,000 IOPS request is broken into 1,000 IOPS to the operating system disk and 4,500 IOPS to each data disk"
+    derive: "1000 + 4500 + 4500"
+    expect: "10000"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "In the documented disk-level capping example all three attached E30 disks can only handle 500 IOPS so they respond with 500 IOPS each, and the application can only process 1,500 IOPS"
+    derive: "500 * 3"
+    expect: "1500"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "The documentation notes the application in the disk-level capping example could work at peak performance at 10,000 IOPS if better-performing disks are used, such as Premium SSD P30 disks"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "In the documented VM-level capping example a Standard_D8s_v3 with a P30 OS disk and two P30 data disks each capable of 5,000 IOPS receives an application request for 15,000 IOPS, but the VM is only provisioned to handle 12,800 IOPS so the application is capped by the virtual machine limits"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "In the documented VM-level capping example the 12,800 IOPS the VM allows are broken into 4,267 IOPS to the operating system disk and 4,266 IOPS to each data disk, and all three P30 disks respond with their requested amounts"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "Virtual machines enabled for both premium storage and premium storage caching have two different storage bandwidth limits, where the uncached disk data under Remote Storage are the default storage maximum limits the VM can handle and the cached disk data under Local Storage are separate limits that apply when you enable host caching"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "The Dsv3-series specification table gives Standard_D8s_v3 a maximum of 16 remote storage disks, 12,800 uncached Premium SSD IOPS and 192 MBps uncached throughput, bursting to 16,000 IOPS and 400 MBps"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/dsv3-series
+  - claim: "The Dsv3-series specification table gives Standard_D2s_v3 only 4 remote storage disks and 3,200 uncached Premium SSD IOPS, against the 12,800 IOPS of the Standard_D8s_v3"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/dsv3-series
+  - claim: "The Dsv3-series specification table gives Standard_D8s_v3 one temporary storage disk of 64 GiB, a disk cache size of 200 GiB, 16,000 cached disk random read IOPS and 128 MBps cached disk sequential read throughput"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/dsv3-series
+  - claim: "The Dsv3-series sizes support bursting to temporarily increase disk performance, and burst speeds can be maintained for up to 30 minutes at a time"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/dsv3-series
+  - claim: "On the Dsv3-series page, cached data disk operation means the host cache mode is set to ReadOnly or ReadWrite, and uncached data disk operation means the host cache mode is set to None"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/dsv3-series
+  - claim: "The Standard_D8s_v3 has 8 vCPUs and 32 GiB of memory, which is the 4 GiB per vCPU the Dv3-series documents itself as providing after memory was expanded from about 3.5 GiB per vCPU"
+    derive: "32 / 8"
+    expect: "4"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/dsv3-series
+  - claim: "The Dsv3-series is in the End of Life lifecycle stage and retires on November 15, 2029, after which you can't create, resize into, run, or purchase Dsv3-series sizes, and the retirement affects every size in the series including Standard_D2s_v3 and Standard_D8s_v3"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/dsv3-series
+  - claim: "The Dsv3-series retirement doesn't apply to Azure Government, Azure operated by 21Vianet, or sovereign cloud regions"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/dsv3-series
+  - claim: "The Dsv3-series feature support table lists Premium Storage, Premium Storage caching, Live Migration, Accelerated Networking and Ephemeral OS Disks as Supported"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/dsv3-series
+  - claim: "The Standard_D8s_v3 supports a maximum of 4 NICs and a maximum network bandwidth of 2,000 Mbps"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/dsv3-series
+  - claim: "By default cache-capable data disks do not have caching enabled, while cache-capable OS disks have read/write caching enabled"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "Host caching can be set to read-only for workloads that only do read operations or read/write for workloads that do a balance of read and write operations, and if a workload doesn't follow either of these patterns the documentation doesn't recommend using host caching"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "With read-only host caching a cache hit counts toward the VM's cached limits, a cache miss counts toward both the VM's uncached limit and cached limit, and a write counts toward both because it has to be written to both the cache and the disk before it's considered complete"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "With read/write host caching a write needs to reach only the host cache to be considered complete and is then lazily written to the disk when the cache is flushed periodically, counting toward cached I/O when written to the cache and toward uncached I/O when lazily written to the disk"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "A read/write host caching flush can be forced by issuing an f/sync or fua command"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "A virtual machine's cached limits are separate from its uncached limits, which means you can enable host caching on some attached disks while not enabling it on others, allowing the VM to get a total storage I/O of the cached limit plus the uncached limit"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "In the documented combined-limit example a Standard_D8s_v3 with three cached P30 disks and two uncached P30 disks serves a 25,000 IOPS request as 15,000 cached IOPS and 10,000 uncached IOPS, with no capping because each total is within its own limit"
+    derive: "15000 + 10000"
+    expect: "25000"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "Azure Storage allocates required resources when you create a disk and applies proactive and reactive balancing of resources to handle the traffic level, and the documentation recommends using VM-level and disk-level metrics to track performance and set up alerts"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "Azure Advisor helps optimize and reduce overall Azure spend by identifying idle and underutilized resources, with cost recommendations available from the Cost tab on the Advisor dashboard"
+    source: https://learn.microsoft.com/en-us/azure/advisor/advisor-reference-cost-recommendations
+  - claim: "The Advisor recommendation to right-size or shut down underutilized virtual machines analyzes the usage patterns of a virtual machine and identifies virtual machines with low usage, and is rated High impact"
+    source: https://learn.microsoft.com/en-us/azure/advisor/advisor-reference-cost-recommendations
+  - claim: "The Advisor recommendation for virtual machine scale sets analyzes usage patterns over the past 7 days to identify scale sets with low usage, and is also rated High impact"
+    source: https://learn.microsoft.com/en-us/azure/advisor/advisor-reference-cost-recommendations
+  - claim: "Azure Advisor notes that while certain scenarios can result in low utilization by design, you can often save money by managing the size and number of virtual machines"
+    source: https://learn.microsoft.com/en-us/azure/advisor/advisor-reference-cost-recommendations
+  - claim: "Advisor has a preview recommendation to review unattached disks, warns that deleting a disk is irreversible, and recommends creating a snapshot before deletion and confirming the data is no longer needed"
+    source: https://learn.microsoft.com/en-us/azure/advisor/advisor-reference-cost-recommendations
+  - claim: "The Advisor unattached disks recommendation excludes unattached replica disks associated with Azure Site Recovery"
+    source: https://learn.microsoft.com/en-us/azure/advisor/advisor-reference-cost-recommendations
+  - claim: "Advisor recommends that customers running high IO workloads on Standard HDDs can upgrade to Standard SSDs to benefit from better performance and SLA and a limit on the maximum number of billed transactions"
+    source: https://learn.microsoft.com/en-us/azure/advisor/advisor-reference-cost-recommendations
+  - claim: "Advisor recommends enabling Vertical Pod Autoscaler recommendation mode on Azure Kubernetes Service to right-size resource requests and limits based on workload usage patterns and reduce over-provisioning"
+    source: https://learn.microsoft.com/en-us/azure/advisor/advisor-reference-cost-recommendations
+  - claim: "Advisor recommends considering Spot nodes for Azure Kubernetes Service workloads that tolerate interruptions, early terminations or evictions, to take advantage of unutilized Azure capacity at a reduced price"
+    source: https://learn.microsoft.com/en-us/azure/advisor/advisor-reference-cost-recommendations
+  - claim: "Advisor flags reservations that are expiring soon or recently expired, noting that resources continue to operate normally but will be billed at on-demand rates going forward, and this recommendation is rated High impact"
+    source: https://learn.microsoft.com/en-us/azure/advisor/advisor-reference-cost-recommendations
+  - claim: "Advisor recommends an Azure savings plan based on recent usage, which unlocks lower prices on select services when you commit to spend a fixed hourly amount for 1 or 3 years"
+    source: https://learn.microsoft.com/en-us/azure/advisor/advisor-reference-cost-recommendations
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">Azure Architecture Series &middot; #113 &middot; Compute</div>
+  <h1 class="post-title">VM Sizing: The Mistakes That Recur</h1>
+  <p class="post-subtitle">Nobody gets cores and memory wrong. The size also fixes your IOPS ceiling, your throughput ceiling, your cache, your disk count and what you are allowed to resize to — and when a resize fails, the portal keeps reporting the size you asked for.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Dec 2026</span>
+    <span>Azure Compute &middot; Sizing and Performance</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      <a href="/blog/azure-architecture-vm-series-and-how-the-letters-map-to-real-hardware/">#111</a> covered how to read a size name. <a href="/blog/azure-architecture-vcpu-quotas-families-and-regional-capacity/">#112</a> covered whether you are allowed to deploy it. This one is about the sizing errors that survive both &mdash; the ones where the name was read correctly, the quota was fine, the deployment succeeded, and the result was still wrong.
+    </p>
+    <p>
+      They have a shape in common. A VM size is presented as two numbers, and it silently fixes about eight. Cores and memory are in the dropdown. The IOPS ceiling, the throughput ceiling, the cache size, the maximum disk count, the temp disk, the storage controller and the set of sizes you can later resize to are all consequences of the same choice, and none of them appear beside the price.
+    </p>
+    <p>
+      So the mistakes recur not because the documentation is hidden &mdash; every fact in this post is on three Microsoft pages &mdash; but because the sizing decision is made in a dimension where the constraint does not live.
+    </p>
+    <div class="callout">
+      <h4>The five in this post</h4>
+      <p>
+        Buying faster disks a VM cannot use. Treating cached and uncached I/O as one budget. Setting host caching without knowing what it taxes. Treating resize as a dial. And trusting the control plane about what size a VM is actually running.
+      </p>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <figure class="screenshot">
+      <img src="/blog/assets/diagrams/az-113-vm-sizing-the-mistakes-that-recur.svg" alt="Diagram: the recurring Azure VM sizing mistakes, in four bands. The first band shows that the VM caps the disks and the disks cap the VM, using two documented worked examples on the same VM where the bottleneck moves depending on which side was under-provisioned. In the disk-level capping example a Standard_D8s_v3 allows 12,800 uncached IOPS, the application asks for 10,000 split as 1,000 plus 4,500 plus 4,500, but three E30 disks deliver 500 each, so only 1,500 IOPS are delivered. In the VM-level capping example the same Standard_D8s_v3 with the same 12,800 ceiling receives a request for 15,000 IOPS against three P30 disks capable of 5,000 each, which is plenty, so 12,800 IOPS are delivered. The band notes that buying premium disks fixes the first case and does nothing for the second, and that a Standard_D2s_v3 cannot reach a P30's 5,000 IOPS whether cached or not because of limits at the SSD and network levels. The second band shows that a premium-capable VM has two I/O budgets rather than one. The uncached or Remote Storage limits for a Standard_D8s_v3 are 16 disks, 12,800 IOPS and 192 megabytes per second, with burst limits of 16,000 IOPS and 400 megabytes per second. The cached or Local Storage limits are a 64 gibibyte temporary disk, a 200 gibibyte cache, 16,000 IOPS and 128 megabytes per second. The two budgets add: caching three disks and leaving two uncached lets a 25,000 IOPS request be served as 15,000 cached plus 10,000 uncached with no capping, which makes disk layout a throughput decision rather than only a capacity one. The band then lists how each operation is charged: a read hit counts against the cached budget only, a read miss counts against both budgets, and a write under read-only caching counts against both, so a read-only cache still taxes writes. The third band covers resize, which is bound to the hardware cluster the VM landed on. The size dropdown shows only sizes available on the current cluster and stopping the VM may reveal more. Resizing a running VM restarts it and is described as a disruptive operation, especially for stateful workloads. Deallocation releases dynamic IP addresses while the OS and data disks survive. For a VM in an availability set, if the size is not available on the cluster every VM in the set must be deallocated. Windows VMs cannot cross the boundary between sizes with and without a local temp disk, though Linux can. A SCSI-based VM cannot be resized to a remote NVMe-enabled size at all. And a VM using premium storage needs the s variant, Standard_E4s_v3 rather than Standard_E4_v3. The band concludes that a resize plan is a maintenance window with a fallback rather than a slider in a review comment. The fourth band covers the failure that reports nothing: if a resize operation fails, the VM model still displays the requested size while the VM continues running on its previous size until the resize is successfully allocated. The portal and every GET operation return the requested size because the displayed size always reflects the latest applied configuration rather than the actual running size, so a capacity audit and the Terraform state both agree and are both wrong. The diagram closes with the fix for all five: size the I/O path alongside the cores, keep host caching deliberate, treat resize as a change with a window, and verify the running size from guest metrics rather than from the control plane." />
+      <figcaption>Every recurring VM sizing mistake is the same mistake — sizing one dimension and inheriting four.</figcaption>
+    </figure>
+
+    <h3>The three I/O paths a size decides for you</h3>
+    <p>
+      Before the mistakes, the model they all come from. <em>&ldquo;Azure VMs have input/output operations per second (IOPS) and throughput limits based on the VM type and size. Managed OS disks and data disks have their own IOPS and throughput limits.&rdquo;</em> Two sets of limits, and a request has to fit through both.
+    </p>
+    <p>
+      There are three paths, and which one an I/O takes depends on how you configured host caching:
+    </p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Path</th><th>When it applies</th><th>Limits it passes through</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Uncached managed disk</td>
+            <td>Host caching set to <code>none</code></td>
+            <td>Disk-level provisioning, then VM network-level provisioning</td>
+          </tr>
+          <tr>
+            <td>Cached managed disk, cache hit</td>
+            <td>Read served from the server SSD</td>
+            <td>SSD-level provisioning only</td>
+          </tr>
+          <tr>
+            <td>Cached managed disk, cache miss</td>
+            <td>Read not present in the SSD, and <em>every</em> write</td>
+            <td>SSD-level, then disk-level, then VM network-level</td>
+          </tr>
+          <tr>
+            <td>Temporary disk</td>
+            <td>Only on VMs that support temp disks</td>
+            <td>SSD-level provisioning</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      The third row is the one that gets overlooked, and it is stated plainly: <em>&ldquo;Writes that a cached managed disk initiates always follow the path of a cached miss. They go through SSD-level, disk-level, and VM network-level provisioning.&rdquo;</em> A cache does not make writes cheaper &mdash; it makes them cost <em>both</em> budgets.
+    </p>
+    <p>
+      One piece of good news in the same place, because it answers a question people reasonably ask: <em>&ldquo;Azure uses a prioritized network channel for disk traffic. Disk traffic takes precedence over low-priority network traffic.&rdquo;</em> So the VM network limit on the disk path is not something a chatty application can starve.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Is an Architecture Decision and Not a Checkbox</h2>
+
+    <h3>Mistake one: buying faster disks for a VM that cannot use them</h3>
+    <p>
+      Microsoft documents two worked examples on the <em>same VM size</em>, and reading them side by side is the fastest way to internalise the model. Both use a <code>Standard_D8s_v3</code>, which allows 12,800 uncached IOPS.
+    </p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th></th><th>Disk-level capping</th><th>VM-level capping</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>VM uncached limit</td><td>12,800 IOPS</td><td>12,800 IOPS</td></tr>
+          <tr><td>Disks</td><td>E30 OS disk + two E30 data disks, 500 IOPS each</td><td>P30 OS disk + two P30 data disks, 5,000 IOPS each</td></tr>
+          <tr><td>Application asks for</td><td>10,000 IOPS</td><td>15,000 IOPS</td></tr>
+          <tr><td>Split across disks</td><td>1,000 + 4,500 + 4,500</td><td>4,267 + 4,266 + 4,266</td></tr>
+          <tr><td><strong>Delivered</strong></td><td><strong>1,500 IOPS</strong></td><td><strong>12,800 IOPS</strong></td></tr>
+          <tr><td>The fix</td><td>Better disks — <em>&ldquo;such as Premium SSD P30 disks&rdquo;</em></td><td>A bigger VM. Disks are already fine.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      The left column is the one everybody diagnoses correctly: three disks at 500 IOPS each deliver 1,500 whatever the application asked for. The right column is the one that produces a quarter of wasted spend, because the symptom is identical &mdash; the application is slow, the disks are at their ceiling &mdash; and the standard reaction is to upgrade the disks again.
+    </p>
+    <div class="callout red">
+      <h4>The compact version of this mistake</h4>
+      <p>
+        <em>&ldquo;The system prevents a Standard_D2s_v3 VM from achieving the 5,000 IOPS potential of a P30 disk, whether it's cached or not, because of limits at the SSD and network levels.&rdquo;</em>
+      </p>
+      <p>
+        You can attach a P30 to a two-core VM. You will be billed for the P30. You will not get the P30.
+      </p>
+    </div>
+    <p>
+      Which reframes disk selection as a sizing decision rather than a storage one. The right question is not &ldquo;how fast does this workload need its disk to be&rdquo; but &ldquo;which VM size has an I/O ceiling above what I am about to provision&rdquo;. The documentation's own closing advice is the measurement half of that: <em>&ldquo;Use VM-level and disk-level metrics to track the performance and set up alerts as needed&rdquo;</em> &mdash; two sets of metrics, because there are two places to be capped.
+    </p>
+
+    <h3>Mistake two: treating cached and uncached as one budget</h3>
+    <p>
+      A premium-capable VM has <strong>two</strong> storage bandwidth limits, in two different places in the documentation: <em>&ldquo;The 'Uncached' disk data under the Remote Storage are the default storage maximum limits that the virtual machine can handle&rdquo;</em> and <em>&ldquo;The 'Cached' disk data under the Local Storage tab are separate limits when you enable host caching.&rdquo;</em>
+    </p>
+    <p>
+      For the <code>Standard_D8s_v3</code> those are:
+    </p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Budget</th><th>Where it is documented</th><th>The numbers</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Uncached</td><td>Remote Storage</td><td>16 disks, 12,800 IOPS, 192 MBps — bursting to 16,000 IOPS and 400 MBps</td></tr>
+          <tr><td>Cached</td><td>Local Storage</td><td>one 64-GiB temporary disk, a 200-GiB cache, 16,000 IOPS, 128 MBps</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Two footnotes on that table are worth carrying. The burst figures are not a second steady state &mdash; <em>&ldquo;Burst speeds can be maintained for up to 30 minutes at a time&rdquo;</em> &mdash; so sizing against the burst column is sizing against a 30-minute budget. And the page defines the two modes operationally rather than abstractly: <em>&ldquo;For cached data disk operation, the host cache mode is set to ReadOnly or ReadWrite. For uncached data disk operation, the host cache mode is set to None.&rdquo;</em> Which budget a disk draws from is decided entirely by that one setting.
+    </p>
+    <p>
+      And the consequence that most sizing exercises miss: <em>&ldquo;A virtual machine's cached limits are separate from its uncached limits. This separation means you can enable host caching on some disks attached to a VM while not enabling host caching on other disks. This configuration allows your virtual machines to get a total storage I/O of the cached limit plus the uncached limit.&rdquo;</em>
+    </p>
+    <p>
+      The documented example makes it concrete. Three P30s with read/write caching, two P30s with caching disabled, one <code>Standard_D8s_v3</code>, and a request for <strong>25,000 IOPS</strong> &mdash; served as 15,000 through the cached path and 10,000 through the uncached path, with no capping, because each total sits inside its own budget. That is more I/O than either limit allows on its own.
+    </p>
+    <p>
+      So the layout of disks across a VM is a throughput decision. Putting every disk on the same caching setting throws away one of the two budgets you are paying for, and nothing in the portal frames it that way &mdash; caching reads as a per-disk performance toggle, not as a choice about which of two ceilings that disk will consume.
+    </p>
+
+    <h3>Mistake three: setting host caching without knowing what it charges for</h3>
+    <p>
+      Caching looks free. It is not, and the accounting is worth memorising because it inverts for writes.
+    </p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Operation</th><th>Read-only caching</th><th>Read/write caching</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Read, cache hit</td><td>Cached budget only</td><td>Cached budget only</td></tr>
+          <tr><td>Read, cache miss</td><td><strong>Both</strong> budgets</td><td><strong>Both</strong> budgets</td></tr>
+          <tr><td>Write</td><td><strong>Both</strong> budgets — <em>&ldquo;written to both the cache and the disk before it's considered complete&rdquo;</em></td><td>Cached on write, uncached later — <em>&ldquo;lazily written to the disk when the cache is flushed&rdquo;</em></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Three things follow. A <strong>read-only cache taxes your writes</strong> against both budgets while giving writes no benefit at all &mdash; which is the wrong setting for anything write-heavy, and it is a setting people choose because it sounds conservative. A read/write cache acknowledges writes at the cache, so the uncached cost arrives later and in bursts, and it can be forced early with <em>&ldquo;an f/sync or fua command&rdquo;</em>. And the defaults are asymmetric: <em>&ldquo;By default, cache-capable data disks do not have caching enabled. Cache-capable OS disks have read/write caching enabled.&rdquo;</em>
+    </p>
+    <p>
+      Microsoft's own guidance is unusually willing to say no here: read-only is <em>&ldquo;for workloads that only do read operations&rdquo;</em>, read/write is <em>&ldquo;for workloads that do a balance of read and write operations&rdquo;</em>, and <em>&ldquo;If your workload doesn't follow either of these patterns, we don't recommend that you use host caching.&rdquo;</em> Caching off is a legitimate answer, and it keeps the whole uncached budget for the thing that needs it.
+    </p>
+
+    <h3>Mistake four: treating resize as a dial</h3>
+    <p>
+      Sizing is routinely justified with &ldquo;we can always resize later&rdquo;. That is true in the sense that the operation exists. It is a different operation from the one people picture.
+    </p>
+    <p>
+      <strong>It is bound to the hardware cluster you are on.</strong> <em>&ldquo;Deallocation may be required if the new size isn't available on the hardware cluster currently hosting the VM.&rdquo;</em> The portal's size list reflects that cluster, not the region &mdash; which is why <em>&ldquo;If your VM is still running and you don't see the size you want in the list, stopping the virtual machine may reveal more sizes&rdquo;</em>, and why <code>Get-AzVMSize</code> is documented as listing <em>&ldquo;the VM sizes that are available on the hardware cluster where the VM is hosted&rdquo;</em>. A size being absent from the dropdown is not a statement about Azure.
+    </p>
+    <p>
+      <strong>It is disruptive even when it works.</strong> <em>&ldquo;Even when deallocation isn't required, changing the size of a running VM will cause it to restart. For this reason, resizing a VM should be considered a disruptive operation, especially for stateful workloads.&rdquo;</em> And deallocating <em>&ldquo;releases any dynamic IP addresses assigned to the VM&rdquo;</em>, though <em>&ldquo;The OS and data disks are not affected&rdquo;</em> &mdash; so anything holding a dynamic IP in a firewall rule, a DNS record or a peer's allow-list needs checking before, not after.
+    </p>
+    <div class="callout red">
+      <h4>The availability set multiplier</h4>
+      <p>
+        <em>&ldquo;If the new size for a VM in an availability set isn't available on the hardware cluster currently hosting the VM, then you need to deallocate all VMs in the availability set to resize the VM.&rdquo;</em> And afterwards, <em>&ldquo;You also might need to update the size of other VMs in the availability set.&rdquo;</em>
+      </p>
+      <p>
+        So resizing one VM in an availability set can mean taking the whole set down &mdash; the set that exists specifically so the whole thing is never down at once.
+      </p>
+    </div>
+    <p>
+      <strong>And some resizes are simply not permitted.</strong> Two hard limits, both easy to hit:
+    </p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Boundary</th><th>Rule</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Local temp disk, present or absent</td>
+            <td>Supported for Linux VMs. For Windows, only temp-disk → temp-disk or no-temp-disk → no-temp-disk. Crossing it means snapshot → disk → new VM.</td>
+          </tr>
+          <tr>
+            <td>Storage controller</td>
+            <td><em>&ldquo;You can't resize a VM size that has a SCSI-based VM to a VM size that has a remote NVMe-enabled VM.&rdquo;</em></td>
+          </tr>
+          <tr>
+            <td>Premium storage</td>
+            <td>Pick the <code>s</code> variant — <em>&ldquo;choose Standard_E4s_v3 instead of Standard_E4_v3&rdquo;</em>, the same letter #111 covered</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      None of that makes resize a bad plan. It makes it a change with a maintenance window, a fallback, and a check that the target size exists on the cluster &mdash; rather than a line in a capacity review that says &ldquo;start small, grow later&rdquo;.
+    </p>
+
+    <h3>Mistake five: believing the control plane about what you are running</h3>
+    <p>
+      This is the one worth printing out, because it defeats the obvious verification step:
+    </p>
+    <div class="callout red">
+      <h4>A failed resize reports success-shaped data</h4>
+      <p>
+        <em>&ldquo;If a resize operation fails, the VM model will still display the requested size, but the VM will continue running on its previous size until the resize is successfully allocated. This behavior applies to both the Azure portal, and all GET operations, as the displayed size always reflects the latest applied configuration, not the actual running size.&rdquo;</em>
+      </p>
+    </div>
+    <p>
+      Read what that covers. Not just the portal blade &mdash; <em>all GET operations</em>. So the CLI agrees, the REST API agrees, your inventory script agrees, your Terraform refresh agrees, and your capacity dashboard agrees. Every one of them is reporting the configuration you asked for rather than the machine you have.
+    </p>
+    <p>
+      The failure mode this produces is specific and expensive: a scale-up is applied during a change window, allocation fails because the target size is not available on that cluster, nothing errors loudly enough to stop the change, the record says the VM is now a <code>D16s_v5</code>, and the application keeps running on eight cores. Then the load arrives. The incident review reads the size from the portal and rules out capacity.
+    </p>
+    <p>
+      The only reliable check is from inside: core count, memory and I/O ceilings observed from the guest or from VM-level metrics, not from the resource's own configuration. Which is a general principle worth taking out of this post &mdash; <strong>the control plane records intent, the guest records reality</strong>, and a sizing audit that only reads the control plane is auditing a wish list.
+    </p>
+
+    <h3>A sixth, which #111 predicted: the size name says nothing about its lifespan</h3>
+    <p>
+      Every worked example in this post uses the <code>Standard_D8s_v3</code>, because that is what Microsoft's own performance documentation uses. Its specification page opens with a warning: <em>&ldquo;The Dsv3-series is in the End of Life lifecycle stage and retires on November 15, 2029. After that date, you can't create, resize into, run, or purchase Dsv3-series sizes.&rdquo;</em> The retirement covers the whole series, <code>Standard_D2s_v3</code> through <code>Standard_D64s_v3</code>, and <em>&ldquo;doesn't apply to Azure Government, Azure operated by 21Vianet, or sovereign cloud regions.&rdquo;</em>
+    </p>
+    <p>
+      Note the second clause in that sentence: you cannot <em>resize into</em> a retiring size. So a size series heading for end of life quietly removes itself from your resize options before it removes itself from your running fleet, which turns a sizing decision made years earlier into a migration with a deadline. <a href="/blog/azure-architecture-vm-series-and-how-the-letters-map-to-real-hardware/">#111</a> made the point that a size name carries no lifecycle information; this is what that costs. The only place the date exists is the series page, and nothing in a template, a tag or a portal blade will surface it.
+    </p>
+
+    <h3>The other direction: the sizes nobody ever revisits</h3>
+    <p>
+      Everything above is about undersizing. The recurring mistake in the other direction is simply never looking again, and Azure Advisor is the mechanism built for it: it <em>&ldquo;helps you optimize and reduce your overall Azure spend by identifying idle and underutilized resources&rdquo;</em>, with <em>&ldquo;Right-size or shutdown underutilized virtual machines&rdquo;</em> rated <strong>High</strong> impact, and the scale set equivalent analysing <em>&ldquo;usage patterns of your virtual machine scale sets over the past 7 days&rdquo;</em>.
+    </p>
+    <p>
+      Two details stop that from being a blunt instrument. Advisor itself concedes that <em>&ldquo;certain scenarios can result in low utilization by design&rdquo;</em> &mdash; a standby node or a licence-constrained database is meant to look idle, and acting on every recommendation is its own mistake. And the adjacent disk recommendation carries the right warning for anything irreversible: review unattached disks, but <em>&ldquo;Deleting a disk is irreversible. Create a snapshot before deletion and confirm the data is no longer needed.&rdquo;</em>
+    </p>
+    <p>
+      Worth pairing with one recommendation that is pure upside and often ignored: Advisor flags reservations <em>&ldquo;expiring soon or recently expired&rdquo;</em>, where <em>&ldquo;Your resources will continue to operate normally, however, you will be billed at the on-demand rates going forward.&rdquo;</em> Nothing breaks, nothing alerts, and the bill changes. That is the same failure shape as the silent resize, applied to money.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Design Decisions</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Do this</th><th>Because</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Choosing disks for a workload</td>
+            <td>Check the VM's uncached ceiling first</td>
+            <td>A P30's 5,000 IOPS is unreachable on a D2s_v3 whether cached or not</td>
+          </tr>
+          <tr>
+            <td>Diagnosing slow storage</td>
+            <td>Read VM-level <em>and</em> disk-level metrics</td>
+            <td>Disk-level and VM-level capping look identical from the application</td>
+          </tr>
+          <tr>
+            <td>Laying out disks on a VM</td>
+            <td>Split them across cached and uncached deliberately</td>
+            <td>The two budgets add — 16,000 cached plus 12,800 uncached on a D8s_v3</td>
+          </tr>
+          <tr>
+            <td>A write-heavy disk</td>
+            <td>Never read-only caching</td>
+            <td>Writes must reach cache and disk, charging both budgets for no benefit</td>
+          </tr>
+          <tr>
+            <td>A workload that is neither read-mostly nor balanced</td>
+            <td>Turn host caching off</td>
+            <td>Microsoft explicitly doesn't recommend caching outside those two patterns</td>
+          </tr>
+          <tr>
+            <td>Newly attached data disks</td>
+            <td>Set caching explicitly</td>
+            <td>Cache-capable data disks default to no caching; OS disks default to read/write</td>
+          </tr>
+          <tr>
+            <td>Planning to &ldquo;resize later&rdquo;</td>
+            <td>Treat it as a change with a window and a fallback</td>
+            <td>It restarts the VM, may need deallocation, and is cluster-bound</td>
+          </tr>
+          <tr>
+            <td>Resizing a VM in an availability set</td>
+            <td>Plan for the whole set</td>
+            <td>An unavailable size means deallocating every VM in the set</td>
+          </tr>
+          <tr>
+            <td>Resizing a Windows VM</td>
+            <td>Check the temp-disk boundary before committing</td>
+            <td>Windows cannot cross it; the workaround is snapshot, disk, new VM</td>
+          </tr>
+          <tr>
+            <td>Anything holding the VM's dynamic IP</td>
+            <td>Fix it before the resize</td>
+            <td>Deallocation releases dynamic IPs; disks are unaffected</td>
+          </tr>
+          <tr>
+            <td>Verifying a resize landed</td>
+            <td>Check from the guest, not the portal or a GET</td>
+            <td>A failed resize still displays the requested size everywhere in the control plane</td>
+          </tr>
+          <tr>
+            <td>Acting on an Advisor right-size flag</td>
+            <td>Confirm the idleness isn't by design</td>
+            <td>Advisor itself notes low utilisation can be intentional</td>
+          </tr>
+          <tr>
+            <td>Cleaning up after a resize or migration</td>
+            <td>Snapshot before deleting unattached disks</td>
+            <td>Disk deletion is irreversible, and ASR replica disks are excluded from the flag</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Three posts into Phase 4 there is a pattern worth naming. <a href="/blog/azure-architecture-vm-series-and-how-the-letters-map-to-real-hardware/">#111</a>'s point was that a size name encodes eight decisions. <a href="/blog/azure-architecture-vcpu-quotas-families-and-regional-capacity/">#112</a>'s was that deploying it depends on two quota tiers and a capacity check you cannot influence. This one is that the same choice fixes your I/O ceilings and constrains every future change to it.
+    </p>
+    <p>
+      None of these are hard facts to learn. They recur because the VM size is chosen early, by whoever is standing up the environment, in a dropdown that shows two of its eight consequences &mdash; and because the feedback is delayed. An undersized I/O path does not fail; it is slow under load six weeks later. A cluster-bound resize does not fail loudly; it reports the size you asked for. An oversized VM does not fail at all.
+    </p>
+    <div class="callout">
+      <h4>The one line to take away</h4>
+      <p>
+        Size the I/O path at the same time as the cores, because the VM caps the disks and the disks cap the VM and the symptom is identical. Split disks across the cached and uncached budgets on purpose. And verify a resize from inside the guest &mdash; the portal and every API call will report the size you requested whether or not the VM is running it.
+      </p>
+    </div>
+    <p>
+      Next in the series: ephemeral OS disks &mdash; where the temp disk and the cache stop being performance details and become the OS disk itself.
+    </p>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official Azure Reference</h2>
+    <ul>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance" target="_blank" rel="noopener">Virtual machine and disk performance &mdash; the interaction of VM-level and disk-level IOPS and throughput limits, the three I/O paths and what each passes through, the rule that cached writes always take the cache-miss path, the prioritized network channel for disk traffic, the Standard_D2s_v3 and P30 example, the disk-level capping worked example with its three E30 disks and 1,500 IOPS result, the VM-level capping worked example with its 12,800 IOPS cap and per-disk split, the separate cached and uncached limits for the Standard_D8s_v3 under Remote and Local Storage with their burst figures and 200-GiB cache, the caching defaults for data and OS disks, the read-only and read/write recommendations and the advice not to cache other patterns, the per-operation accounting of cache hits, misses and writes against each budget, the f/sync and fua flush, the combined 25,000 IOPS example split as 15,000 cached and 10,000 uncached, and the recommendation to track VM-level and disk-level metrics</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/resize-vm" target="_blank" rel="noopener">Resize a virtual machine &mdash; that resize works running or deallocated, the hardware cluster constraint and when deallocation is required, the restart of a running VM and the statement that resize is a disruptive operation for stateful workloads, the release of dynamic IP addresses with OS and data disks unaffected, the failed-resize behaviour where the model and all GET operations still display the requested size, the advice that stopping a VM may reveal more sizes, Get-AzVMSize listing cluster-available sizes, the premium storage s-variant guidance with its Standard_E4s_v3 example, the Windows and Linux local temp disk resize rules and the snapshot workaround, the SCSI to remote NVMe restriction, and the availability set deallocation requirement</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/advisor/advisor-reference-cost-recommendations" target="_blank" rel="noopener">Cost recommendations in Azure Advisor &mdash; the identification of idle and underutilized resources from the Cost tab, the High-impact right-size or shutdown recommendations for virtual machines and for scale sets with their past-7-days analysis, the caveat that low utilization can be by design, the preview unattached disks recommendation with its irreversibility warning and Azure Site Recovery exclusion, the Standard HDD to Standard SSD billing cap recommendation, the AKS Vertical Pod Autoscaler and Spot node recommendations, the expiring reservation flag and its on-demand billing consequence, and the savings plan recommendation</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/dsv3-series" target="_blank" rel="noopener">Dsv3 size series &mdash; the end-of-life warning with its 15 November 2029 retirement date, the prohibition on creating, resizing into, running or purchasing after it, the affected sizes and the sovereign-cloud exclusion, the 4 GiB per vCPU design note, the Local Storage table giving the Standard_D8s_v3 its 64-GiB temp disk, 200-GiB cache, 16,000 cached IOPS and 128 MBps, the Remote Storage table giving it 16 disks, 12,800 uncached IOPS, 192 MBps and burst figures of 16,000 IOPS and 400 MBps alongside the Standard_D2s_v3's 4 disks and 3,200 IOPS, the 30-minute burst duration, the definition of cached and uncached operation in terms of the host cache mode, the 4 NICs and 2,000 Mbps network maximum, and the feature support table</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/overview" target="_blank" rel="noopener">Virtual machine sizes overview &mdash; the family list a size series is chosen from (no claims drawn from it)</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/disks-metrics" target="_blank" rel="noopener">Disk metrics &mdash; the VM-level and disk-level metrics named as the way to detect capping (no claims drawn from it)</a></li>
+    </ul>
+  </div>
+
+</div>
