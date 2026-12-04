@@ -92,6 +92,30 @@ is what the backlog is for. See the never-repeat rules in CLAUDE.md.
 
 ---
 
+## 4 December 2026 - the 1-2 December database window, covered by post #96
+
+No new What's New items on 3 December, so the daily took the database and
+analytics cluster from 1 and 2 December as a consolidation, the same shape as
+#95 did for Ops Agent. Two of the seven were already deep-dived (#93 Athena on
+DuckDB, #94 Aurora branching) and are linked rather than repeated; the other
+five are covered here and their rows above are updated to `#96`.
+
+| Item | Service | Status | Importance | Link |
+| --- | --- | --- | --- | --- |
+| Extension for DuckDB - run Redshift SQL from a local DuckDB session, results as DuckDB relations joinable with local Parquet and CSV. Apache 2.0, not a preview | Redshift | #96 | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/amazon-redshift-duckdb-extension/) |
+| Serverless express configuration - SQL in about 2 seconds, no compute or networking setup, nothing paid while idle, not a preview | Redshift | #96 | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/redshift-serverless-express-configuration/) |
+
+**The finding, for the weekly.** The two DuckDB announcements point in opposite
+directions and disagree on which dialect you write: Athena runs DuckDB on AWS and
+expects DuckDB SQL, while the Redshift extension runs DuckDB on your machine and
+expects Amazon Redshift SQL. Adopting both, plus unported Athena v3 queries,
+means holding three dialects. The extension and express configuration are also
+the only two items in the set that are not previews.
+
+**Still open from the week:** AI Factories frontier models on-premises, SES
+Global Shared Delivery, CloudWatch Profiles and Observations previews, EC2 at
+the edge, EBS TRIM.
+
 ## 3 December 2026 - 2 December news, covered by post #95
 
 Post #95 is a consolidation rather than a single-item deep dive: seven of the day's
@@ -132,11 +156,11 @@ AWS Ops Agent announcements.
 | Item | Service | Status | Importance | Link |
 | --- | --- | --- | --- | --- |
 | Database branching, preview - isolated copy-on-write branches per developer, agent and pull request, with no merge path back | Aurora | #94 | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aurora-postgresql-branching-preview/) |
-| S3 Tables integration, preview - continuous replication to Apache Iceberg within minutes, no pipelines | Aurora | open | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aurora-postgresql-s3-tables-preview/) |
+| S3 Tables integration, preview - continuous replication to Apache Iceberg within minutes, no pipelines | Aurora | #96 | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aurora-postgresql-s3-tables-preview/) |
 | AI Factories bring Anthropic and OpenAI models to customers' own data centers | AI Factories | open | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/ai-factories-frontiermodels-on-premises/) |
 | Code change risk analysis GA | Ops Agent | open | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/ops-agent-code-change-analysis/) |
-| Database cluster groups, preview - many clusters as one, single routing endpoint, consistent point-in-time restore (MySQL 8.4) | Aurora | open | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/announcing-database-cluster-groups-amazon-aurora-mysql-preview/) |
-| Data groups, preview - per-tenant KMS key, independent restore and second-scale tenant moves in a shared cluster | Aurora | open | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/amazon-aurora-data-groups/) |
+| Database cluster groups, preview - many clusters as one, single routing endpoint, consistent point-in-time restore (MySQL 8.4) | Aurora | #96 | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/announcing-database-cluster-groups-amazon-aurora-mysql-preview/) |
+| Data groups, preview - per-tenant KMS key, independent restore and second-scale tenant moves in a shared cluster | Aurora | #96 | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/amazon-aurora-data-groups/) |
 | Domain expertise for networking, AI workload ops, FinOps and architecture - networking and FinOps preview, the other two GA | Ops Agent | open | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-ops-agent-adds-domain-expertise/) |
 | Ops Agent for networking, preview, 10 Regions | Ops Agent | open | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/announcing-AWS-ops-agent-for-networking-preview/) |
 | Ops Agent for FinOps now works across an Organization - preview, N. Virginia only | Ops Agent | open | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-ops-agent-finops/) |
