@@ -4,7 +4,7 @@ date: '2026-12-03T09:00:00'
 slug: aws-architecture-arc-zonal-autoshift
 labels: [AWS, "AWS Architecture Series"]
 verified: '2026-12-03'
-problem: "ARC zonal autoshift supports Amazon EC2 Auto Scaling groups directly, which is the opposite of where the previous post left the boundary. And the page that says so also says this: zonal autoshift, including practice runs, works independently and does not wait for auto scaling actions to complete, you should not rely on scaling on demand when an autoshift or practice run starts, and AWS strongly recommends configuring the minimum capacity of your auto scaling to continue operating normally with the loss of an Availability Zone. Twelve posts of this series have described a group that reacts. For a zonal event the guidance is to stop relying on the reaction and hold the capacity in advance. Three further properties decide whether this works: ARC does not inspect the health of individual resources, so traffic can be shifted away for resources that are not experiencing impact; practice runs are required rather than optional, weekly, about 30 minutes; and when a load balancer is in a fail open state a zonal shift has no effect, which is the broadest failure meeting the quietest outcome."
+problem: "ARC zonal autoshift supports Amazon EC2 Auto Scaling groups directly, which is the opposite of where the previous post left the boundary. And the page that says so also says this: zonal autoshift, including practice runs, works independently and does not wait for auto scaling actions to complete, you should not rely on scaling on demand when an autoshift or practice run starts, and AWS strongly recommends configuring the minimum capacity of your auto scaling to continue operating normally with the loss of an Availability Zone. Twelve posts of this series have described a group that reacts. For a zonal event the guidance is to stop relying on the reaction and hold the capacity in advance. Three further properties decide whether this works: ARC does not inspect the health of individual resources, so traffic can be shifted away for resources that are not experiencing impact; practice runs are required rather than optional, weekly, about 30 minutes, though a run can be blocked or interrupted without ever degrading the application, and a FAILED outcome means only that an outcome alarm you configured entered the ALARM state; and when a load balancer is in a fail open state a zonal shift has no effect, which is the broadest failure meeting the quietest outcome. Pre-scaling is the strong recommendation rather than a service-enforced prerequisite - the mandatory configuration is a practice run with at least one outcome alarm."
 builds: "A precise reading of the compute side of zonal recovery: what an autoshift is authorised to do and on whose telemetry, why Auto Scaling groups are a supported resource here and excluded from multi-AZ volumes, what pre-scaling actually obliges you to set, what a mandatory weekly practice run tests and what its outcome means, the expiry semantics of a shift against an autoshift, and the two cases where a shift does nothing at all."
 verified_claims:
   - claim: "AWS starts an autoshift when internal telemetry indicates that there is an Availability Zone impairment"
@@ -55,6 +55,28 @@ verified_claims:
     source: https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-shift.resource-types.html
   - claim: "zonal shift cannot force an AZ to be unhealthy"
     source: https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-shift.resource-types.html
+  - claim: "No outcome alarms entered an ALARM state during the practice run, and the practice run completed the full 30 minute test period"
+    source: https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.considerations.html
+  - claim: "At least one outcome alarm entered an ALARM state during the practice run"
+    source: https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.considerations.html
+  - claim: "The practice run ended for a reason that was not the outcome alarm entering an ALARM state"
+    source: https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.considerations.html
+  - claim: "The check for balanced capacity across Availability Zones for your load balancing and Auto Scaling group resources failed"
+    source: https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.considerations.html
+  - claim: "The practice run is active (in progress). There's no outcome to return yet"
+    source: https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.considerations.html
+  - claim: "You must configure at least one type of alarm (an outcome alarm) for practice runs with zonal autoshift"
+    source: https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.considerations.html
+  - claim: "You are responsible for configuring appropriate alarms that cause AWS to end the practice run and return a FAILED outcome"
+    source: https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.considerations.html
+  - claim: "Before you enable zonal autoshift for a resource, scale your resource capacity in all configured Availability Zones"
+    source: https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.considerations.html
+  - claim: "The weekly practice outcome is INTERRUPTED in this scenario, not FAILED"
+    source: https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.how-it-works.scheduled-practice-runs.html
+  - claim: "ARC does not start or continue practice runs when there is an AWS Fault Injection Service experiment in progress"
+    source: https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.how-it-works.scheduled-practice-runs.html
+  - claim: "If there is a current AWS event in a Region, ARC does not start practice runs for resources"
+    source: https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.how-it-works.scheduled-practice-runs.html
   - claim: "A resource must be active and fully provisioned to shift traffic for it"
     source: https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-shift.resource-types.html
 ---
@@ -153,9 +175,40 @@ verified_claims:
           minutes&rdquo;</em> before returning.
         </p>
         <p>
-          This is the most opinionated thing in the feature and the most defensible. A zonal failover you
-          have never exercised is a hypothesis; AWS has made the exercise a precondition of the automation,
-          every week, in production. Nothing else in this series comes with a mandatory recurring test.
+          What is mandatory alongside the run is an alarm:
+          <em>&ldquo;You must configure at least one type of alarm (an outcome alarm) for practice runs with
+          zonal autoshift.&rdquo;</em> That alarm, not AWS, decides the verdict &mdash;
+          <em>&ldquo;You are responsible for configuring appropriate alarms that cause AWS to end the
+          practice run and return a <code>FAILED</code> outcome.&rdquo;</em>
+        </p>
+        <p>
+          And there are five outcomes rather than two, which matters because only one of them is a finding
+          about your application:
+        </p>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr><th>Outcome</th><th>What it means</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>SUCCEEDED</code></td><td>No outcome alarm fired and the full 30 minutes completed</td></tr>
+              <tr><td><code>FAILED</code></td><td><strong>At least one outcome alarm entered <code>ALARM</code></strong></td></tr>
+              <tr><td><code>INTERRUPTED</code></td><td>Ended for some other reason &mdash; an autoshift started, a blocking alarm fired, the config was deleted</td></tr>
+              <tr><td><code>CAPACITY_CHECK_FAILED</code></td><td>The balanced-capacity check across zones failed</td></tr>
+              <tr><td><code>PENDING</code></td><td>Still running; no outcome yet</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          A run can also simply not happen. ARC does not start one while an AWS Fault Injection Service
+          experiment is active, while there is a current AWS event in the Region, or during a blocked window
+          you specified. So the weekly cadence is the intent, not a guarantee, and a blocked or interrupted
+          run is not a degradation &mdash; nothing was shifted.
+        </p>
+        <p>
+          It is still the most opinionated thing in the feature and the most defensible. A zonal failover you
+          have never exercised is a hypothesis; AWS has made the exercise a precondition of the automation.
+          Nothing else in this series comes with a mandatory recurring test.
         </p>
       </div>
     </div>
@@ -164,7 +217,7 @@ verified_claims:
   <div class="section" id="architecture">
     <h2>Architecture</h2>
 
-    <img src="/blog/assets/diagrams/arch-132-arc-zonal-autoshift.svg" alt="Diagram: how Amazon Application Recovery Controller zonal autoshift relates to Amazon EC2 Auto Scaling. ARC currently supports enabling Amazon EC2 Auto Scaling groups, Amazon Elastic Kubernetes Service, and Application Load Balancers and Network Load Balancers with cross-zone load balancing enabled or disabled, for both zonal shift and zonal autoshift, and resources must be opted in. AWS starts an autoshift when internal telemetry indicates that there is an Availability Zone impairment, acting on its own signal rather than on the resource: ARC does not inspect the health of individual resources, so in some cases traffic might be shifted away for resources that are not experiencing impact. The architectural consequence is that zonal autoshift, including practice runs, works independently and does not wait for auto scaling actions to complete, so the operator should not rely on scaling on demand when an autoshift or practice run starts, because relying on auto scaling instead of pre-scaling can result in it taking longer for the application to recover. AWS strongly recommends pre-scaling application resource capacity in all Availability Zones and configuring the minimum capacity of auto scaling to continue operating normally with the loss of an Availability Zone, which across three zones means the minimum must carry the load on two. Practice runs are required for zonal autoshift rather than optional. They regularly test that the application can operate normally without one Availability Zone, take place weekly, shift traffic away from an Availability Zone for a single resource for about 30 minutes, and return an outcome such as SUCCEEDED or FAILED. Expiry differs between the two mechanisms: all zonal shifts are temporary mitigations with an initial expiration set from one minute up to three days, that is 72 hours, which can be extended, whereas with an autoshift, when the affected Availability Zone recovers AWS stops shifting traffic away from that Availability Zone and traffic returns to all Availability Zones in the Region. Autoshifts and practice run zonal shifts are both temporary. Two cases produce no shift at all. In specific scenarios zonal shift does not shift traffic away from the Availability Zone, and in particular when a Network Load Balancer or Application Load Balancer is in a fail open state a zonal shift will have no effect, which is expected behaviour because zonal shift cannot force an Availability Zone to be unhealthy. A resource must also be active and fully provisioned to shift traffic for it. Draining is not instantaneous either, because depending on how long a service and its clients reuse connections, traffic might continue to the Availability Zone that has been shifted away from for longer than expected, so per Availability Zone load balancer metrics in Amazon CloudWatch should be used to confirm that traffic actually drained.">
+    <img src="/blog/assets/diagrams/arch-132-arc-zonal-autoshift.svg" alt="Diagram: how Amazon Application Recovery Controller zonal autoshift relates to Amazon EC2 Auto Scaling. ARC currently supports enabling Amazon EC2 Auto Scaling groups, Amazon Elastic Kubernetes Service, and Application Load Balancers and Network Load Balancers with cross-zone load balancing enabled or disabled, for both zonal shift and zonal autoshift, and resources must be opted in. AWS starts an autoshift when internal telemetry indicates that there is an Availability Zone impairment, acting on its own signal rather than on the resource: ARC does not inspect the health of individual resources, so in some cases traffic might be shifted away for resources that are not experiencing impact. The architectural consequence is that zonal autoshift, including practice runs, works independently and does not wait for auto scaling actions to complete, so the operator should not rely on scaling on demand when an autoshift or practice run starts, because relying on auto scaling instead of pre-scaling can result in it taking longer for the application to recover. AWS strongly recommends pre-scaling application resource capacity in all Availability Zones and configuring the minimum capacity of auto scaling to continue operating normally with the loss of an Availability Zone, which across three balanced zones means the minimum must carry the load on two, about 50 percent more capacity per zone. That pre-scaling is a strong recommendation and documented best practice rather than a prerequisite the service enforces; the mandatory configuration is a practice run with at least one outcome alarm, because the operator must configure at least one outcome alarm for practice runs with zonal autoshift and is responsible for configuring alarms appropriately. Practice runs are required for zonal autoshift rather than optional, take place weekly for about 30 minutes, and return one of five outcomes rather than two. SUCCEEDED means no outcome alarm entered the ALARM state and the full 30 minute test period completed. FAILED means only that at least one outcome alarm entered the ALARM state during the run, so an incorrectly calibrated threshold can produce it and a FAILED outcome does not by itself establish that the application cannot survive the loss of an Availability Zone. INTERRUPTED means the run ended for a reason that was not the outcome alarm entering ALARM, such as an autoshift starting, a blocking alarm firing or the configuration being deleted, and is recorded as INTERRUPTED rather than FAILED. CAPACITY_CHECK_FAILED means the check for balanced capacity across Availability Zones for load balancing and Auto Scaling group resources failed. PENDING means the run is still active with no outcome yet. Runs can also be blocked entirely: ARC does not start or continue a practice run while an AWS Fault Injection Service experiment is in progress, or while there is a current AWS event in the Region, or during a blocked window the operator specified, so the weekly cadence is an intent rather than a guarantee and a blocked or interrupted run shifts no traffic and degrades nothing. Expiry differs between the two mechanisms: all zonal shifts are temporary mitigations with an initial expiration set from one minute up to three days, that is 72 hours, which can be extended, whereas with an autoshift, when the affected Availability Zone recovers AWS stops shifting traffic away and traffic returns to all Availability Zones in the Region. A zonal shift removes one Availability Zone from serving traffic, so in a three-zone deployment two zones remain available and an unexpired shift is a standing loss of one zone rather than a single-zone deployment. Two cases produce no shift at all. In specific scenarios zonal shift does not shift traffic away from the Availability Zone, and in particular when a Network Load Balancer or Application Load Balancer is in a fail open state a zonal shift will have no effect, which is expected behaviour because zonal shift cannot force an Availability Zone to be unhealthy. A resource must also be active and fully provisioned to shift traffic for it. Draining is not instantaneous either, because depending on how long a service and its clients reuse connections, traffic might continue to the Availability Zone that has been shifted away from for longer than expected, so per Availability Zone load balancer metrics in Amazon CloudWatch should be used to confirm that traffic actually drained.">
 
     <h3>Two mechanisms, and the Auto Scaling group sits on both sides</h3>
     <p>
@@ -215,8 +268,10 @@ verified_claims:
       more reliably than any per-resource health check could be, which is the whole value. The cost is false
       positives: a fleet that was perfectly healthy loses a zone's worth of serving capacity because the
       zone it sits in looked impaired to AWS. If the minimum capacity is sized for an even split, that is a
-      self-inflicted brownout &mdash; which is precisely why the pre-scaling guidance is not optional
-      advice.
+      self-inflicted brownout &mdash; which is precisely why the pre-scaling recommendation carries the
+      weight it does. Worth being exact about its status, though: it is a strong recommendation and a
+      documented best practice, not a prerequisite the service enforces. Nothing stops you enabling zonal
+      autoshift on an under-scaled fleet.
     </p>
 
     <h3>The two mechanisms expire differently</h3>
@@ -245,8 +300,11 @@ verified_claims:
     </p>
     <p>
       The expiry on a manual shift is a safety property, not an inconvenience: a mitigation that never
-      expires is a permanent single-zone deployment nobody remembers creating. Setting a short one and
-      extending it deliberately is better practice than setting 72 hours because it is available.
+      expires permanently removes one Availability Zone from serving traffic, and nobody remembers creating
+      it. In a three-zone deployment that leaves two zones serving rather than three &mdash; not a
+      single-zone deployment, but a standing loss of a third of your footprint and of one zone's worth of
+      redundancy. Setting a short expiry and extending it deliberately is better practice than setting 72
+      hours because it is available.
     </p>
 
     <h3>Two cases where the shift does nothing</h3>
@@ -289,19 +347,36 @@ verified_claims:
 
     <h3>What a FAILED practice run is telling you</h3>
     <p>
-      Practice runs produce an outcome, and the outcome is about your application rather than about the
-      shift mechanism. A run that fails is evidence that the application cannot currently operate without
-      one zone &mdash; which, before this feature existed, was something most teams believed rather than
-      knew.
+      Precisely one thing:
+      <em>&ldquo;At least one outcome alarm entered an <code>ALARM</code> state during the practice
+      run.&rdquo;</em> That is the whole definition, and it is worth holding onto, because the obvious
+      reading &mdash; the application cannot survive losing a zone &mdash; is a conclusion you have to earn
+      rather than one the outcome hands you.
     </p>
     <p>
-      Since a run is
-      <em>&ldquo;about 30 minutes&rdquo;</em> of real traffic in two zones instead of three, the honest way
-      to read a failure is as a capacity or a dependency finding. Capacity, if the remaining zones
-      saturated. Dependency, if something zonal and unreplicated sat in the zone that went away &mdash; a
-      single NAT gateway, one cache node, a queue consumer that only runs there. That second category is
-      the one worth hunting, because an Auto Scaling group spread across three zones gives a reassuring
-      picture while one unreplicated dependency decides the outcome.
+      The alarm is yours. You chose the metric and you chose the threshold, so a <code>FAILED</code> run
+      has two candidate explanations before any architectural one: the application genuinely degraded, or
+      the alarm was set to fire at a level the application reaches in normal two-zone operation. A
+      threshold calibrated against three-zone steady state will fail every run while nothing is wrong. Rule
+      that out first.
+    </p>
+    <p>
+      Once it is ruled out, a run is
+      <em>&ldquo;about 30 minutes&rdquo;</em> of real traffic in two zones instead of three, and the honest
+      way to read a genuine failure is as a capacity or a dependency finding. Capacity, if the remaining
+      zones saturated. Dependency, if something zonal and unreplicated sat in the zone that went away
+      &mdash; a single NAT gateway, one cache node, a queue consumer that only runs there. That second
+      category is the one worth hunting, because an Auto Scaling group spread across three zones gives a
+      reassuring picture while one unreplicated dependency decides the outcome.
+    </p>
+    <p>
+      And read the other outcomes as what they are. <code>INTERRUPTED</code> is
+      <em>&ldquo;The practice run ended for a reason that was not the outcome alarm entering an
+      <code>ALARM</code> state&rdquo;</em> &mdash; an autoshift started, a blocking alarm fired, the
+      configuration was deleted. It says nothing about your zonal resilience.
+      <code>CAPACITY_CHECK_FAILED</code> is the one that speaks directly to the audit in this post:
+      <em>&ldquo;The check for balanced capacity across Availability Zones for your load balancing and Auto
+      Scaling group resources failed.&rdquo;</em>
     </p>
   </div>
 
@@ -313,17 +388,24 @@ verified_claims:
       A mitigation whose job is to reduce time to recovery cannot be gated on a process that takes minutes
       and might not succeed. Capacity in the surviving zones is exactly what is contended during a zonal
       event, so an autoshift that waited for a scaling action would be slowest precisely when speed is the
-      point. Acting immediately and requiring pre-scaled capacity moves the uncertainty from the moment of
-      the event to a decision you make in advance, which is where uncertainty is cheap.
+      point. Acting immediately and recommending pre-scaled capacity moves the uncertainty from the moment
+      of the event to a decision you make in advance, which is where uncertainty is cheap. The service does
+      not check that you took the advice.
     </p>
 
     <h3>Making practice runs mandatory is the strongest design choice here</h3>
     <p>
       Every reliability feature in this series can be enabled and left untested. This one cannot. Requiring
-      a weekly run means the question of whether the application survives losing a zone has a dated,
-      recorded answer at all times, and that the answer is re-established after every deployment that might
-      have changed it. The cost is a deliberate 30-minute degradation every week, which is the point rather
-      than a side effect.
+      a weekly run, and an outcome alarm to judge it, means the question of whether the application survives
+      losing a zone gets asked on a schedule rather than after an incident, and gets re-asked after every
+      deployment that might have changed the answer.
+    </p>
+    <p>
+      Two honest qualifications. The cadence is an intent rather than a guarantee, because a run is skipped
+      while a Fault Injection Service experiment, a Regional AWS event or a blocked window you configured is
+      in effect. And a run is not a scheduled outage: a healthy, pre-scaled application serves its traffic
+      from the remaining zones for those 30 minutes and nothing degrades. The cost is the capacity you hold
+      to make that true, which you were holding anyway, not a weekly brownout.
     </p>
 
     <h3>Zone-level telemetry over resource health is the right authority</h3>
@@ -331,8 +413,8 @@ verified_claims:
       Per-resource health checks detect a zone impairment late, because the resource has to be damaged
       enough to fail a check. AWS's own view of the zone is earlier and broader. Accepting that the trade is
       occasional shifts of unaffected resources, and saying so in the documentation rather than burying it,
-      is the honest version of that design &mdash; and it pairs with the pre-scaling guidance to make the
-      false positive survivable.
+      is the honest version of that design &mdash; and it pairs with the pre-scaling recommendation to make
+      the false positive survivable, for anyone who follows it.
     </p>
   </div>
 
@@ -366,13 +448,13 @@ verified_claims:
           </tr>
           <tr>
             <td>Practice runs</td>
-            <td>Accept them; read FAILED as a finding</td>
-            <td>They are required, weekly, about 30 minutes</td>
+            <td>Accept them; check the alarm before trusting a FAILED</td>
+            <td>Required, weekly, about 30 minutes; FAILED means only that your outcome alarm fired</td>
           </tr>
           <tr>
             <td>Manual shift expiry</td>
             <td>Set it short and extend deliberately</td>
-            <td>1 minute to 72 hours; an unexpired shift is a single-zone deployment</td>
+            <td>1 minute to 72 hours; an unexpired shift standingly removes one zone of three</td>
           </tr>
           <tr>
             <td>Long-lived connections</td>
@@ -444,6 +526,8 @@ verified_claims:
       <li><a href="https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.html" target="_blank" rel="noopener">Zonal autoshift in ARC &#8212; that AWS starts an autoshift on its own internal telemetry of an Availability Zone impairment, that ARC does not inspect the health of individual resources and may therefore shift traffic for resources not experiencing impact, that practice runs are required, weekly, and about 30 minutes for a single resource, that they test whether the application operates normally without one Availability Zone, that zonal autoshift works independently and does not wait for auto scaling actions to complete, the recommendations to pre-scale in all Availability Zones and to configure the auto scaling minimum capacity to survive the loss of one, that relying on auto scaling instead of pre-scaling can lengthen recovery, that autoshifts end when the zone recovers, and that traffic can continue to the shifted-away zone longer than expected</a></li>
       <li><a href="https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-shift.html" target="_blank" rel="noopener">Zonal shift in ARC &#8212; that all zonal shifts are temporary mitigations with an initial expiration from one minute up to three days (72 hours) which can be extended, that resources must be opted in, that you must prescale and ensure sufficient capacity before starting a shift, and that in specific scenarios a zonal shift does not shift traffic away from the Availability Zone</a></li>
       <li><a href="https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-shift.resource-types.html" target="_blank" rel="noopener">Supported resources &#8212; the resource types ARC supports for zonal shift and zonal autoshift, including Amazon EC2 Auto Scaling groups, Amazon EKS and both load balancer types with cross-zone load balancing enabled or disabled, that a resource must be active and fully provisioned, and that a zonal shift has no effect on a load balancer in a fail open state because zonal shift cannot force an Availability Zone to be unhealthy</a></li>
+      <li><a href="https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.considerations.html" target="_blank" rel="noopener">Best practices when you configure zonal autoshift &#8212; the five practice run outcomes and their definitions, that FAILED means at least one outcome alarm entered the ALARM state and INTERRUPTED means the run ended for some other reason, that CAPACITY_CHECK_FAILED reports a failed balanced-capacity check across Availability Zones, that at least one outcome alarm must be configured and that the operator is responsible for setting alarms appropriately, and the instruction to scale resource capacity in all configured Availability Zones before enabling zonal autoshift</a></li>
+      <li><a href="https://docs.aws.amazon.com/r53recovery/latest/dg/arc-zonal-autoshift.how-it-works.scheduled-practice-runs.html" target="_blank" rel="noopener">When ARC schedules, starts, and ends practice runs &#8212; that an interrupted run is recorded as INTERRUPTED rather than FAILED, that FAILED is set only when the outcome alarm enters the ALARM state, and the blocking constraints that stop a run starting or continuing, including an in-progress AWS Fault Injection Service experiment and a current AWS event in the Region</a></li>
       <li><a href="https://docs.aws.amazon.com/ebs/latest/userguide/ebs-multi-az-volumes.html" target="_blank" rel="noopener">Amazon EBS Multi-AZ volumes &#8212; further reading, and the other half of the boundary described in post #131, where Auto Scaling groups are on the unsupported list; no claims in this post are drawn from it</a></li>
       <li><a href="https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/rel_withstand_component_failures_static_stability.html" target="_blank" rel="noopener">Use static stability to prevent bimodal behavior &#8212; further reading on the principle behind the pre-scaling guidance, and the subject of the next post; no claims in this post are drawn from it</a></li>
       <li><a href="https://docs.aws.amazon.com/r53recovery/latest/dg/eventbridge-zonal-autoshift.html" target="_blank" rel="noopener">Using zonal autoshift with Amazon EventBridge &#8212; further reading on notifications for autoshifts and practice runs; no claims in this post are drawn from it</a></li>
