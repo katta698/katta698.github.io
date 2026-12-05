@@ -128,7 +128,7 @@ table. The five Aurora previews from the same day were covered by #94 and remain
 | --- | --- | --- | --- | --- |
 | Rename from AWS DevOps Agent, plus networking, AI workload ops, FinOps and architecture domains | Ops Agent | #95 | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-ops-agent-adds-domain-expertise/) |
 | Code change risk analysis GA - free through 2 February 2027, then per agent-second | Ops Agent | #95 | High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/ops-agent-code-change-analysis/) |
-| Well-Architected optimization integration - an AWS Support service, Business+ or Enterprise | Ops Agent | #95 | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/well-architected-optimization/) |
+| Well-Architected optimization integration - an AWS Support service, Business+ or Enterprise | Ops Agent | #95, #97 | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/well-architected-optimization/) |
 | Ops Agent for FinOps across an Organization - preview, N. Virginia only | Ops Agent | #95 | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-ops-agent-finops/) |
 | Ops Agent for networking - preview, 10 Regions | Ops Agent | #95 | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/announcing-AWS-ops-agent-for-networking-preview/) |
 | Constellations for cross-team incident response - a lead Agent Space engages members autonomously | Ops Agent | #95 | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-ops-agent-constellations/) |
@@ -166,7 +166,7 @@ AWS Ops Agent announcements.
 | Ops Agent for FinOps now works across an Organization - preview, N. Virginia only | Ops Agent | open | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-ops-agent-finops/) |
 | Constellations for cross-team incident response | Ops Agent | open | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-ops-agent-constellations/) |
 | Directed mitigation plans to speed up incident response | Ops Agent | open | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-ops-agent-directed-mitigation-plans/) |
-| Well-Architected optimization integration | Ops Agent | open | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/well-architected-optimization/) |
+| Well-Architected optimization integration | Ops Agent | #97 | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/well-architected-optimization/) |
 | Global Shared Delivery for deliverability across Regions | SES | open | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/amazon-ses-global-shared-delivery/) |
 
 **The rename worth noting:** AWS DevOps Agent is now AWS Ops Agent, and seven of the
@@ -1886,6 +1886,22 @@ AL2-based Java runtimes are supported only to 30 June 2027. Worth writing well
 before that date rather than after.
 
 ---
+
+## 5 December 2026 - Well-Architected optimization, covered by post #97
+
+Thin news day after re:Invent closed, so the pick came from the held Ops Agent
+block rather than from the day's feed. The Well-Architected optimization
+integration was covered in passing by #95 as one of seven Ops Agent items; #97
+is the dedicated post, written against the Support plans page and the Ops Agent
+user guide. The finding that makes it worth its own post is that it is "a service
+provided by AWS Support", included at no additional cost with Business+ and
+Enterprise - so the gate on it is a support contract rather than an IAM policy,
+and it returns IaC changes and SSM runbooks rather than findings.
+
+Weekly Intelligence #18 also published today, covering the 30 November - 4
+December news window: 61 announcements, nine dailies (#89-#97) drawn from it.
+The What's New feed held exactly 100 items reaching back only to 29 November,
+a one-day margin on the window, with no truncation warning.
 
 ## Standing candidates
 
