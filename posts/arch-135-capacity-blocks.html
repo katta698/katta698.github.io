@@ -1,0 +1,544 @@
+---
+title: "AWS Architecture Series #135 — Every block ends at 11:30 UTC"
+date: '2026-12-06T09:00:00'
+slug: aws-architecture-capacity-blocks-for-ml
+labels: [AWS, "AWS Architecture Series"]
+verified: '2026-12-06'
+problem: "Post #134 covered On-Demand Capacity Reservations, where a slot you pay for continuously sits waiting and your instances keep running after the reservation ends. A Capacity Block is the same idea with a clock attached, and almost every property inverts. The end is not a duration from your start: all Capacity Blocks end at 11:30AM UTC, and the termination process for the instances inside one begins at 11:00AM UTC on the final day. So the search returns one offering slightly shorter than you asked for and one slightly longer, because only the start can move. Payment is up front, cancellations are not allowed, Savings Plans and Reserved Instance discounts do not apply, there is no open matching at all - instances must specifically target the reservation ID - and the instances do not survive the end of the reservation: when a Capacity Block expires, Amazon EC2 terminates the instances running in it. The Auto Scaling guidance is to scale to zero more than 30 minutes before the end, which is a deadline rather than a recommendation."
+builds: "A reading of Capacity Blocks for ML as a product rather than as a longer reservation: what the fixed 11:30 UTC end does to the duration you actually get, the 30-minute forced termination window and the P6e-GB200 exception to it, how payment-pending can lose you a block you thought you had bought, the extension path and its own payment deadline, the three ways an Auto Scaling group reaches a block and what each gives up, and a property-by-property comparison against the On-Demand Capacity Reservation from post #134."
+verified_claims:
+  - claim: "Capacity Blocks end at 11:30AM Coordinated Universal Time (UTC)"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-using.html
+  - claim: "The termination process for instances running in a Capacity Block begins at 11:00AM Coordinated Universal Time (UTC) on the final day of the reservation"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-using.html
+  - claim: "Each Capacity Block can have up to 64 instances, and you can have up to 256 instances across Capacity Blocks"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-using.html
+  - claim: "The total number of instances that can be reserved in Capacity Blocks across all accounts in your AWS Organization can't exceed 256 instances on a particular date"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-using.html
+  - claim: "Capacity Block cancellations aren't allowed"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-using.html
+  - claim: "To use a Capacity Block, instances must specifically target the reservation ID"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-using.html
+  - claim: "Instances in a Capacity Block don't count against your On-Demand Instances limits"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-using.html
+  - claim: "Capacity Blocks do not support placement groups"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-using.html
+  - claim: "Capacity Blocks can be reserved with a start time up to 8 weeks in the future"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-using.html
+  - claim: "You can describe Capacity Block offerings that can start in as soon as 30 minutes"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-using.html
+  - claim: "For P6e-GB200 UltraServer Capacity Blocks, you must terminate your instances at least 60 minutes before the Capacity Block end time"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-using.html
+  - claim: "Instances that run inside a Capacity Block are automatically placed close together inside Amazon EC2 UltraClusters"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-using.html
+  - claim: "UltraServer Capacity Blocks can't be shared across AWS accounts or within your AWS Organization"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-using.html
+  - claim: "You must specify reservation durations in 1-day increments up to 14 days, and in 7-day increments up to 182 days"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-purchase.html
+  - claim: "All Capacity Blocks end at 11:30AM UTC, so the blocks starting on the same day will have durations that are the closest match to your desired duration"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-purchase.html
+  - claim: "One block will have a duration that is slightly less than your desired duration, while the other will have a duration slightly greater than your desired duration"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-purchase.html
+  - claim: "There is no predefined expiration time for the offering, but offerings are only available on a first-come, first-served basis"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-purchase.html
+  - claim: "You can specify up to 10 instance types in a single search"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-purchase.html
+  - claim: "If none of your instance type and Region combinations has matching capacity, the search returns no offerings"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-purchase.html
+  - claim: "The price of the Capacity Block is charged up front at the time the reservation is made"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-pricing-billing.html
+  - claim: "After you've reserved a Capacity Block, the price doesn't change"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-pricing-billing.html
+  - claim: "Savings Plans and Reserved Instance discounts don't apply to Capacity Blocks"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-pricing-billing.html
+  - claim: "If your payment can't be processed at least 5 minutes before your block start time, or within 12 hours (whichever comes first), your Capacity Block is released and the reservation state changes to payment-failed"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-pricing-billing.html
+  - claim: "When your Capacity Block reservation begins, you are billed based only on the operating system you use while your instances are running in the reservation"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-pricing-billing.html
+  - claim: "There is no additional charge for unused time"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-pricing-billing.html
+  - claim: "You can extend your Capacity Block by 1-day increments up to 14 days, and 7-day increments up to 182 days (26 weeks) total"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-extend.html
+  - claim: "Capacity Blocks can only be extended if there is sufficient capacity available to support them, which is not guaranteed"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-extend.html
+  - claim: "There is no limit to the number of extensions you can apply to a Capacity Block"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-extend.html
+  - claim: "If your payment can't be processed within 12 hours, or up to 35 minutes before the Capacity Block is scheduled to end (whichever comes first), your extension is not successful and the status changes to payment-failed"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-extend.html
+  - claim: "Your Capacity Block reservation will remain active and will be terminated on the original end date"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-extend.html
+  - claim: "Your instance can't launch in a subnet in a different Availability Zone from the Availability Zone where your Capacity Block is located"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-launch.html
+  - claim: "If you terminate an instance running in the Capacity Block before the reservation ends, you can launch a new instance in its place"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-launch.html
+  - claim: "When a Capacity Block expires or an interruptible Capacity Reservation is reclaimed, Amazon EC2 terminates the instances running in it"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/launch-template-capacity-blocks.html
+  - claim: "Scale in your Auto Scaling group to zero more than 30 minutes before the Capacity Block reservation end time"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/launch-template-capacity-blocks.html
+  - claim: "Amazon EC2 begins terminating any remaining instances 30 minutes before the end time"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/launch-template-capacity-blocks.html
+  - claim: "Launch-template-based targeting of Capacity Blocks or interruptible Capacity Reservations is not supported with mixed instances policies"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/launch-template-capacity-blocks.html
+  - claim: "Warm pools are not supported when your launch template targets a Capacity Block or an interruptible Capacity Reservation"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/launch-template-capacity-blocks.html
+  - claim: "A launch template can target only one Capacity Reservation type"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/launch-template-capacity-blocks.html
+  - claim: "Instances running in the reserved capacity continue to run uninterrupted"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-concepts.html
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">AWS Architecture Series &middot; #135 &middot; Reliability</div>
+  <h1 class="post-title">Every block ends at 11:30 UTC</h1>
+  <p class="post-subtitle">Post #134's reservation outlives your instances. This one takes them with it — on a wall-clock deadline you do not set, with the termination starting half an hour before the time you paid up to.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Dec 2026</span>
+    <span>AWS Well-Architected &middot; Reliability</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      Post #134 ended on the fourth capacity type a distribution segment can hold, and said it would get
+      its own post. The reason is not that Capacity Blocks for ML are more complicated than an On-Demand
+      Capacity Reservation. It is that almost every property of the ODCR inverts here, and the name does
+      not warn you.
+    </p>
+    <p>
+      The thing to understand first is not the price or the GPU types. It is the clock.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>The end is a fixed time of day, not a duration you chose</strong></div>
+      <div class="challenge-body">
+        <p>
+          You search for a block by saying how many instances you want and for how long, in
+          <em>&ldquo;1-day increments up to 14 days, and in 7-day increments up to 182 days&rdquo;</em>.
+          What comes back is not that duration. It is a block whose end is already decided:
+          <em>&ldquo;Capacity Blocks end at 11:30AM Coordinated Universal Time (UTC)&rdquo;</em>.
+        </p>
+        <p>
+          Every one of them. So the only variable the offering can move is the start, and the
+          documentation says what that does to your request:
+          <em>&ldquo;All Capacity Blocks end at 11:30AM UTC, so the blocks starting on the same day will
+          have durations that are the closest match to your desired duration&rdquo;</em> &mdash; and then,
+          precisely:
+          <em>&ldquo;One block will have a duration that is slightly less than your desired duration,
+          while the other will have a duration slightly greater than your desired duration.&rdquo;</em>
+        </p>
+        <p>
+          That is a different purchasing model from anything else in EC2 capacity. You are not buying N
+          days of a GPU. You are buying a window that terminates at a specific instant in UTC, and
+          choosing which side of your requested length to land on.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>The last 30 minutes are not yours</strong></div>
+      <div class="challenge-body">
+        <p>
+          The block ends at 11:30. Your instances do not get to 11:30:
+          <em>&ldquo;The termination process for instances running in a Capacity Block begins at 11:00AM
+          Coordinated Universal Time (UTC) on the final day of the reservation.&rdquo;</em>
+        </p>
+        <p>
+          The Auto Scaling documentation states the same boundary from the operator's side, and states it
+          as an instruction:
+          <em>&ldquo;Scale in your Auto Scaling group to zero more than 30 minutes before the Capacity
+          Block reservation end time&rdquo;</em>, because
+          <em>&ldquo;Amazon EC2 begins terminating any remaining instances 30 minutes before the end
+          time&rdquo;</em>.
+        </p>
+        <p>
+          The two quoted times are half an hour apart, so a block is half an hour shorter in practice than the
+          duration it is sold as. On a
+          one-day experiment that rounding is a nuisance. On a training run that checkpoints hourly, the
+          half hour decides whether the last checkpoint is written or thrown away, and it is the operator's
+          job to know which. One instance family moves the line further:
+          <em>&ldquo;For P6e-GB200 UltraServer Capacity Blocks, you must terminate your instances at least
+          60 minutes before the Capacity Block end time.&rdquo;</em>
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>Paid up front, and not cancellable</strong></div>
+      <div class="challenge-body">
+        <p>
+          <em>&ldquo;The price of the Capacity Block is charged up front at the time the reservation is
+          made&rdquo;</em>, and
+          <em>&ldquo;After you've reserved a Capacity Block, the price doesn't change.&rdquo;</em> Then the
+          sentence that makes the purchase a commitment rather than a configuration:
+          <em>&ldquo;Capacity Block cancellations aren't allowed&rdquo;</em>.
+        </p>
+        <p>
+          There is one way to lose a block you thought you had bought, and it is a billing failure rather
+          than a capacity failure:
+          <em>&ldquo;If your payment can't be processed at least 5 minutes before your block start time, or
+          within 12 hours (whichever comes first), your Capacity Block is released and the reservation
+          state changes to payment-failed&rdquo;</em>. A block purchased for a start 30 minutes away is a
+          block whose payment has 25 minutes to clear.
+        </p>
+        <p>
+          The usage charge on top is narrow:
+          <em>&ldquo;When your Capacity Block reservation begins, you are billed based only on the
+          operating system you use while your instances are running in the reservation&rdquo;</em>, and
+          <em>&ldquo;There is no additional charge for unused time.&rdquo;</em> The compute is already
+          paid for; idle time inside the block costs nothing extra.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <img src="/blog/assets/diagrams/arch-135-capacity-blocks.svg" alt="Diagram: how an Amazon EC2 Capacity Block for ML is bought, consumed and ended, and how it differs from an On-Demand Capacity Reservation. A search specifies up to 10 instance types in a single search, an instance count, and a duration in 1-day increments up to 14 days and in 7-day increments up to 182 days. If none of your instance type and Region combinations has matching capacity, the search returns no offerings. Offerings are ranked by earliest start date, there is no predefined expiration time for the offering but offerings are only available on a first-come first-served basis, and Capacity Blocks can be reserved with a start time up to 8 weeks in the future while you can describe Capacity Block offerings that can start in as soon as 30 minutes. Because all Capacity Blocks end at 11:30AM Coordinated Universal Time, the blocks starting on the same day will have durations that are the closest match to your desired duration: one block will have a duration that is slightly less than your desired duration, while the other will have a duration slightly greater than your desired duration. The price of the Capacity Block is charged up front at the time the reservation is made, after you have reserved a Capacity Block the price does not change, and Capacity Block cancellations are not allowed. The reservation is created in a payment-pending state, and if your payment cannot be processed at least 5 minutes before your block start time, or within 12 hours whichever comes first, your Capacity Block is released and the reservation state changes to payment-failed. When the reservation begins you are billed based only on the operating system you use while your instances are running in the reservation, there is no additional charge for unused time, and Savings Plans and Reserved Instance discounts do not apply to Capacity Blocks. To use a Capacity Block, instances must specifically target the reservation ID, so there is no open matching as there is for an On-Demand Capacity Reservation. Your instance cannot launch in a subnet in a different Availability Zone from the Availability Zone where your Capacity Block is located. Instances that run inside a Capacity Block are automatically placed close together inside Amazon EC2 UltraClusters, Capacity Blocks do not support placement groups, and instances in a Capacity Block do not count against your On-Demand Instances limits. If you terminate an instance running in the Capacity Block before the reservation ends, you can launch a new instance in its place. Each Capacity Block can have up to 64 instances, you can have up to 256 instances across Capacity Blocks, and the total number of instances that can be reserved in Capacity Blocks across all accounts in your AWS Organization cannot exceed 256 instances on a particular date. UltraServer Capacity Blocks cannot be shared across AWS accounts or within your AWS Organization. An Auto Scaling group reaches a Capacity Block by setting the instance market type to capacity-block on a launch template and the Capacity Reservation ID as the target, which is not supported with mixed instances policies, or through a distribution segment where capacity-block is one of the four target capacity types. Warm pools are not supported when your launch template targets a Capacity Block or an interruptible Capacity Reservation, and a launch template can target only one Capacity Reservation type. At the end, the termination process for instances running in a Capacity Block begins at 11:00AM Coordinated Universal Time on the final day of the reservation, Amazon EC2 begins terminating any remaining instances 30 minutes before the end time, and the Auto Scaling guidance is to scale in your Auto Scaling group to zero more than 30 minutes before the Capacity Block reservation end time. For P6e-GB200 UltraServer Capacity Blocks you must terminate your instances at least 60 minutes before the Capacity Block end time. When a Capacity Block expires or an interruptible Capacity Reservation is reclaimed, Amazon EC2 terminates the instances running in it, which is the opposite of an On-Demand Capacity Reservation where instances running in the reserved capacity continue to run uninterrupted. A block can be extended by 1-day increments up to 14 days and 7-day increments up to 182 days, that is 26 weeks, in total, with no limit to the number of extensions, but Capacity Blocks can only be extended if there is sufficient capacity available to support them, which is not guaranteed, and if the extension payment cannot be processed within 12 hours, or up to 35 minutes before the Capacity Block is scheduled to end whichever comes first, the extension is not successful and the Capacity Block reservation will remain active and will be terminated on the original end date.">
+
+    <h3>There is no open matching here at all</h3>
+    <p>
+      Post #134 spent its length on the consequences of open instance matching &mdash; a reservation that
+      any instance of the right shape may walk into. A Capacity Block has no equivalent:
+      <em>&ldquo;To use a Capacity Block, instances must specifically target the reservation ID&rdquo;</em>.
+    </p>
+    <p>
+      That removes the entire failure mode #134 was about. Nothing drifts into a block by accident, and
+      there is no matching-criteria column to audit. It also removes the convenience: every consumer has to
+      be told the reservation ID, which is why the Auto Scaling path below is a launch template change
+      rather than a preference. The zone constraint is still absolute &mdash;
+      <em>&ldquo;Your instance can't launch in a subnet in a different Availability Zone from the
+      Availability Zone where your Capacity Block is located&rdquo;</em>.
+    </p>
+    <p>
+      Two properties follow from the block being pre-paid rather than continuously billed.
+      <em>&ldquo;Instances in a Capacity Block don't count against your On-Demand Instances limits&rdquo;</em>,
+      where #134's reservations do count against them whether used or not. And
+      <em>&ldquo;Savings Plans and Reserved Instance discounts don't apply to Capacity Blocks&rdquo;</em>,
+      where for an ODCR they apply and land on instance usage first. A commitment discount cannot discount
+      a commitment that was already paid.
+    </p>
+
+    <h3>Placement is given to you, and cannot be asked for</h3>
+    <p>
+      <em>&ldquo;Instances that run inside a Capacity Block are automatically placed close together inside
+      Amazon EC2 UltraClusters&rdquo;</em> &mdash; which is the point of the product for distributed
+      training, and it is why the next sentence is not a gap:
+      <em>&ldquo;Capacity Blocks do not support placement groups.&rdquo;</em>
+    </p>
+    <p>
+      A cluster placement group is how you normally ask EC2 for physical proximity. Here the proximity is
+      a property of the block, so the mechanism for requesting it is removed rather than left as a
+      redundant option. If your launch tooling sets a placement group unconditionally, that is a template
+      change before the block starts, not a runtime surprise.
+    </p>
+
+    <h3>Three ways an Auto Scaling group reaches a block, and what each costs</h3>
+    <p>
+      Launch-template targeting sets <code>InstanceMarketOptions.MarketType</code> to
+      <code>capacity-block</code> and the reservation ID as the Capacity Reservation target. It carries
+      three restrictions worth knowing before you choose it:
+    </p>
+    <ul>
+      <li>
+        <em>&ldquo;Launch-template-based targeting of Capacity Blocks or interruptible Capacity
+        Reservations is not supported with mixed instances policies&rdquo;</em> &mdash; so a group that
+        blends instance types has to use distribution segments instead.
+      </li>
+      <li>
+        <em>&ldquo;Warm pools are not supported when your launch template targets a Capacity Block or an
+        interruptible Capacity Reservation&rdquo;</em>. Note the shape of that sentence, because post #134
+        carried the matching one for distribution segments: the warm pool restriction attaches to the
+        targeting mechanism, not to reserved capacity in general.
+      </li>
+      <li>
+        <em>&ldquo;A launch template can target only one Capacity Reservation type&rdquo;</em> &mdash;
+        which is the reason distribution segments exist.
+      </li>
+    </ul>
+    <p>
+      The segments path is #134's, with <code>capacity-block</code> as one of the four target capacity
+      types, and it is the one to use when a group mixes a block with ODCRs or On-Demand. The third path is
+      scheduled scaling, which the documentation recommends on its own merits: schedule the scale-out at
+      the reservation start and the scale-in before the end, so neither boundary depends on a human being
+      awake at 11:00 UTC.
+    </p>
+
+    <h3>Instances can be replaced inside the block, with a pause</h3>
+    <p>
+      A block is capacity, not a fixed set of instances:
+      <em>&ldquo;If you terminate an instance running in the Capacity Block before the reservation ends,
+      you can launch a new instance in its place.&rdquo;</em> The cost is that the slot does not free
+      instantly &mdash; the instance has to finish shutting down before the capacity shows as available
+      again, which matters if your retry logic launches immediately on failure.
+    </p>
+
+    <h3>Extensions exist, and are not a safety net</h3>
+    <p>
+      A block can grow: <em>&ldquo;You can extend your Capacity Block by 1-day increments up to 14 days,
+      and 7-day increments up to 182 days (26 weeks) total&rdquo;</em>, with
+      <em>&ldquo;There is no limit to the number of extensions you can apply to a Capacity Block&rdquo;</em>.
+    </p>
+    <p>
+      What it does not give you is certainty, and the documentation is direct about it:
+      <em>&ldquo;Capacity Blocks can only be extended if there is sufficient capacity available to support
+      them, which is not guaranteed.&rdquo;</em> An extension is a fresh purchase against whatever capacity
+      exists at that moment, so a training run that is behind schedule cannot assume it can buy more time.
+    </p>
+    <p>
+      The extension has its own payment deadline, and the failure is graceful rather than silent:
+      <em>&ldquo;If your payment can't be processed within 12 hours, or up to 35 minutes before the
+      Capacity Block is scheduled to end (whichever comes first), your extension is not successful and the
+      status changes to payment-failed&rdquo;</em>, and in that case
+      <em>&ldquo;Your Capacity Block reservation will remain active and will be terminated on the original
+      end date.&rdquo;</em> You keep what you bought; you do not keep what you tried to buy.
+    </p>
+
+    <h3>The ceiling is organisation-wide, and dated</h3>
+    <p>
+      <em>&ldquo;Each Capacity Block can have up to 64 instances, and you can have up to 256 instances
+      across Capacity Blocks&rdquo;</em> is the per-account limit. The one that catches platform teams is
+      the next level up:
+      <em>&ldquo;The total number of instances that can be reserved in Capacity Blocks across all accounts
+      in your AWS Organization can't exceed 256 instances on a particular date&rdquo;</em>.
+    </p>
+    <p>
+      Per date, across every account. So two teams in the same organisation planning independent 128-instance
+      runs for the same week are competing for one budget, and neither search will say so &mdash; a search
+      with no capacity simply returns nothing:
+      <em>&ldquo;If none of your instance type and Region combinations has matching capacity, the search
+      returns no offerings.&rdquo;</em> Sharing does not route around it either, and for one block type it
+      is not available at all:
+      <em>&ldquo;UltraServer Capacity Blocks can't be shared across AWS accounts or within your AWS
+      Organization.&rdquo;</em>
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+
+    <h3>A fixed end time is what makes the capacity sellable</h3>
+    <p>
+      The 11:30 UTC boundary reads as arbitrary until you look at it from the supply side. Accelerated
+      capacity is scarce and has to be handed from one customer to the next; if every block ended at a
+      time its buyer chose, the pool would fragment into windows nobody else could use. A single daily
+      boundary means every block released is a block another customer can start, and that is what lets the
+      search answer "when can I have 64 GPUs" with a real date rather than a queue position.
+    </p>
+    <p>
+      It also explains the odd search result. Returning one offering shorter and one longer than you asked
+      for is the honest answer when only the start can move, and it is better than silently rounding your
+      request in one direction.
+    </p>
+
+    <h3>Forced termination is the contract working, not failing</h3>
+    <p>
+      <em>&ldquo;When a Capacity Block expires or an interruptible Capacity Reservation is reclaimed,
+      Amazon EC2 terminates the instances running in it&rdquo;</em> is the sentence most likely to be read
+      as a hazard. It is the opposite: it is the reason the next customer's start time is trustworthy.
+      Post #134's ODCR lets instances
+      <em>&ldquo;continue to run uninterrupted&rdquo;</em> after the reservation ends, which is right for
+      a reservation you keep paying for and wrong for a slot somebody else has already bought.
+    </p>
+    <p>
+      The 30 minutes of advance termination is the same logic. It is not a grace period for you; it is the
+      handover window, which is why the Auto Scaling guidance phrases it as a deadline you scale in ahead
+      of rather than an event you react to.
+    </p>
+
+    <h3>No open matching is the right default for a pre-paid window</h3>
+    <p>
+      #134 argued that open matching is a defensible default for an ODCR, because an unused reservation you
+      are being billed for continuously should be absorbed by whatever can use it. A Capacity Block has no
+      such pressure &mdash; it is already paid for, and
+      <em>&ldquo;There is no additional charge for unused time&rdquo;</em> &mdash; so there is nothing to
+      be saved by letting arbitrary instances wander in, and a great deal to be lost if a batch job
+      occupies a GPU window a training run was waiting for. Requiring the reservation ID is the correct
+      trade for this product and the wrong one for the other.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+
+    <h3>Capacity Block against the On-Demand Capacity Reservation from #134</h3>
+    <p>
+      Nearly every row inverts, which is why the callout in #134 said this was a different product rather
+      than a longer reservation.
+    </p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Property</th><th>ODCR (#134)</th><th>Capacity Block (#135)</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Who may consume it</td>
+            <td>Open by default &mdash; any matching instance</td>
+            <td>Must target the reservation ID</td>
+          </tr>
+          <tr>
+            <td>When it ends</td>
+            <td>When you cancel it</td>
+            <td>11:30 UTC, fixed</td>
+          </tr>
+          <tr>
+            <td>Your instances at the end</td>
+            <td>Continue to run uninterrupted</td>
+            <td>Terminated, starting 30 minutes early</td>
+          </tr>
+          <tr>
+            <td>Payment</td>
+            <td>Per-second while provisioned</td>
+            <td>Up front, at purchase</td>
+          </tr>
+          <tr>
+            <td>Cancellable</td>
+            <td>Yes</td>
+            <td>No</td>
+          </tr>
+          <tr>
+            <td>Savings Plans and RI discounts</td>
+            <td>Apply, instance usage first</td>
+            <td>Do not apply</td>
+          </tr>
+          <tr>
+            <td>On-Demand instance limits</td>
+            <td>Count against them, used or not</td>
+            <td>Do not count</td>
+          </tr>
+          <tr>
+            <td>Placement groups</td>
+            <td>Supported</td>
+            <td>Not supported &mdash; UltraCluster placement is automatic</td>
+          </tr>
+          <tr>
+            <td>Auto Scaling path</td>
+            <td>Preference and target, or distribution segments</td>
+            <td>Launch template market type, or distribution segments</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Which product for a standby or failover</td>
+            <td>ODCR, not a block</td>
+            <td>A block terminates your instances on a schedule you do not control</td>
+          </tr>
+          <tr>
+            <td>Which product for a training run</td>
+            <td>Block, if the run fits a window</td>
+            <td>No charge for idle time inside it, and UltraCluster placement comes with it</td>
+          </tr>
+          <tr>
+            <td>Planning a duration</td>
+            <td>Request one day longer than the run needs</td>
+            <td>The end is pinned, so the offering lands slightly short or slightly long</td>
+          </tr>
+          <tr>
+            <td>End-of-block handling</td>
+            <td>Scheduled scale-in, plus a lifecycle hook</td>
+            <td>Termination begins 30 minutes before the end whether you are ready or not</td>
+          </tr>
+          <tr>
+            <td>Checkpointing cadence</td>
+            <td>Checkpoint on a clock, not on epochs</td>
+            <td>The deadline is wall-clock; epochs are not</td>
+          </tr>
+          <tr>
+            <td>Relying on an extension</td>
+            <td>Do not</td>
+            <td>Extension needs capacity that is explicitly not guaranteed</td>
+          </tr>
+          <tr>
+            <td>A group with a warm pool</td>
+            <td>It cannot target a block from its launch template</td>
+            <td>Warm pools are unsupported with that targeting path</td>
+          </tr>
+          <tr>
+            <td>Multi-team GPU planning</td>
+            <td>Coordinate dates at the organisation level</td>
+            <td>256 instances per date is an Organization-wide ceiling</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running before a block starts</h3>
+    <ul>
+      <li>
+        The payment path. A block bought for a start
+        <em>&ldquo;as soon as 30 minutes&rdquo;</em> away has minutes for its charge to clear, and a
+        declined card releases the capacity.
+      </li>
+      <li>
+        The launch template, for a placement group it sets unconditionally and for a
+        <code>$Latest</code> or <code>$Default</code> version reference &mdash; the guidance is to pin a
+        specific version for the life of the reservation.
+      </li>
+      <li>
+        The scale-in schedule against 11:00 UTC in <em>your</em> timezone, including whether that date
+        crosses a daylight-saving change locally. The boundary is UTC and does not move; your local
+        interpretation of it does.
+      </li>
+      <li>
+        Whether any other account in the organisation has a block on the same dates, before promising a
+        team a start date.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Five posts have now worked through what "reserved capacity" means, and this is the one where the word
+      reservation is doing the most damage. An On-Demand Capacity Reservation is a slot you hold
+      indefinitely and may accidentally share. A Capacity Block is a window you own exclusively and
+      certainly lose, at 11:30 UTC, with your instances going first.
+    </p>
+    <p>
+      Read against the ODCR, the design looks like scarcity shaping a product: capacity this contended is
+      more useful handed on than held open for a customer who might want it later, and every property here
+      points that way &mdash; fixed end, paid up front, not cancellable, no discount stacking, no drifting
+      in from outside. Every one of those is a worse property than the
+      ODCR equivalent considered alone, and together they are what makes a start date mean something.
+    </p>
+    <p>
+      The finding I would act on is the half hour. Everything else here is visible in the console when you
+      buy the block; the 11:00 UTC termination start is in the considerations list, and it is the
+      difference between a training run that checkpoints and one that does not.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Reliability &mdash; interruptible Capacity Reservations: the third capacity type in a distribution segment, what a two-minute reclamation notice obliges your application to do, and how reserved capacity you are not using becomes someone else's interruptible capacity.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-using.html" target="_blank" rel="noopener">Use Capacity Blocks for machine learning workloads &#8212; that Capacity Blocks end at 11:30AM UTC and the termination process begins at 11:00AM UTC on the final day, the UltraCluster placement, the 64-instance block limit and 256-instance account and Organization ceilings, that cancellations are not allowed, that instances must specifically target the reservation ID, that instances do not count against On-Demand Instance limits, that placement groups are not supported, the 8-week forward start window and 30-minute soonest start, the P6e-GB200 60-minute termination requirement, and that UltraServer Capacity Blocks cannot be shared</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-purchase.html" target="_blank" rel="noopener">Find and purchase Capacity Blocks &#8212; the 1-day and 7-day duration increments up to 182 days, that the fixed 11:30AM UTC end is why same-day offerings come back slightly shorter and slightly longer than the requested duration, the 10 instance types per search, that offerings have no predefined expiration but are first-come first-served, and that a search with no matching capacity returns no offerings</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-pricing-billing.html" target="_blank" rel="noopener">Capacity Blocks pricing and billing &#8212; that the price is charged up front at the time the reservation is made and does not change afterwards, the payment-pending to payment-failed window of 5 minutes before the start or 12 hours whichever comes first, that usage is billed only on the operating system while instances run, that there is no additional charge for unused time, and that Savings Plans and Reserved Instance discounts do not apply</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-extend.html" target="_blank" rel="noopener">Extend Capacity Blocks &#8212; the 1-day and 7-day extension increments up to 182 days or 26 weeks total, that there is no limit on the number of extensions, that extension depends on sufficient capacity which is not guaranteed, and the extension payment deadline of 12 hours or 35 minutes before the scheduled end after which the reservation is terminated on its original end date</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-blocks-launch.html" target="_blank" rel="noopener">Launch instances using Capacity Blocks &#8212; that an instance cannot launch in a subnet in a different Availability Zone from the Capacity Block, and that terminating an instance before the reservation ends lets you launch a new one in its place</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/launch-template-capacity-blocks.html" target="_blank" rel="noopener">Target Capacity Blocks or interruptible Capacity Reservations from a launch template &#8212; the capacity-block market type and reservation ID targeting, that Amazon EC2 terminates the instances running in a Capacity Block when it expires, the instruction to scale in to zero more than 30 minutes before the end and that termination of remaining instances begins 30 minutes before it, and that this targeting path supports neither mixed instances policies nor warm pools and can target only one Capacity Reservation type</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/use-distribution-segments.html" target="_blank" rel="noopener">Use Distribution Segments to target multiple Capacity Reservation types &#8212; further reading on the segments path covered in post #134, where capacity-block is one of the four target capacity types; no claims in this post are drawn from it</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-concepts.html" target="_blank" rel="noopener">Concepts for Amazon EC2 Capacity Reservations &#8212; that instances running in the reserved capacity continue to run uninterrupted when an On-Demand Capacity Reservation ends, which is the behaviour this post compares against; the rest of that page is covered in post #134</a></li>
+    </ul>
+  </div>
+
+</div>
