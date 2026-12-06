@@ -4,8 +4,8 @@ date: '2026-12-05T09:00:00'
 slug: aws-architecture-capacity-reservations
 labels: [AWS, "AWS Architecture Series"]
 verified: '2026-12-05'
-problem: "Three posts have ended at the same sentence: EC2 capacity is not guaranteed unless you reserve it. This is the mechanism those posts pointed at. A Capacity Reservation has two instance matching criteria, and the default one is open, which automatically matches all instances that have matching attributes - new and existing - without any additional configuration. The documentation says plainly that this could lead to unintentional capacity usage and prevent you from launching new instances for the full requested instance count. Targeted matching exists precisely to avoid that, and an Auto Scaling group reaches reserved capacity through distribution segments, which prioritise On-Demand Capacity Reservations, Capacity Blocks for ML, interruptible reservations and On-Demand in an order you choose. Three constraints decide whether that works: omitting on-demand from the list means instances fail to launch when reserved capacity is unavailable, warm pools are not supported with distribution segments, and removing a reservation type from the list terminates the instances of that type before any instance whose type is still in the list."
-builds: "A precise reading of the capacity mechanism the reliability posts assumed: what open and targeted matching actually do and why the default is the dangerous one, how an Auto Scaling group consumes reservations through distribution segments and what that costs in warm pools and Spot, the scale-in ordering, what the reservation is billed at whether or not you use it and how Savings Plans interact with it, and what a future-dated reservation commits you to."
+problem: "Three posts have ended at the same sentence: EC2 capacity is not guaranteed unless you reserve it. This is the mechanism those posts pointed at. A Capacity Reservation has two instance matching criteria, and the default one is open, which automatically matches all instances that have matching attributes - new and existing - without any additional configuration. The documentation says plainly that this could lead to unintentional capacity usage and prevent you from launching new instances for the full requested instance count. Targeted matching exists precisely to avoid that. An Auto Scaling group can consume reservations through a Capacity Reservation preference and target, or through distribution segments, which prioritise On-Demand Capacity Reservations, Capacity Blocks for ML, interruptible reservations and On-Demand in an order you choose. Three constraints decide whether the segments path works: omitting on-demand from the list means instances fail to launch when reserved capacity is unavailable, warm pools are not supported with distribution segments, and removing a reservation type from the list puts the instances of that type first in the termination order for the next scale-in rather than terminating them at the moment of the edit. And the consumption is not invisible: CUR 2.0 distinguishes a Used reservation from an Unused one."
+builds: "A precise reading of the capacity mechanism the reliability posts assumed: what open and targeted matching actually do and why the default is the dangerous one, how an Auto Scaling group consumes reservations through distribution segments and what that costs in warm pools and Spot, the scale-in ordering, what the reservation is billed at whether or not you use it, how that shows up in CUR 2.0 and how Savings Plans interact with it, and what a future-dated reservation commits you to."
 verified_claims:
   - claim: "Only instances that match these attributes can launch or run in the Capacity Reservation"
     source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-concepts.html
@@ -53,6 +53,14 @@ verified_claims:
     source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/use-distribution-segments.html
   - claim: "Warm pools are not supported with distribution segments"
     source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/use-distribution-segments.html
+  - claim: "In all migration scenarios, existing instances continue running"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/use-distribution-segments.html
+  - claim: "A Capacity Reservation preference and target on your Auto Scaling group"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/use-ec2-capacity-reservations.html
+  - claim: "Launched instances"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-reservations-pricing-billing.html
+  - claim: "Idle capacity"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-reservations-pricing-billing.html
   - claim: "Spot capacity is not supported as a target capacity type in distribution segments"
     source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/use-distribution-segments.html
   - claim: "you must create the Capacity Reservations that you want to consume and the Capacity Reservation Resource Group that contains them"
@@ -145,10 +153,18 @@ verified_claims:
         </p>
         <p>
           So the cost of standby capacity is one instance-equivalent per reserved slot, continuously,
-          whether anything occupies it. That is the honest price of the static stability #133 argued for,
-          and it is why open matching is financially invisible: a dev box quietly consuming your failover
-          reservation changes nothing on the bill. It changes only whether the capacity is there when you
-          fail over.
+          whether anything occupies it. That is the honest price of the static stability #133 argued for.
+        </p>
+        <p>
+          What it is not is invisible. The slot's own cost is equivalent either way, but the billing
+          records change, and Cost and Usage Report 2.0 names the difference: the
+          <code>capacity_reservation_capacity_reservation_status</code> column carries
+          <code>Used</code> against a <code>BoxUsage</code> line item for
+          <em>&ldquo;Launched instances&rdquo;</em> and <code>Unused</code> against
+          <code>UnusedBox</code> for <em>&ldquo;Idle capacity&rdquo;</em>. So a dev box occupying your
+          failover reservation is identifiable in the CUR &mdash; the slot flips from idle to used, and
+          total account charges move with it. What the bill will not do is flag it as a problem, because
+          a used reservation is the normal, intended state.
         </p>
       </div>
     </div>
@@ -179,7 +195,7 @@ verified_claims:
   <div class="section" id="architecture">
     <h2>Architecture</h2>
 
-    <img src="/blog/assets/diagrams/arch-134-capacity-reservations.svg" alt="Diagram: how an Amazon EC2 Auto Scaling group consumes On-Demand Capacity Reservations, and what the default matching criteria do. A Capacity Reservation is defined by Availability Zone, instance type, platform and tenancy, and only instances that match these attributes can launch or run in the Capacity Reservation. Instance matching criteria decide which of those instances actually consume it. Open, the default, automatically matches all instances that have matching attributes, and new and existing instances that have matching attributes automatically run in the Capacity Reservation without any additional configuration, which the documentation warns could lead to unintentional capacity usage. Targeted matching accepts only instances that explicitly target the reservation, and exists to help avoid unintentional reserved capacity usage. Billing is the same either way: Capacity Reservations are charged at the equivalent On-Demand rate whether you run instances in reserved capacity or not, an unused reservation shows up as unused reservation on the Amazon EC2 bill, and when an instance matching the attributes runs you just pay for the instance and nothing for the reservation. Billing discounts for Savings Plans and Regional Reserved Instances apply to Capacity Reservations and are preferentially applied to instance usage before covering unused Capacity Reservations, while billing discounts for zonal Reserved Instances do not apply. An Auto Scaling group reaches reserved capacity through distribution segments, which configure the group to consume multiple Capacity Reservation types: on-demand-capacity-reservation, capacity-block for Capacity Blocks for ML, interruptible-capacity-reservation, and on-demand. The order of the list determines how Auto Scaling distributes launched instances, and when a particular capacity type is unavailable Auto Scaling skips that type and moves on to the next one. If on-demand is omitted from the list, instances fail to launch when reserved capacity is unavailable, and if it is included it must be the last entry in the list. Auto Scaling currently supports only one distribution segment per Auto Scaling group, and the prerequisite is that the Capacity Reservations and a Capacity Reservation Resource Group containing them already exist. On scale in, Auto Scaling terminates instances in the opposite order of the target capacity types, so On-Demand instances go first and the highest-priority reservation-backed instances go last. If the distribution segments are updated to remove a reservation type, existing instances of that removed type are terminated before any instance whose type is still in the list, so a configuration change terminates running instances. Two capabilities are given up: warm pools are not supported with distribution segments, and Spot capacity is not supported as a target capacity type in distribution segments. Other limits are that Capacity Reservations do not ensure that a hibernated instance can resume after you try to start it, active and unused Capacity Reservations count toward On-Demand Instance limits, Capacity Reservations cannot be used with Dedicated Hosts, instances running in reserved capacity continue to run uninterrupted after a reservation ends, and instances targeting a reservation that are stopped cannot be restarted until their targeting preference is removed. A future-dated reservation can be requested between 5 and 120 days in advance with a recommendation to request at least 56 days, that is 8 weeks, ahead, is assessed typically within 5 days, carries a minimum commitment duration of 14 days for most instance types or 12 weeks for U and X instances, and enters the unsupported state if the request cannot be supported.">
+    <img src="/blog/assets/diagrams/arch-134-capacity-reservations.svg" alt="Diagram: how an Amazon EC2 Auto Scaling group consumes On-Demand Capacity Reservations, and what the default matching criteria do. A Capacity Reservation is defined by Availability Zone, instance type, platform and tenancy, and only instances that match these attributes can launch or run in the Capacity Reservation. Instance matching criteria decide which of those instances actually consume it. Open, the default, automatically matches all instances that have matching attributes, and new and existing instances that have matching attributes automatically run in the Capacity Reservation without any additional configuration, which the documentation warns could lead to unintentional capacity usage. Targeted matching accepts only instances that explicitly target the reservation, and exists to help avoid unintentional reserved capacity usage. The rate on the slot is the same either way: Capacity Reservations are charged at the equivalent On-Demand rate whether you run instances in reserved capacity or not, an unused reservation shows up as unused reservation on the Amazon EC2 bill, and when an instance matching the attributes runs you just pay for the instance and nothing for the reservation. The billing records do distinguish the two, so unintended consumption is identifiable rather than invisible: in Cost and Usage Report 2.0 the capacity reservation status column carries Used against a BoxUsage line item representing launched instances and Unused against UnusedBox representing idle capacity, and total account charges move with it. What the report cannot say is whether the instance occupying the slot is the one it was bought for. Billing discounts for Savings Plans and Regional Reserved Instances apply to Capacity Reservations and are preferentially applied to instance usage before covering unused Capacity Reservations, while billing discounts for zonal Reserved Instances do not apply. An Auto Scaling group can consume On-Demand Capacity Reservations through a Capacity Reservation preference and target without distribution segments. Distribution segments are the other path, and configure the group to consume multiple Capacity Reservation types: on-demand-capacity-reservation, capacity-block for Capacity Blocks for ML, interruptible-capacity-reservation, and on-demand. The order of the list determines how Auto Scaling distributes launched instances, and when a particular capacity type is unavailable Auto Scaling skips that type and moves on to the next one. If on-demand is omitted from the list, instances fail to launch when reserved capacity is unavailable, and if it is included it must be the last entry in the list. Auto Scaling currently supports only one distribution segment per Auto Scaling group, and the prerequisite is that the Capacity Reservations and a Capacity Reservation Resource Group containing them already exist. On scale in, Auto Scaling terminates instances in the opposite order of the target capacity types, so On-Demand instances go first and the highest-priority reservation-backed instances go last. If the distribution segments are updated to remove a reservation type, existing instances of that removed type are terminated before any instance whose type is still in the list, which sets the termination order for the next scale-in rather than terminating anything at the moment of the edit: in all migration scenarios existing instances continue running and new launches follow the updated configuration. Two capabilities are given up by choosing distribution segments: warm pools are not supported with distribution segments, and Spot capacity is not supported as a target capacity type in distribution segments. Both are limits on distribution segments rather than on Capacity Reservations, so a group that needs a warm pool can still consume On-Demand Capacity Reservations through a Capacity Reservation preference and target. Other limits are that Capacity Reservations do not ensure that a hibernated instance can resume after you try to start it, active and unused Capacity Reservations count toward On-Demand Instance limits, Capacity Reservations cannot be used with Dedicated Hosts, instances running in reserved capacity continue to run uninterrupted after a reservation ends, and instances targeting a reservation that are stopped cannot be restarted until their targeting preference is removed. A future-dated reservation can be requested between 5 and 120 days in advance with a recommendation to request at least 56 days, that is 8 weeks, ahead, is assessed typically within 5 days, carries a minimum commitment duration of 14 days for most instance types or 12 weeks for U and X instances, and enters the unsupported state if the request cannot be supported.">
 
     <h3>How an Auto Scaling group reaches reserved capacity</h3>
     <p>
@@ -237,11 +253,14 @@ verified_claims:
       and it composes with the termination policies from post #128 rather than replacing them.
     </p>
     <p>
-      One behaviour here is a foot-gun, though, and it is a configuration change rather than an incident:
+      Removing a type from the list changes that ordering rather than the running fleet. The
+      documentation puts it under scale-in behaviour:
       <em>&ldquo;existing instances of that removed type are terminated before any instance whose type is
-      still in the list&rdquo;</em>. Editing the list to drop a capacity type terminates the running
-      instances backed by it. That is an API call that ends instances, which is not what editing a policy
-      usually does.
+      still in the list&rdquo;</em> &mdash; so those instances move to the front of the termination queue
+      and go when the group next scales in. The edit itself is not a termination:
+      <em>&ldquo;In all migration scenarios, existing instances continue running. New launches follow the
+      updated configuration.&rdquo;</em> What to plan for is that the next scale-in lands
+      disproportionately on the capacity type you removed.
     </p>
 
     <h3>What you give up</h3>
@@ -251,9 +270,12 @@ verified_claims:
     </p>
     <ul>
       <li>
-        <em>&ldquo;Warm pools are not supported with distribution segments&rdquo;</em> &mdash; so the
-        pre-initialised instance pool and reserved capacity are mutually exclusive. Both exist to make
-        capacity available faster; you can have one.
+        <em>&ldquo;Warm pools are not supported with distribution segments&rdquo;</em> &mdash; so a warm
+        pool and <em>this</em> mechanism are mutually exclusive. That is a limit on distribution segments,
+        not on reserved capacity: a group that needs a warm pool can still consume On-Demand Capacity
+        Reservations through <em>&ldquo;A Capacity Reservation preference and target on your Auto Scaling
+        group&rdquo;</em>. What you give up by choosing that path is the priority ordering across
+        reservation types.
       </li>
       <li>
         <em>&ldquo;Spot capacity is not supported as a target capacity type in distribution
@@ -350,7 +372,7 @@ verified_claims:
           <tr>
             <td>Matching criteria for a failover reservation</td>
             <td><strong>Targeted</strong>, always</td>
-            <td>Open matches existing instances automatically, with no bill signal</td>
+            <td>Open matches existing instances automatically; CUR 2.0 shows the slot as used, but not that it is the wrong instance</td>
           </tr>
           <tr>
             <td>Matching criteria for general fleet capacity</td>
@@ -364,13 +386,13 @@ verified_claims:
           </tr>
           <tr>
             <td>Warm pools</td>
-            <td>Choose one: warm pool or distribution segments</td>
-            <td>Not supported together</td>
+            <td>Choose one: warm pool or distribution segments &mdash; reservations remain available either way</td>
+            <td>Warm pools are unsupported with segments, not with ODCRs</td>
           </tr>
           <tr>
             <td>Editing the capacity type list</td>
-            <td>Treat as a change that terminates instances</td>
-            <td>Removed types are terminated first</td>
+            <td>Expect the next scale-in to fall on the removed type</td>
+            <td>Existing instances keep running; removed types are terminated first when the group scales in</td>
           </tr>
           <tr>
             <td>Existing zonal Reserved Instances</td>
@@ -395,14 +417,16 @@ verified_claims:
     <ul>
       <li>
         Every reservation created for a failover or standby, checked for open matching. If it is open,
-        something may already be sitting in it, and the bill will not tell you.
+        something may already be sitting in it. CUR 2.0's
+        <code>capacity_reservation_capacity_reservation_status</code> column tells you whether the slot is
+        used; it cannot tell you whether the instance using it is the one you bought it for.
       </li>
       <li>
         Reservations against your On-Demand instance quota, since unused ones consume it.
       </li>
       <li>
-        Any group that has both a warm pool and an expectation of reserved capacity &mdash; that
-        combination does not exist.
+        Any group that has both a warm pool and distribution segments &mdash; that combination does not
+        exist. A warm pool alongside a Capacity Reservation preference and target does.
       </li>
       <li>
         Zonal Reserved Instances held alongside Capacity Reservations for the same instance shape and zone.
@@ -415,16 +439,20 @@ verified_claims:
     <p>
       Four posts have now converged on the same idea from different directions. A multi-AZ volume needs an
       instance waiting in the standby zone. An autoshift will not wait for a scaling action. Static
-      stability says the capacity must be there before the event. All three depend on a reservation, and a
-      reservation turns out to be a slot of a given shape in a given zone, billed continuously, that by
-      default any matching instance may occupy.
+      stability says the capacity must be there before the event. None of the three requires a Capacity
+      Reservation as such &mdash; compute that is already running satisfies all of them, and for a
+      warm standby that is the more common answer. A reservation is what gives capacity assurance when the
+      recovery depends on <em>launching</em> instances you are not already paying to run, and it turns out
+      to be a slot of a given shape in a given zone, billed continuously, that by default any matching
+      instance may occupy.
     </p>
     <p>
       That last clause is the one worth carrying. The reliability argument in #133 assumed the capacity
       would be present when needed. Open matching is the mechanism by which it quietly is not &mdash; not
-      through a failure, not through a misconfiguration anyone would notice, and with no change to the
-      bill, because the charge is the same whether the slot holds your standby database or a batch job that
-      happens to be the same instance type.
+      through a failure and not through a misconfiguration anyone would notice. The slot costs the same
+      whether it holds your standby database or a batch job of the same instance type, so nothing in the
+      total invites a second look, and the CUR reports the reservation as used, which is exactly what it
+      reports when the right instance is in it.
     </p>
     <p>
       The finding I would act on is a one-line check: list your Capacity Reservations and look at the
@@ -442,8 +470,9 @@ verified_claims:
     <h2>Official AWS Reference</h2>
     <ul>
       <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-concepts.html" target="_blank" rel="noopener">Concepts for Amazon EC2 Capacity Reservations &#8212; the four reservation attributes and that only matching instances can launch or run in the reservation, the open and targeted instance matching criteria including that open automatically matches new and existing instances with no additional configuration and that targeted helps avoid unintentional reserved capacity usage, that instances continue to run uninterrupted after a reservation ends while stopped instances targeting it cannot restart, and the future-dated request window, assessment time, unsupported state and minimum commitment durations</a></li>
-      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/use-distribution-segments.html" target="_blank" rel="noopener">Use Distribution Segments to target multiple Capacity Reservation types &#8212; that distribution segments configure an Auto Scaling group to consume multiple Capacity Reservation types, the four target capacity types and that list order determines distribution with skipping when a type is unavailable, that omitting on-demand makes launches fail when reserved capacity is unavailable and that it must otherwise be last, the single-segment limit, the Capacity Reservation Resource Group prerequisite, the reverse scale-in ordering, that removing a type terminates its instances first, and that warm pools and Spot capacity are not supported</a></li>
-      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-reservations-pricing-billing.html" target="_blank" rel="noopener">Capacity Reservation pricing and billing &#8212; that reservations are charged at the equivalent On-Demand rate whether or not instances run in them, that an unused reservation appears as unused reservation on the bill, that a matching running instance is billed as the instance with nothing for the reservation, and that Savings Plans and Regional Reserved Instance discounts apply and are preferentially applied to instance usage while zonal Reserved Instance discounts do not apply</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/use-distribution-segments.html" target="_blank" rel="noopener">Use Distribution Segments to target multiple Capacity Reservation types &#8212; that distribution segments configure an Auto Scaling group to consume multiple Capacity Reservation types, the four target capacity types and that list order determines distribution with skipping when a type is unavailable, that omitting on-demand makes launches fail when reserved capacity is unavailable and that it must otherwise be last, the single-segment limit, the Capacity Reservation Resource Group prerequisite, the reverse scale-in ordering, that removing a type puts its instances first in the scale-in termination order while existing instances continue running, and that warm pools and Spot capacity are not supported with distribution segments</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/use-ec2-capacity-reservations.html" target="_blank" rel="noopener">Use Capacity Reservations in an Auto Scaling group &#8212; that an Auto Scaling group consumes On-Demand Capacity Reservations through a Capacity Reservation preference and target, with distribution segments being the separate path for mixing reservation types with priority ordering</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-reservations-pricing-billing.html" target="_blank" rel="noopener">Capacity Reservation pricing and billing &#8212; that reservations are charged at the equivalent On-Demand rate whether or not instances run in them, that an unused reservation appears as unused reservation on the bill, that a matching running instance is billed as the instance with nothing for the reservation, that Savings Plans and Regional Reserved Instance discounts apply and are preferentially applied to instance usage while zonal Reserved Instance discounts do not apply, and that Cost and Usage Report 2.0 records a reservation as Used against a BoxUsage line item for launched instances and Unused against UnusedBox for idle capacity</a></li>
       <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-capacity-reservations.html" target="_blank" rel="noopener">Reserve compute capacity with EC2 On-Demand Capacity Reservations &#8212; that reservations do not ensure a hibernated instance can resume, that active and unused reservations count toward On-Demand instance limits, and that reservations cannot be used with Dedicated Hosts</a></li>
       <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/create-cr-group.html" target="_blank" rel="noopener">Capacity Reservation Resource Groups &#8212; further reading on the resource group a distribution segment targets; no claims in this post are drawn from it</a></li>
       <li><a href="https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/rel_withstand_component_failures_static_stability.html" target="_blank" rel="noopener">REL11-BP05 Use static stability to prevent bimodal behavior &#8212; further reading, the guidance this capacity sits underneath, covered in post #133; no claims in this post are drawn from it</a></li>
