@@ -1188,7 +1188,7 @@ CHATGPT_MARKERS = [
 # At 3 the series label evicted the most specific tag, and the Kubernetes pill
 # disappeared entirely because its only three posts were all in the series.
 MAX_TAGS = 4
-CATEGORY_ORDER = ["All", "AWS Architecture Series", "Azure Architecture Series", "GCP Architecture Series", "AWS Weekly Lab", "Azure Weekly Lab", "GCP Weekly Lab", "AWS Daily Intelligence", "AWS Weekly Intelligence", "Azure Weekly Intelligence", "GCP Weekly Intelligence", "30 Days of AWS Terraform", "AWS", "Azure", "GCP", "Terraform", "Databases & Ops", "Kubernetes", "GitOps", "AI", "Tech", "Career", "Health", "Life"]
+CATEGORY_ORDER = ["All", "AWS Architecture Series", "Azure Architecture Series", "GCP Architecture Series", "AWS Weekly Lab", "Azure Weekly Lab", "GCP Weekly Lab", "Observability Series", "AWS Daily Intelligence", "AWS Weekly Intelligence", "Azure Weekly Intelligence", "GCP Weekly Intelligence", "30 Days of AWS Terraform", "AWS", "Azure", "GCP", "Terraform", "Databases & Ops", "Kubernetes", "GitOps", "AI", "Tech", "Career", "Health", "Life"]
 
 NAV_SVG = """<svg width="30" height="30" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg">
   <rect width="80" height="80" rx="16" fill="#11140F"/>
@@ -2522,6 +2522,7 @@ CLOUD_BY_LABEL = [
 # as one palette rather than a cloud family plus some other colours. Order
 # matters: the first match wins, so the more specific label is listed first.
 TOPIC_BY_LABEL = [
+    ("Observability Series", "topic topic-obs"),
     ("30 Days of AWS Terraform", "topic topic-tf30"),
     ("Terraform", "topic topic-terraform"),
     ("GitOps", "topic topic-gitops"),
@@ -3403,6 +3404,20 @@ def build_index_page(posts, page_posts=None, page=1, total_pages=1):
                            p["title"]))
         for p in sorted(gcpweekly_posts, key=_gcpweekly_num, reverse=True)[:3]
     ]
+    # Observability Series. Cross-cloud, so it takes a topic accent rather than
+    # a cloud one; titled "Observability Series #N - ...", numbered like weekly.
+    obs_posts = [p for p in posts if "Observability Series" in p["tags"]]
+
+    def _obs_num(p):
+        m = _re.search(r'#(\d+)', p["title"])
+        return int(m.group(1)) if m else 0
+
+    _obs_feed = [
+        _feed_item(p, _obs_num(p) or None,
+                   _re.sub(r'^Observability Series\s*#\d+\s*[-–—]\s*', '',
+                           p["title"]))
+        for p in sorted(obs_posts, key=_obs_num, reverse=True)[:3]
+    ]
     _all_feed = [_feed_item(p) for p in posts[:3]]
 
     feed_data_json = json.dumps({
@@ -3426,6 +3441,8 @@ def build_index_page(posts, page_posts=None, page=1, total_pages=1):
                      "href": "/blog/?tag=azure+weekly+intelligence"},
         "gcpweekly": {"items": _gcpweekly_feed, "count": len(gcpweekly_posts),
                       "href": "/blog/?tag=gcp+weekly+intelligence"},
+        "obs":    {"items": _obs_feed,    "count": len(obs_posts),
+                   "href": "/blog/?tag=observability+series"},
         "all":    {"items": _all_feed,    "count": len(posts), "href": "/blog/"},
     })
 
@@ -4061,14 +4078,15 @@ document.documentElement.setAttribute('data-palette',p);}})();</script>
         ['weekly','AWS Wk',  'aws',   'AWS Weekly Intelligence — everything AWS shipped that week, ranked, in one place'],
         ['azweekly','Az Wk', 'azure', 'Azure Weekly Intelligence — everything Azure shipped that week, ranked, in one place'],
         ['gcpweekly','GCP Wk','gcp',  'GCP Weekly Intelligence — everything Google Cloud shipped that week, ranked, in one place'],
+        ['obs','Observability','obs', 'Observability Series - one telemetry and incident-response capability proven end to end, with the evidence'],
         ['all','All',        '',      'Every post, newest first, across all series and topics']
       ];
       /* The accents, duplicated from blog.css because this runs before any
          stylesheet variable is readable on an arbitrary element. Same values;
          if they change there, change them here. */
-      var CLOUD_ACCENT = {{aws:'#C4A484', azure:'#5B7B9A', gcp:'#8A9A5B'}};
+      var CLOUD_ACCENT = {{aws:'#C4A484', azure:'#5B7B9A', gcp:'#8A9A5B', obs:'#5E9E99'}};
       var CLOUD_TINT   = {{aws:'rgba(196,164,132,.12)', azure:'rgba(91,123,154,.14)',
-                          gcp:'rgba(138,154,91,.14)'}};
+                          gcp:'rgba(138,154,91,.14)', obs:'rgba(94,158,153,.14)'}};
       function tabCloud(k){{
         for(var i=0;i<TABS.length;i++) if(TABS[i][0]===k) return TABS[i][2];
         return '';
@@ -4615,6 +4633,7 @@ def main():
         _series_entry("AWS Weekly Lab", "AWS Weekly Lab", "aws+weekly+lab", total=52),
         _series_entry("Azure Weekly Lab", "Azure Weekly Lab", "azure+weekly+lab", total=52),
         _series_entry("GCP Weekly Lab", "GCP Weekly Lab", "gcp+weekly+lab", total=52),
+        _series_entry("Observability Series", "Observability", "observability+series"),
         _series_entry("AWS Daily Intelligence", "AWS Daily", "aws+daily+intelligence"),
         _series_entry("AWS Weekly Intelligence", "AWS Weekly", "aws+weekly+intelligence"),
         # Azure and GCP weekly were publishing but absent from this list, so the
