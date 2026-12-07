@@ -2,7 +2,7 @@
  *
  * GENERATED FILE — do not edit sw.js at the repo root. Edit
  * scripts/sw.template.js and re-run scripts/sync_blog.py, which stamps
- * e1091c66 with the same content hash of blog.css that cache-busts
+ * 526b0a4a with the same content hash of blog.css that cache-busts
  * the stylesheet. A CSS change therefore invalidates the whole cache
  * automatically; there is no version constant anyone has to remember to bump.
  *
@@ -27,7 +27,7 @@
  * the background, bounding staleness to one page load regardless of the token.
  */
 
-const VERSION = 'e1091c66';
+const VERSION = '526b0a4a';
 const JS_VERSION = '514a9365';
 const CACHE = 'jk-site-' + VERSION;
 const OFFLINE_URL = '/offline.html';

@@ -1,486 +1,596 @@
 ---
-title: "Observability Series #1 — The agent opened its own investigation, correlated two vendors and wrote the RCA; the one thing it never did was fix anything"
+title: "AWS DevOps Agent in Practice: Cross-Account Incident Investigation, RCA and Human-Controlled Actions"
 date: '2026-12-07T09:00:00'
 slug: observability-ops-agent-autonomous-investigations
 labels: ["Observability Series", "AWS", "AI"]
 verified: '2026-12-07'
 verified_claims:
-  - claim: "Deploying the entire hub-and-spoke, workload, StackSet and every integration cost $0.61 on the day it went in - below the pre-existing daily baseline. Five investigations and roughly ten chats cost $20.39."
+  - claim: "Investigation 2 ran unattended for 286 seconds and produced 114 journal records; investigation 1 ran for 665 seconds and produced 133. Both are measured from the first to the last record timestamp in the agent's own investigation journal."
     source: https://github.com/katta698/AWS-Platform-Engineering-Lab/blob/main/observability/01-ops-agent-autonomous-investigations/docs/LAB_REPORT.md
-  - claim: "Cost Explorer takes roughly 24 hours to settle; a same-day figure is a floor, not a total. One day read $12.71 six hours in and settled at $16.65."
+  - claim: "The agent read three accounts in one investigation. The spoke account appears 330 times in the transcript, the hub 17 times and the DR target 4 times."
     source: https://github.com/katta698/AWS-Platform-Engineering-Lab/blob/main/observability/01-ops-agent-autonomous-investigations/docs/LAB_REPORT.md
-  - claim: "The CloudWatch Omni credit offsets OpenTelemetry ingestion only. Storage, queries and centralization copies are not covered, and reading existing CloudWatch data through the dataset integration is not ingestion."
-    source: https://aws.amazon.com/cloudwatch/pricing/
-  - claim: "RegisterService and AssociateService are separate calls. Registering the Datadog MCP capability provider leaves it showing as not connected until it is also associated with the agent space."
-    source: https://github.com/katta698/AWS-Platform-Engineering-Lab/blob/main/observability/01-ops-agent-autonomous-investigations/docs/TROUBLESHOOTING_LOG.md
-  - claim: "The AWS console renders the account ID inside a closed shadow root, which no injected redaction script can reach; it had to be covered with an overlay element instead."
-    source: https://github.com/katta698/AWS-Platform-Engineering-Lab/blob/main/observability/01-ops-agent-autonomous-investigations/docs/TROUBLESHOOTING_LOG.md
-  - claim: "AIDevOpsChannelAccessPolicy does not exist. Creating the role required for bidirectional Teams chat fails with NoSuchEntity, so that capability cannot currently be configured."
-    source: https://github.com/katta698/AWS-Platform-Engineering-Lab/blob/main/observability/01-ops-agent-autonomous-investigations/docs/AWS_SUPPORT_CASE.md
-  - claim: "Organization-scoped observabilityadmin operations fail silently while their account-scoped equivalents succeed on the first call."
-    source: https://github.com/katta698/AWS-Platform-Engineering-Lab/blob/main/observability/01-ops-agent-autonomous-investigations/docs/AWS_SUPPORT_CASE.md
-  - claim: "A CloudWatch alarm cannot reach an agent space on its own. EventBridge plus a bridge Lambda is required, and the webhook payload must carry eventType, incidentId, action and priority or the event is accepted with HTTP 200 and no investigation is created."
+  - claim: "Every root-cause finding is independently verifiable against the deployed source: write_capacity = 1 with no autoscaling resource, a fault injector sending exactly five malformed messages, a 90-second queue visibility timeout, and a consumer that raises ValueError on a poison pill."
+    source: https://github.com/katta698/AWS-Platform-Engineering-Lab/blob/main/observability/01-ops-agent-autonomous-investigations/terraform/environments/dev/workload/main.tf
+  - claim: "Datadog was registered and associated as an MCP capability provider but was not queried during either investigation. Its AWS integration forwards CloudWatch and CloudTrail data, so it would not have been an independent telemetry source."
+    source: https://github.com/katta698/AWS-Platform-Engineering-Lab/blob/main/observability/01-ops-agent-autonomous-investigations/docs/LAB_REPORT.md
+  - claim: "The approval is recorded in CloudTrail as UpdateApprovalAction with singleUse true and argumentPins on the tool's arguments, attributed to a source identity rather than to the agent's role alone."
+    source: https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp_control-access_monitor.html
+  - claim: "Both cross-account spoke roles pin aws:SourceAccount and aws:SourceArn to the agent space, which is the documented mitigation for the confused deputy problem."
+    source: https://docs.aws.amazon.com/IAM/latest/UserGuide/confused-deputy.html
+  - claim: "The elevated spoke role deliberately does not use AIDevOpsAgentActionsPolicy. Its mutations are gated on the resource tag ops-agent-managed=true, and sqs:PurgeQueue is further restricted to queue names ending in -dlq."
+    source: https://github.com/katta698/AWS-Platform-Engineering-Lab/blob/main/observability/01-ops-agent-autonomous-investigations/stacksets/devops-agent-spoke-roles.yaml
+  - claim: "A CloudWatch alarm cannot invoke an agent space directly. EventBridge plus a bridge Lambda is required, and the webhook payload must carry eventType, incidentId, action and priority or the request returns HTTP 200 and creates no investigation."
     source: https://github.com/katta698/AWS-Platform-Engineering-Lab/blob/main/observability/01-ops-agent-autonomous-investigations/lambda/alarm_bridge/handler.py
-  - claim: "A DynamoDB throttle test produced zero throttles because roughly 300 seconds of banked burst capacity absorbed the load; it only throttled once item size and concurrency were raised."
-    source: https://github.com/katta698/AWS-Platform-Engineering-Lab/blob/main/observability/01-ops-agent-autonomous-investigations/docs/TROUBLESHOOTING_LOG.md
-problem: "Everyone demonstrating an operations agent shows the investigation and stops there. The interesting question is not whether it can read logs across accounts - it can - but whether anything it concludes is ever allowed to change infrastructure, and who is named when it does."
-builds: "An ephemeral three-account lab in which a CloudWatch alarm triggers an agent investigation with no human in the loop, the agent cross-checks CloudWatch against Datadog, opens its own ServiceNow incident and writes the RCA, and a directed action runs only behind a single-use approval that CloudTrail attributes to a named human. Plus the third of it that did not work, and why."
+  - claim: "Deployment cost $0.61 on the day everything went in. Agent usage totalled $20.39 across five investigations and roughly ten chat sessions, so a per-investigation figure cannot be isolated from this data."
+    source: https://aws.amazon.com/cloudwatch/pricing/
+  - claim: "CloudWatch Omni reads OpenTelemetry data. The lab's workload was not instrumented, so the service map and most dashboards stayed empty."
+    source: https://aws.amazon.com/cloudwatch/pricing/
+problem: "An operations agent that investigates an incident is easy to demonstrate and hard to evaluate. The question that decides whether it belongs in production is not whether it can read logs across accounts, but whether anything it concludes is ever allowed to change infrastructure, and who is named when it does."
+builds: "A three-account lab in which a CloudWatch alarm starts an agent investigation with no human involved, the agent reads across account boundaries and produces a root cause that can be independently verified against the deployed source, and every write is gated behind a single-use, argument-pinned approval attributed to a named human. Includes the third of the lab that did not work, and the claim from the first version of this article that the evidence did not support."
 ---
 
 <div id="jk-post">
 
 <div class="post-header">
   <div class="post-eyebrow">Observability Series · #1</div>
-  <h1 class="post-title">The agent opened its own investigation, correlated two vendors and wrote the RCA; the one thing it never did was fix anything</h1>
-  <p class="post-subtitle">A three-account lab, 147 screenshots, 64 logged failures and roughly $21 — and an honest account of the third of it that did not work.</p>
+  <h1 class="post-title">AWS DevOps Agent in practice: cross-account investigation, RCA, and who is allowed to change anything</h1>
+  <p class="post-subtitle">An agent investigated a real incident across three AWS accounts in under five minutes and reached a root cause I can prove was correct. It never changed a single piece of infrastructure — and that turns out to be the more interesting half.</p>
+</div>
+
+<dl class="obs-brief">
+  <div><dt>Question</dt><dd>Can AWS DevOps Agent investigate an incident across accounts, find the root cause and document it, while a human keeps control of every action?</dd></div>
+  <div><dt>Answer</dt><dd><strong>Investigation: yes.</strong> 4m 46s unattended, across three accounts, with a verifiably correct root cause. <strong>Remediation: not demonstrated.</strong> The only action ever executed was writing to a ticket.</dd></div>
+  <div><dt>AWS services</dt><dd>CloudWatch (alarms, logs, metrics) · EventBridge · Lambda · SQS · DynamoDB · CloudTrail · IAM and STS · Organizations · AWS DevOps Agent</dd></div>
+  <div><dt>Also integrated</dt><dd>ServiceNow · Microsoft Teams · Datadog (registered, but not used by the agent — see below)</dd></div>
+  <div><dt>Cost</dt><dd>$0.61 to deploy. $20.39 of agent usage across five investigations and about ten chats.</dd></div>
+  <div><dt>Scope</dt><dd>Three accounts, one workload, two investigations. Nothing here validates enterprise-scale behaviour.</dd></div>
+</dl>
+
+<div class="toc">
+<h3>In This Post</h3>
+<ol>
+<li><a href="#problem">The problem this is trying to solve</a></li>
+<li><a href="#what-it-is">What AWS DevOps Agent is, and what it is not</a></li>
+<li><a href="#architecture">Architecture</a></li>
+<li><a href="#walkthrough">The incident, end to end</a></li>
+<li><a href="#rca-correct">Why the root cause was correct</a></li>
+<li><a href="#security">Cross-account access, approvals and attribution</a></li>
+<li><a href="#results">What was proven, and what was not</a></li>
+<li><a href="#cost">Cost, and what it would mean at 500 accounts</a></li>
+<li><a href="#production">Production readiness gaps</a></li>
+<li><a href="#learnings">What I would do differently</a></li>
+<li><a href="#repo">Repository and references</a></li>
+</ol>
 </div>
 
 <div class="section">
-<h2>The Claim</h2>
+<h2 id="problem">The problem this is trying to solve</h2>
 
-<p>I wanted one falsifiable thing: <strong>at 02:14, with nobody awake, can an alarm cause an agent to investigate across accounts, reach a correct conclusion, record it where the on-call engineer will find it, and then change something only with a named human's consent?</strong></p>
+<p>At 02:14 an alarm fires. Someone wakes up and spends the next forty minutes doing work that is almost entirely mechanical: open the alarm, find the failing component, switch to the account that owns it, read the logs, check whether anything changed recently, look at the metrics either side of the failure, decide whether this is a cause or a symptom, and write it down somewhere the morning shift will find it.</p>
 
-<p>Most of that is true. One part of it is not, and it is the part every vendor slide implies. The agent never fixed anything. The only action it ever executed was <em>writing to a ticket</em>.</p>
+<p>None of that is judgement. The judgement is at the end — what to do about it — and the engineer reaches it tired, having spent most of their awake time on retrieval.</p>
 
-<p>That distinction is the whole post. Everything below is evidenced, including the failures.</p>
+<p>That split is the whole argument for an operations agent. Not "replace the engineer", but "do the retrieval, and have the findings waiting".</p>
+
+<h3>Traditional versus agent-assisted</h3>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Step</th><th>On-call today</th><th>With the agent</th></tr></thead>
+<tbody>
+<tr><td>Notice</td><td>Paged by the alarm</td><td>Same alarm, routed to the agent as well</td></tr>
+<tr><td>Gather evidence</td><td>Manual, per account, several consoles</td><td>Autonomous, cross-account, read-only</td></tr>
+<tr><td>Correlate</td><td>Manual, by memory and browser tabs</td><td>Autonomous</td></tr>
+<tr><td>Root cause</td><td>Manual</td><td>Proposed, with its evidence attached</td></tr>
+<tr><td>Record it</td><td>Manual, often after the fact</td><td>Drafted; written on approval</td></tr>
+<tr><td><strong>Decide and act</strong></td><td><strong>Human</strong></td><td><strong>Human</strong></td></tr>
+</tbody>
+</table>
 </div>
 
-<div class="section">
-<h2>Verdict</h2>
-
-<ul class="obs-verdict">
-  <li class="ok">Autonomous investigation from an alarm</li>
-  <li class="ok">Cross-account reads, no per-account login</li>
-  <li class="ok">Datadog ↔ CloudWatch correlation</li>
-  <li class="ok">Agent-created ServiceNow incident + RCA</li>
-  <li class="ok">Approval gate with CloudTrail attribution</li>
-  <li class="ok">Teams delivery to the on-call channel</li>
-  <li class="part">CloudWatch Omni — account scope only</li>
-  <li class="no">Infrastructure remediation executed</li>
-  <li class="no">Bidirectional Teams chat</li>
-</ul>
+<p>The bottom row does not move. That is the design — and in this lab it was also the limit.</p>
 
 <div class="callout">
-<p><strong>Read the verdict strip as the summary.</strong> Six capabilities proved out, one proved out only at account scope, and two did not work at all — one of which is an AWS-side bug nobody can currently work around.</p>
+<p><strong>When this is the wrong tool.</strong> If the failure mode is known and the fix is deterministic — restart on OOM, scale on queue depth — write an SSM document or a Step Functions workflow. Those are cheaper, faster and testable. An agent earns its cost on the <em>unfamiliar</em> incident, where the expensive part is working out what happened.</p>
 </div>
 </div>
 
 <div class="section">
-<h2>02:14 — What Actually Happened</h2>
+<h2 id="what-it-is">What AWS DevOps Agent is, and what it is not</h2>
 
-<p>A Lambda in a spoke account starts failing. Messages pile into a dead-letter queue. A CloudWatch alarm fires.</p>
+<p>It is a managed agent that you give an <em>agent space</em>: a scope containing the accounts it may read, the integrations it may call, and the approvals it must obtain. Incidents reach it through a webhook. It investigates, writes findings into a journal, and proposes actions it cannot take unaided.</p>
 
-<p>Here is the first thing worth knowing, because it is not in any quickstart: <strong>a CloudWatch alarm cannot reach an agent space on its own.</strong> There is no native target for it. The alarm goes to EventBridge, EventBridge invokes a small bridge Lambda, and that Lambda reshapes the alarm into the agent's incident schema and POSTs it to the space webhook.</p>
+<p>It is not a monitoring product. It has no telemetry of its own. Everything it knows it reads from services you already run, which makes the distinction from the tools around it worth stating plainly.</p>
 
-<p>The schema matters more than it should. Miss <code>eventType</code>, <code>incidentId</code>, <code>action</code> or <code>priority</code> and the webhook returns <strong>HTTP 200 and does nothing</strong> — the response body explains why, very quietly. I lost an hour to a successful request that created no investigation.</p>
+<div class="table-scroll">
+<table>
+<thead><tr><th></th><th>What it does</th><th>Role in this lab</th></tr></thead>
+<tbody>
+<tr><td><strong>CloudWatch</strong></td><td>Collects and stores metrics, logs and alarms</td><td>The telemetry the agent read, and the alarm that started it</td></tr>
+<tr><td><strong>CloudWatch Omni</strong></td><td>Natural-language querying over OpenTelemetry data</td><td>Deployed, largely empty — the workload was never instrumented</td></tr>
+<tr><td><strong>Datadog</strong></td><td>Third-party observability</td><td>Registered as an MCP capability provider; not used by the agent</td></tr>
+<tr><td><strong>DevOps Agent</strong></td><td>Reads the above, reasons, proposes, asks permission</td><td>The subject of this lab</td></tr>
+</tbody>
+</table>
+</div>
 
-<figure class="obs-fig">
-  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/11-opsagent-add-webhook-dialog.png" alt="The Ops Agent console showing the required webhook data schema with eventType, incidentId, action and priority fields">
-  <figcaption><b>The schema, stated plainly by the console.</b> <code>eventType</code>, <code>incidentId</code>, <code>action</code>, <code>priority</code>. Miss one and you get HTTP 200 and silence.</figcaption>
-</figure>
-
-<figure class="obs-fig">
-  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/172-teams-auto-triggered.png" alt="Teams channel showing an investigation that was triggered automatically by a CloudWatch alarm, with no human involvement">
-  <figcaption><b>No human in this loop.</b> The alarm fired, the bridge Lambda posted, the agent opened its own investigation and the card arrived in Teams. This is the claim, working.</figcaption>
-</figure>
-
-<p>Getting the fault to happen at all was its own lesson. My first DynamoDB throttle test produced <strong>zero throttles</strong> — roughly 300 seconds of banked burst capacity quietly absorbed everything I threw at it. Real throttles needed larger items and genuine concurrency.</p>
-
-<figure class="obs-fig">
-  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/55-cloudwatch-alarm-dlq.png" alt="CloudWatch alarm for the dead-letter queue in ALARM state with its metric graph">
-  <figcaption><b>The alarm that starts everything.</b> Getting the fault to fire at all took work: a first DynamoDB throttle test produced zero throttles because roughly 300 seconds of banked burst capacity absorbed it.</figcaption>
-</figure>
+<div class="callout amber">
+<p><strong>A correction to the first version of this article.</strong> I originally wrote that the agent cross-checked Datadog against CloudWatch and that "the numbers cross-validated exactly". Reviewing the investigation journals, that is not what happened. The agent never queried Datadog during either investigation — every mention of Datadog in the transcripts is either CloudTrail noise from <code>DatadogAWSIntegration</code> polling AWS APIs, which the agent explicitly dismissed as unrelated, or a skill document describing the integration. The correlation I remembered came from a separate chat session.</p>
+<p>It would not have been independent corroboration either. Datadog's AWS integration forwards CloudWatch Logs and CloudTrail events into Datadog, so both views share an origin. Two dashboards reading the same source and agreeing with each other proves nothing. I have left this correction in the article rather than quietly deleting the claim.</p>
+</div>
 </div>
 
 <div class="section">
-<h2>Architecture</h2>
+<h2 id="architecture">Architecture</h2>
+
+<p>Conceptually this is six stages, and only the last one changes anything:</p>
 
 <div class="obs-diagram">
-<svg viewBox="0 0 1020 650" xmlns="http://www.w3.org/2000/svg" role="img"
-           aria-label="A failing AWS Lambda function fills an Amazon SQS dead-letter queue in a spoke account. An Amazon CloudWatch alarm fires, an Amazon EventBridge rule invokes a bridge Lambda function, and that opens an investigation in the Ops Agent space in the hub account. The agent reads CloudWatch logs and metrics and queries Datadog through an MCP capability provider, then writes an incident and RCA to ServiceNow and posts findings to a Microsoft Teams channel. A directed action runs only after a named human approves it, and AWS CloudTrail records that person through sts:SetSourceIdentity."
+<!--diagram:conceptual-->
+<svg viewBox="0 0 1020 250" xmlns="http://www.w3.org/2000/svg" role="img"
+           aria-label="Conceptual flow: an infrastructure failure raises a monitoring alarm, which starts an agent investigation. The agent produces a root cause analysis, records it in incident management, and a human decides what action to take."
            style="width:100%;height:auto;background:#fff;border:1px solid #e6e8eb;border-radius:8px">
-        <rect width="1020" height="650" fill="#ffffff"/>
+        <rect width="1020" height="250" fill="#ffffff"/>
         <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5A6B7B"/></marker></defs>
-        <rect x="14" y="14" width="992" height="528" rx="2" fill="none" stroke="#232F3E" stroke-width="2"/>
+        <rect x="20" y="80" width="146" height="64" rx="6" fill="#fff" stroke="#D13212" stroke-width="1.8"/>
+        <text x="32" y="102" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">Infrastructure</text>
+        <text x="32" y="118" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">fails</text>
+        <rect x="186" y="80" width="146" height="64" rx="6" fill="#fff" stroke="#D5DBDB" stroke-width="1.4"/>
+        <text x="198" y="102" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">Monitoring</text>
+        <text x="198" y="118" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">raises an alarm</text>
+        <path d="M164 112 L182 112" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
+        <rect x="352" y="80" width="146" height="64" rx="6" fill="#fff" stroke="#D5DBDB" stroke-width="1.4"/>
+        <text x="364" y="102" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">Agent</text>
+        <text x="364" y="118" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">investigates, read-only</text>
+        <path d="M330 112 L348 112" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
+        <rect x="518" y="80" width="146" height="64" rx="6" fill="#fff" stroke="#D5DBDB" stroke-width="1.4"/>
+        <text x="530" y="102" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">Root cause</text>
+        <text x="530" y="118" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">evidence and analysis</text>
+        <path d="M496 112 L514 112" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
+        <rect x="684" y="80" width="146" height="64" rx="6" fill="#fff" stroke="#D5DBDB" stroke-width="1.4"/>
+        <text x="696" y="102" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">Incident record</text>
+        <text x="696" y="118" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">ServiceNow, Teams</text>
+        <path d="M662 112 L680 112" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
+        <rect x="850" y="80" width="146" height="64" rx="6" fill="#fff" stroke="#1A7F37" stroke-width="1.8"/>
+        <text x="862" y="102" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">Human</text>
+        <text x="862" y="118" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">decides the action</text>
+        <path d="M828 112 L846 112" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
+        <text x="20" y="190" text-anchor="start" font-family="Arial,sans-serif" font-size="12" font-weight="400" fill="#687078">Everything left of the human is read-only. No infrastructure changed at any point in this lab.</text>
+      </svg>
+<!--/diagram:conceptual-->
+</div>
+<p class="obs-diagcap">Everything left of the human is read-only. That is a property of how the IAM roles were built, not a promise about the agent's behaviour.</p>
+
+<p>What was actually deployed: three accounts, two of which matter. A spoke carries the workload and two cross-account roles. A hub carries the agent space, the EventBridge rule and the bridge Lambda.</p>
+
+<div class="obs-diagram">
+<!--diagram:technical-->
+<svg viewBox="0 0 1020 640" xmlns="http://www.w3.org/2000/svg" role="img"
+           aria-label="Technical architecture. In the spoke account a Lambda function fails and fills an SQS dead-letter queue, and a CloudWatch alarm fires. In the hub account an EventBridge rule invokes a bridge Lambda that posts to the agent space webhook. The agent assumes two separate cross-account roles in the spoke, one read-only and one for approved actions, both constrained by SourceAccount and SourceArn. It writes to ServiceNow and Microsoft Teams. Datadog is registered as an MCP capability provider but was not queried during the investigations."
+           style="width:100%;height:auto;background:#fff;border:1px solid #e6e8eb;border-radius:8px">
+        <rect width="1020" height="640" fill="#ffffff"/>
+        <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5A6B7B"/></marker></defs>
+        <rect x="14" y="14" width="992" height="486" rx="2" fill="none" stroke="#232F3E" stroke-width="2"/>
         <rect x="14" y="14" width="34" height="30" fill="#232F3E"/>
         <text x="21" y="34" font-family="Arial,sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">aws</text>
         <text x="58" y="34" font-family="Arial,sans-serif" font-size="13" fill="#232F3E">AWS Cloud</text>
-        <rect x="40" y="56" width="288" height="172" rx="2" fill="none" stroke="#5A6B7B" stroke-width="1.5"/>
-        <text x="52" y="76" font-family="Arial,sans-serif" font-size="12" font-weight="600" fill="#5A6B7B">Spoke account - workload</text>
-        <g transform="translate(68,100) scale(0.55000)"><g id="Icon-Architecture/64/Arch_AWS-Lambda_64" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
+        <rect x="36" y="52" width="300" height="252" rx="2" fill="none" stroke="#5A6B7B" stroke-width="1.5"/>
+        <text x="48" y="72" font-family="Arial,sans-serif" font-size="12" font-weight="600" fill="#5A6B7B">Spoke account - workload</text>
+        <g transform="translate(60,92) scale(0.50000)"><g id="Icon-Architecture/64/Arch_AWS-Lambda_64" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
         <g id="Icon-Architecture-BG/64/Compute" fill="#ED7100">
             <rect id="Rectangle" x="0" y="0" width="80" height="80"></rect>
         </g>
         <path d="M28.0075352,66 L15.5907274,66 L29.3235885,37.296 L35.5460249,50.106 L28.0075352,66 Z M30.2196674,34.553 C30.0512768,34.208 29.7004629,33.989 29.3175745,33.989 L29.3145676,33.989 C28.9286723,33.99 28.5778583,34.211 28.4124746,34.558 L13.097944,66.569 C12.9495999,66.879 12.9706487,67.243 13.1550766,67.534 C13.3374998,67.824 13.6582439,68 14.0020416,68 L28.6420072,68 C29.0299071,68 29.3817234,67.777 29.5481094,67.428 L37.563706,50.528 C37.693006,50.254 37.6920037,49.937 37.5586944,49.665 L30.2196674,34.553 Z M64.9953491,66 L52.6587274,66 L32.866809,24.57 C32.7014253,24.222 32.3486067,24 31.9617091,24 L23.8899822,24 L23.8990031,14 L39.7197081,14 L59.4204149,55.429 C59.5857986,55.777 59.9386172,56 60.3255148,56 L64.9953491,56 L64.9953491,66 Z M65.9976745,54 L60.9599868,54 L41.25928,12.571 C41.0938963,12.223 40.7410777,12 40.3531778,12 L22.89768,12 C22.3453987,12 21.8963569,12.447 21.8953545,12.999 L21.884329,24.999 C21.884329,25.265 21.9885708,25.519 22.1780103,25.707 C22.3654452,25.895 22.6200358,26 22.8866544,26 L31.3292417,26 L51.1221625,67.43 C51.2885485,67.778 51.6393624,68 52.02626,68 L65.9976745,68 C66.5519605,68 67,67.552 67,67 L67,55 C67,54.448 66.5519605,54 65.9976745,54 L65.9976745,54 Z" id="AWS-Lambda_Icon_64_Squid" fill="#FFFFFF"></path>
     </g></g>
-        <text x="90" y="160" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" fill="#232F3E">AWS Lambda</text>
-        <text x="90" y="175" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">dlq-validator fails</text>
-        <path d="M124 122 L204 122" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
-        <circle cx="164" cy="92" r="11" fill="#232F3E"/>
-        <text x="164" y="96" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">1</text>
-        <g transform="translate(212,100) scale(0.55000)"><g id="Icon-Architecture/64/Arch_Amazon-Simple-Queue-Service_64" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
+        <text x="80" y="148" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" fill="#232F3E">AWS Lambda</text>
+        <text x="80" y="163" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">dlq-validator</text>
+        <path d="M112 112 L188 112" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
+        <circle cx="150" cy="84" r="11" fill="#232F3E"/>
+        <text x="150" y="88" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">1</text>
+        <g transform="translate(196,92) scale(0.50000)"><g id="Icon-Architecture/64/Arch_Amazon-Simple-Queue-Service_64" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
         <g id="Icon-Architecture-BG/64/Application-Integration" fill="#E7157B">
             <rect id="Rectangle" x="0" y="0" width="80" height="80"></rect>
         </g>
         <path d="M28.7169966,43.6876756 L31.7189265,40.721826 C31.9070474,40.5359011 32.0131156,40.2833614 32.0141233,40.019885 C32.0151169,39.7564086 31.9100493,39.5028747 31.722929,39.3159556 L28.7209992,36.3163014 L27.3020871,37.7181948 L28.5899149,39.0057494 L24.0089701,39.0057494 L24.0089701,40.9942506 L28.6059252,40.9942506 L27.3060896,42.2778282 L28.7169966,43.6876756 Z M51.627725,43.7781524 L55.630298,40.793412 C55.8804589,40.6054986 56.0295547,40.3112004 56.0295547,39.9990057 C56.0295547,39.6858168 55.8804589,39.3905244 55.6292974,39.202611 L51.6267243,36.2218476 L50.4259524,37.8126486 L52.0269816,39.0057494 L48.0244085,39.0057494 L48.0244085,40.9942506 L52.025981,40.9942506 L50.4249518,42.1873514 L51.627725,43.7781524 Z M35.2081695,40 C35.2081695,42.1107941 34.8429347,44.1012839 34.160496,45.8332685 C35.9606533,45.14127 37.9909585,44.7952708 40.0192624,44.7952708 C42.0475663,44.7952708 44.0778715,45.14127 45.8770281,45.8332685 C45.19559,44.1012839 44.8303552,42.1107941 44.8303552,40 C44.8303552,37.8892059 45.19559,35.8997104 45.8770281,34.1667315 C42.2777142,35.5497341 37.7608105,35.5497341 34.160496,34.1667315 C34.8429347,35.8997104 35.2081695,37.8892059 35.2081695,40 L35.2081695,40 Z M30.3060182,49.6511909 C30.1108927,49.4573121 30.0128297,49.2027839 30.0128297,48.9482557 C30.0128297,48.6937276 30.1108927,48.4391994 30.3060182,48.2453205 C32.1221857,46.4407556 33.206883,43.3575844 33.206883,40 C33.206883,36.6424156 32.1221857,33.5592444 30.3060182,31.7546795 C30.1108927,31.5608006 30.0128297,31.3062724 30.0128297,31.0517443 C30.0128297,30.7972161 30.1108927,30.5426879 30.3060182,30.3488091 C30.6972697,29.9600571 31.3296762,29.9600571 31.7209277,30.3488091 C35.5984204,34.2015303 44.4401044,34.2015303 48.317597,30.3488091 C48.7088485,29.9600571 49.3412551,29.9600571 49.7325066,30.3488091 C49.927632,30.5426879 50.0256951,30.7972161 50.0256951,31.0517443 C50.0256951,31.3062724 49.927632,31.5608006 49.7325066,31.7546795 C47.9163391,33.5592444 46.8316418,36.6424156 46.8316418,40 C46.8316418,43.3575844 47.9163391,46.4407556 49.7325066,48.2453205 C49.927632,48.4391994 50.0256951,48.6937276 50.0256951,48.9482557 C50.0256951,49.2027839 49.927632,49.4573121 49.7325066,49.6511909 C49.5373812,49.8450698 49.2812165,49.9425064 49.0250518,49.9425064 C48.7688871,49.9425064 48.5127225,49.8450698 48.317597,49.6511909 C44.4401044,45.7984697 35.5984204,45.7984697 31.7209277,49.6511909 C31.3296762,50.0399429 30.6972697,50.0399429 30.3060182,49.6511909 L30.3060182,49.6511909 Z M66.0009649,40.0049713 C66.0009649,39.0783297 65.6377314,38.2073661 64.9783075,37.5521549 C64.2978701,36.8750702 63.403295,36.5380193 62.5097205,36.5380193 C61.6161461,36.5380193 60.721571,36.8750702 60.0411336,37.5521549 C58.6792581,38.9043358 58.6792581,41.1046125 60.0411336,42.4577876 C61.4020084,43.8099684 63.6154313,43.8109627 64.9783075,42.4577876 C65.6377314,41.8025764 66.0009649,40.9316128 66.0009649,40.0049713 L66.0009649,40.0049713 Z M66.3932171,43.863658 C65.3225288,44.9275062 63.916625,45.4594303 62.5097205,45.4594303 C61.1028161,45.4594303 59.6969123,44.9275062 58.626224,43.863658 C56.4838468,41.7359616 56.4838468,38.2739809 58.626224,36.1462845 C60.7686012,34.0165997 64.2528411,34.0185882 66.3932171,36.1462845 C68.5355943,38.2739809 68.5355943,41.7359616 66.3932171,43.863658 L66.3932171,43.863658 Z M20.9800229,40.027839 C20.9800229,39.1011974 20.6167894,38.2302339 19.9573654,37.5750227 C19.2979415,36.9198115 18.421378,36.5588985 17.4887785,36.5588985 C16.5571796,36.5588985 15.6806161,36.9198115 15.0201916,37.5750227 C14.3607676,38.2302339 13.9985348,39.1011974 13.9985348,40.027839 C13.9985348,40.9534864 14.3607676,41.8244499 15.0201916,42.4806553 C16.34004,43.7900834 18.6385176,43.7900834 19.9573654,42.4806553 C20.6167894,41.8244499 20.9800229,40.9534864 20.9800229,40.027839 L20.9800229,40.027839 Z M21.372275,43.8865257 C20.3015867,44.9503739 18.8956829,45.482298 17.4887785,45.482298 C16.0828747,45.482298 14.6769709,44.9503739 13.605282,43.8865257 C11.464906,41.7588294 11.464906,38.2968487 13.605282,36.1691523 C15.7476592,34.0414559 19.2308984,34.0414559 21.372275,36.1691523 C23.5136516,38.2968487 23.5136516,41.7588294 21.372275,43.8865257 L21.372275,43.8865257 Z M54.8958259,54.856093 C50.901258,58.8261358 45.5888428,61.0114987 39.9392109,61.0114987 C34.2875777,61.0114987 28.9761632,58.8261358 24.9815953,54.856093 C22.241834,52.134829 20.7338646,48.8826352 19.9513616,46.6346345 L18.0601458,47.2848744 C18.9116932,49.730731 20.5577514,53.273246 23.5666857,56.2619634 C27.9394968,60.607833 33.7532342,63 39.9392109,63 C46.124187,63 51.9379244,60.607833 56.3107355,56.2619634 C58.8373597,53.7534691 60.8496533,50.563913 61.9793796,47.2818917 L60.0861625,46.6376173 C59.0534987,49.6382657 57.2103138,52.5573856 54.8958259,54.856093 L54.8958259,54.856093 Z M19.9503609,33.3663597 L18.0611465,32.7141313 C19.2719248,29.2501621 21.229183,26.0606061 23.5726896,23.7330653 C27.9434994,19.3911728 33.7552355,17 39.9392109,17 C46.1231863,17 51.9349225,19.3911728 56.3047316,23.7330653 C58.7713173,26.1838931 60.8396469,29.4569662 61.9773783,32.7141313 L60.0881638,33.3663597 C59.0444929,30.3836078 57.1502752,27.3849479 54.889822,25.1389357 C50.898256,21.1718757 45.5878422,18.9885013 39.9392109,18.9885013 C34.289579,18.9885013 28.9801658,21.1718757 24.9875992,25.1389357 C22.8542277,27.2596723 21.0650775,30.181775 19.9503609,33.3663597 L19.9503609,33.3663597 Z" id="AWS-Simple-Queue-Service_Icon_64_Squid" fill="#FFFFFF"></path>
     </g></g>
-        <text x="234" y="160" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" fill="#232F3E">Amazon SQS</text>
-        <text x="234" y="175" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">dead-letter queue</text>
-        <rect x="350" y="56" width="634" height="462" rx="2" fill="none" stroke="#5A6B7B" stroke-width="1.5"/>
-        <text x="362" y="76" font-family="Arial,sans-serif" font-size="12" font-weight="600" fill="#5A6B7B">Hub account - Ops Agent</text>
-        <g transform="translate(382,100) scale(0.55000)"><g id="Icon-Architecture/64/Arch_Amazon-CloudWatch_64" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
+        <text x="216" y="148" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" fill="#232F3E">Amazon SQS</text>
+        <text x="216" y="163" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">dead-letter queue</text>
+        <g transform="translate(60,208) scale(0.50000)"><g id="Icon-Architecture/64/Arch_Amazon-DynamoDB_64" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
+        <g id="Icon-Architecture-BG/64/Database" fill="#C925D1">
+            <rect id="Rectangle" x="0" y="0" width="80" height="80"></rect>
+        </g>
+        <path d="M52.0859525,54.8502506 C48.7479569,57.5490338 41.7449661,58.9752927 35.0439749,58.9752927 C28.3419838,58.9752927 21.336993,57.548042 17.9999974,54.8492588 L17.9999974,60.284515 L18.0009974,60.284515 C18.0009974,62.9952002 24.9999974,66.0163299 35.0439749,66.0163299 C45.0799617,66.0163299 52.0749525,62.9991676 52.0859525,60.290466 L52.0859525,54.8502506 Z M52.0869525,44.522272 L54.0869499,44.5113618 L54.0869499,44.522272 C54.0869499,45.7303271 53.4819507,46.8580436 52.3039522,47.8905439 C53.7319503,49.147199 54.0869499,50.3800499 54.0869499,51.257824 C54.0869499,51.263775 54.0859499,51.2687342 54.0859499,51.2746852 L54.0859499,60.284515 L54.0869499,60.284515 C54.0869499,65.2952658 44.2749628,68 35.0439749,68 C25.8349871,68 16.0499999,65.3071678 16.003,60.3192292 C16.003,60.31427 16,60.3093109 16,60.3043517 L16,51.2548485 C16,51.2528648 16.002,51.2498893 16.002,51.2469138 C16.005,50.3691398 16.3609995,49.1412479 17.7869976,47.8875684 C16.3699995,46.6358725 16.01,45.4149236 16.001,44.5440924 L16.002,44.5440924 C16.002,44.540125 16,44.5371495 16,44.5331822 L16,35.483679 C16,35.4807035 16.002,35.477728 16.002,35.4747525 C16.005,34.5969784 16.3619995,33.3690866 17.7879976,32.1173908 C16.3699995,30.8647031 16.01,29.6427623 16.001,28.7729229 L16.002,28.7729229 C16.002,28.7689556 16,28.7649882 16,28.7610209 L16,19.7125095 C16,19.709534 16.002,19.7065585 16.002,19.703583 C16.019,14.6997751 25.8199871,12 35.0439749,12 C40.2549681,12 45.2609615,12.8281823 48.7779569,14.2722941 L48.0129579,16.1052054 C44.7299622,14.7573015 40.0029684,13.9836701 35.0439749,13.9836701 C24.9999882,13.9836701 18.0009974,17.0047998 18.0009974,19.7174687 C18.0009974,22.4291458 24.9999882,25.4502754 35.0439749,25.4502754 C35.3149746,25.4532509 35.5799742,25.4502754 35.8479739,25.4403571 L35.9319738,27.4220435 C35.6359742,27.4339456 35.3399745,27.4339456 35.0439749,27.4339456 C28.3419838,27.4339456 21.336993,26.0066949 18,23.3079117 L18,28.7401923 L18.0009974,28.7401923 L18.0009974,28.7630046 C18.0109974,29.8034395 19.0779959,30.7119605 19.9719948,31.2892085 C22.6619912,33.0040913 27.4819849,34.1754485 32.8569778,34.4184481 L32.7659779,36.4001346 C27.3209851,36.1531677 22.5529914,35.0234675 19.4839954,33.2917235 C18.7279964,33.8570695 18.0009974,34.6217743 18.0009974,35.4886382 C18.0009974,38.2003153 24.9999882,41.2214449 35.0439749,41.2214449 C36.0289736,41.2214449 37.0069723,41.1887143 37.9519711,41.1232532 L38.0909709,43.1019642 C37.1009722,43.1704008 36.0749736,43.205115 35.0439749,43.205115 C28.3419838,43.205115 21.336993,41.7778644 18,39.0790811 L18,44.5113618 L18.0009974,44.5113618 C18.0109974,45.574609 19.0779959,46.4821381 19.9719948,47.060378 C23.0479907,49.0232196 28.8239831,50.2451604 35.0439749,50.2451604 L35.4839744,50.2451604 L35.4839744,52.2288305 L35.0439749,52.2288305 C28.7249832,52.2288305 22.9819908,51.0554896 19.4699954,49.0728113 C18.7179964,49.6371655 18.0009974,50.397903 18.0009974,51.257824 C18.0009974,53.9695011 24.9999882,56.9916225 35.0439749,56.9916225 C45.0799617,56.9916225 52.0749525,53.9744602 52.0859525,51.2647668 L52.0859525,51.2548485 L52.0859525,51.2538566 C52.0839525,50.391952 51.3639534,49.6312145 50.6099544,49.0668603 C50.1219551,49.3435823 49.5989558,49.6103859 49.0039566,49.8553692 L48.2379576,48.022458 C48.9639566,47.7239156 49.5939558,47.4015692 50.1109551,47.0623616 C51.0129539,46.4742034 52.0869525,45.5547723 52.0869525,44.522272 L52.0869525,44.522272 Z M60.6529412,30.0166841 L55.0489486,30.0166841 C54.717949,30.0166841 54.4069494,29.8540231 54.2219497,29.5822603 C54.0349499,29.3104975 53.99695,28.9643471 54.1189498,28.6598537 L57.5279453,20.1380068 L44.6189702,20.1380068 L38.6189702,32.0400276 L45.0009618,32.0400276 C45.3199614,32.0400276 45.619961,32.1917784 45.8089608,32.44668 C45.9959605,32.7025735 46.0509604,33.0308709 45.9539606,33.3333806 L40.2579681,51.089212 L60.6529412,30.0166841 Z M63.7219372,29.7121907 L38.7229701,55.539576 C38.5279703,55.7399267 38.2659707,55.8440694 38.000971,55.8440694 C37.8249713,55.8440694 37.6479715,55.7994368 37.4899717,55.7052124 C37.0899722,55.4691557 36.9069725,54.992083 37.0479723,54.5517083 L43.6339636,34.0236978 L37.0009724,34.0236978 C36.6539728,34.0236978 36.3329732,33.8461593 36.1499735,33.5535679 C35.9679737,33.2609766 35.9509737,32.8959813 36.1069735,32.5885124 L43.1069643,18.7028214 C43.2759641,18.3665893 43.6219636,18.1543366 44.0009631,18.1543366 L59.0009434,18.1543366 C59.331943,18.1543366 59.6429425,18.3179894 59.8279423,18.5887604 C60.0149421,18.861515 60.052942,19.2066736 59.9309422,19.5121588 L56.5219467,28.0330139 L62.9999381,28.0330139 C63.3999376,28.0330139 63.7629371,28.2710544 63.9199369,28.6360497 C64.0769367,29.0020368 63.9989368,29.4255504 63.7219372,29.7121907 L63.7219372,29.7121907 Z M19.4549955,60.6743062 C20.8719936,61.4727334 22.6559912,62.1442057 24.7569885,62.6678947 L25.2449878,60.7437346 C23.3459903,60.2706293 21.6859925,59.6497405 20.4429942,58.949505 L19.4549955,60.6743062 Z M24.7569885,46.7985335 L25.2449878,44.8753653 C23.3459903,44.4012681 21.6859925,43.7803794 20.4429942,43.0801438 L19.4549955,44.804945 C20.8719936,45.6033722 22.6549912,46.2748446 24.7569885,46.7985335 L24.7569885,46.7985335 Z M19.4549955,28.9355839 L20.4429942,27.2107827 C21.6839925,27.9110182 23.3449903,28.5309151 25.2449878,29.0060041 L24.7569885,30.9291723 C22.6529912,30.4044916 20.8699936,29.7330193 19.4549955,28.9355839 L19.4549955,28.9355839 Z" id="Amazon-DynamoDB_Icon_64_Squid" fill="#FFFFFF"></path>
+    </g></g>
+        <text x="80" y="264" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" fill="#232F3E">DynamoDB</text>
+        <text x="80" y="279" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">1 WCU provisioned</text>
+        <g transform="translate(196,208) scale(0.50000)"><g id="Icon-Architecture/64/Arch_Amazon-CloudWatch_64" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
         <g id="Icon-Architecture-BG/64/Management-Governance" fill="#E7157B">
             <rect id="Rectangle" x="0" y="0" width="80" height="80"></rect>
         </g>
         <path d="M55.0592315,46.7773707 C55.0592315,42.8680281 51.8575588,39.6876305 47.9220646,39.6876305 C43.9865705,39.6876305 40.785903,42.8680281 40.785903,46.7773707 C40.785903,50.6867133 43.9865705,53.8671108 47.9220646,53.8671108 C51.8575588,53.8671108 55.0592315,50.6867133 55.0592315,46.7773707 M57.0697011,46.7773707 C57.0697011,51.7881194 52.9663327,55.8642207 47.9220646,55.8642207 C42.8788018,55.8642207 38.7754334,51.7881194 38.7754334,46.7773707 C38.7754334,41.7666219 42.8788018,37.6905206 47.9220646,37.6905206 C52.9663327,37.6905206 57.0697011,41.7666219 57.0697011,46.7773707 M65.5096522,60.4735504 L58.5011554,54.2026253 C57.9352082,54.9944794 57.2808004,55.7174332 56.5540156,56.3634982 L63.5524601,62.6334248 C64.1495696,63.1686502 65.0784065,63.1187225 65.6182176,62.5255808 C66.155013,61.9324392 66.1067617,61.010773 65.5096522,60.4735504 M47.9220646,57.6616197 C53.9645309,57.6616197 58.8801289,52.7786859 58.8801289,46.7773707 C58.8801289,40.7750569 53.9645309,35.8931217 47.9220646,35.8931217 C41.8806036,35.8931217 36.9650056,40.7750569 36.9650056,46.7773707 C36.9650056,52.7786859 41.8806036,57.6616197 47.9220646,57.6616197 M67.1119965,63.8626459 C66.4264264,64.6165549 65.47849,65 64.5285431,65 C63.7002296,65 62.8699057,64.708422 62.207456,64.1172774 L54.9305615,57.5987107 C52.9070239,58.8968321 50.505518,59.6587296 47.9220646,59.6587296 C40.7718297,59.6587296 34.9545361,53.8800921 34.9545361,46.7773707 C34.9545361,39.6746493 40.7718297,33.8960118 47.9220646,33.8960118 C55.0733048,33.8960118 60.8905985,39.6746493 60.8905985,46.7773707 C60.8905985,48.8154213 60.3990387,50.7366411 59.5465996,52.4511599 L66.8556616,58.9906963 C68.2750531,60.265851 68.3896499,62.4496907 67.1119965,63.8626459 M21.2803274,29.392529 C21.2803274,29.9117776 21.3124949,30.429029 21.3738143,30.9293051 C21.4089975,31.2138932 21.3205368,31.4984814 21.1295422,31.7131707 C20.9777518,31.8839236 20.7736891,31.9967603 20.550527,32.0347054 C18.0786547,32.6687878 14.0104695,34.5880104 14.0104695,40.3456782 C14.0104695,44.6933865 16.4240382,47.0929141 18.4495863,48.3411077 C19.1411878,48.7744806 19.9594489,49.0051468 20.8229456,49.0141338 L32.9450717,49.0251179 L32.9430613,51.0222278 L20.811888,51.0112437 C19.5664021,50.9982625 18.384246,50.6607509 17.3840374,50.0346569 C15.3765836,48.7974474 12,45.8896553 12,40.3456782 C12,33.66235 16.5999543,31.191925 19.3000149,30.319188 C19.2799102,30.0116331 19.2698579,29.702081 19.2698579,29.392529 C19.2698579,23.9324305 22.9982737,18.2696254 27.9420183,16.2215892 C33.7241287,13.8150717 39.8500294,15.0083449 44.3263399,19.4109737 C45.7135638,20.7749998 46.8545053,22.4316024 47.7300648,24.3478294 C48.9061895,23.3802296 50.355738,22.8460027 51.8836949,22.8460027 C54.8863312,22.8460027 58.2659305,25.1097268 58.8680661,30.0605622 C61.6797078,30.7046302 67.6206453,32.9553731 67.6206453,40.422567 C67.6206453,43.4042521 66.6797455,45.8666886 64.8230769,47.7419748 L63.3896121,46.3410022 C64.8632863,44.8531553 65.6101757,42.8620367 65.6101757,40.422567 C65.6101757,33.891019 60.1055101,32.2663701 57.737177,31.8719409 C57.4677741,31.827006 57.2295334,31.6752256 57.0757325,31.4515493 C56.9259525,31.2358614 56.8686541,30.9712444 56.9138897,30.7146157 C56.5851779,26.6604826 54.1605516,24.8431126 51.8836949,24.8431126 C50.4472144,24.8431126 49.1001998,25.5381069 48.1874466,26.7503526 C47.9652897,27.0439277 47.6044105,27.193711 47.2344841,27.139789 C46.8695838,27.085867 46.5629872,26.8362283 46.4373329,26.4917268 C45.6140456,24.2260057 44.4278686,22.3207628 42.9119745,20.8309188 C39.0327735,17.0154404 33.7281496,15.9809374 28.7170543,18.0649216 C24.5463352,19.7924217 21.2803274,24.7672224 21.2803274,29.392529" id="Amazon-CloudWatch_Icon_64_Squid" fill="#FFFFFF"></path>
     </g></g>
-        <text x="404" y="160" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" fill="#232F3E">Amazon CloudWatch</text>
-        <text x="404" y="175" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">alarm: DLQ not empty</text>
-        <path d="M268 122 L376 122" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
-        <circle cx="322" cy="92" r="11" fill="#232F3E"/>
-        <text x="322" y="96" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">2</text>
-        <g transform="translate(540,100) scale(0.55000)"><g id="Icon-Architecture/64/Arch_Amazon-EventBridge_64" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
+        <text x="216" y="264" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" fill="#232F3E">CloudWatch</text>
+        <text x="216" y="279" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">alarm: DLQ not empty</text>
+        <path d="M216 172 L216 202" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
+        <rect x="368" y="52" width="616" height="252" rx="2" fill="none" stroke="#5A6B7B" stroke-width="1.5"/>
+        <text x="380" y="72" font-family="Arial,sans-serif" font-size="12" font-weight="600" fill="#5A6B7B">Hub account - agent space</text>
+        <g transform="translate(398,208) scale(0.50000)"><g id="Icon-Architecture/64/Arch_Amazon-EventBridge_64" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
         <g id="Icon-Architecture-BG/64/Application-Integration" fill="#E7157B">
             <rect id="Rectangle" x="0" y="0" width="80" height="80"></rect>
         </g>
         <path d="M53.656744,66 C51.5137882,66 49.7695913,64.247 49.7695913,62.091 C49.7695913,59.935 51.5137882,58.182 53.656744,58.182 C55.7996998,58.182 57.5438968,59.935 57.5438968,62.091 C57.5438968,64.247 55.7996998,66 53.656744,66 L53.656744,66 Z M45.1326526,49 L34.7977386,49 L29.6297845,40 L34.7977386,31 L45.1326526,31 L50.2996124,40 L45.1326526,49 Z M27.6210741,21.818 C25.4781184,21.818 23.7339214,20.065 23.7339214,17.909 C23.7339214,15.753 25.4781184,14 27.6210741,14 C29.7650244,14 31.5092213,15.753 31.5092213,17.909 C31.5092213,20.065 29.7650244,21.818 27.6210741,21.818 L27.6210741,21.818 Z M53.656744,56.182 C52.918891,56.182 52.214848,56.325 51.5635088,56.576 L47.3402451,49.41 L47.117497,49.543 L52.3093171,40.5 C52.4863222,40.19 52.4863222,39.81 52.3093171,39.5 L46.5675877,29.5 C46.3895881,29.19 46.0614325,29 45.7064278,29 L35.2581509,29 L35.2989218,28.976 L31.4266852,22.404 C32.691576,21.32 33.4980434,19.708 33.4980434,17.909 C33.4980434,14.651 30.8618597,12 27.6210741,12 C24.381283,12 21.7450993,14.651 21.7450993,17.909 C21.7450993,21.167 24.381283,23.818 27.6210741,23.818 C28.3599216,23.818 29.0639646,23.675 29.7153038,23.424 L33.3299879,29.557 L27.6200797,39.5 C27.4430746,39.81 27.4430746,40.19 27.6200797,40.5 L33.3628035,50.5 C33.5408031,50.81 33.8689587,51 34.2239635,51 L45.7064278,51 C45.7889639,51 45.8695112,50.987 45.9470752,50.968 L49.8521274,57.596 C48.5862421,58.68 47.7807692,60.292 47.7807692,62.091 C47.7807692,65.349 50.4159585,68 53.656744,68 C56.8975296,68 59.5327189,65.349 59.5327189,62.091 C59.5327189,58.833 56.8975296,56.182 53.656744,56.182 L53.656744,56.182 Z M59.5844283,32.104 C57.4414725,32.104 55.6982699,30.351 55.6982699,28.195 C55.6982699,26.039 57.4414725,24.286 59.5844283,24.286 C61.7273841,24.286 63.471581,26.039 63.471581,28.195 C63.471581,30.351 61.7273841,32.104 59.5844283,32.104 L59.5844283,32.104 Z M66.8665003,39.5 L63.091716,32.925 C64.5266511,31.846 65.4604031,30.13 65.4604031,28.195 C65.4604031,24.937 62.8252138,22.286 59.5844283,22.286 C58.7600615,22.286 57.9744768,22.459 57.2614841,22.77 L54.1837819,17.409 C54.0067767,17.1 53.6776267,16.909 53.3226219,16.909 L40.9949082,16.909 L40.9949082,18.909 L52.7488468,18.909 L55.5958456,23.869 C54.4383511,24.949 53.7094478,26.486 53.7094478,28.195 C53.7094478,31.453 56.3446371,34.104 59.5844283,34.104 C60.1880358,34.104 60.771755,34.011 61.3206699,33.84 L64.85779,40 L59.8917013,48.648 L61.6140212,49.648 L66.8665003,40.5 C67.0444999,40.19 67.0444999,39.81 66.8665003,39.5 L66.8665003,39.5 Z M21.229,55.247 C19.0850498,55.247 17.3408528,53.493 17.3408528,51.338 C17.3408528,49.182 19.0850498,47.429 21.229,47.429 C23.3719558,47.429 25.1161527,49.182 25.1161527,51.338 C25.1161527,53.493 23.3719558,55.247 21.229,55.247 L21.229,55.247 Z M24.4767464,56.258 C26.0588544,55.198 27.1049748,53.389 27.1049748,51.338 C27.1049748,48.08 24.4687911,45.429 21.229,45.429 C20.2902759,45.429 19.4062445,45.657 18.618671,46.052 L15.1432044,40 L20.9018387,29.971 L19.1785244,28.971 L13.1334997,39.5 C12.9555001,39.81 12.9555001,40.19 13.1334997,40.5 L17.0047419,47.24 C15.9834817,48.304 15.3520307,49.747 15.3520307,51.338 C15.3520307,54.596 17.9882144,57.247 21.229,57.247 C21.7172558,57.247 22.189601,57.18 22.6440469,57.066 L25.8162181,62.591 C25.9942177,62.9 26.3223733,63.091 26.6773781,63.091 L39.0060862,63.091 L39.0060862,61.091 L27.2511532,61.091 L24.4767464,56.258 Z" id="Amazon-EventBridge_Icon_64_Squid" fill="#FFFFFF"></path>
     </g></g>
-        <text x="562" y="160" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" fill="#232F3E">Amazon EventBridge</text>
-        <text x="562" y="175" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">rule, scoped</text>
-        <path d="M438 122 L534 122" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
-        <circle cx="486" cy="92" r="11" fill="#232F3E"/>
-        <text x="486" y="96" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">3</text>
-        <g transform="translate(698,100) scale(0.55000)"><g id="Icon-Architecture/64/Arch_AWS-Lambda_64" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
+        <text x="418" y="264" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" fill="#232F3E">EventBridge</text>
+        <text x="418" y="279" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">rule, scoped</text>
+        <path d="M296 228 L390 228" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
+        <circle cx="343" cy="200" r="11" fill="#232F3E"/>
+        <text x="343" y="204" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">2</text>
+        <g transform="translate(556,208) scale(0.50000)"><g id="Icon-Architecture/64/Arch_AWS-Lambda_64" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
         <g id="Icon-Architecture-BG/64/Compute" fill="#ED7100">
             <rect id="Rectangle" x="0" y="0" width="80" height="80"></rect>
         </g>
         <path d="M28.0075352,66 L15.5907274,66 L29.3235885,37.296 L35.5460249,50.106 L28.0075352,66 Z M30.2196674,34.553 C30.0512768,34.208 29.7004629,33.989 29.3175745,33.989 L29.3145676,33.989 C28.9286723,33.99 28.5778583,34.211 28.4124746,34.558 L13.097944,66.569 C12.9495999,66.879 12.9706487,67.243 13.1550766,67.534 C13.3374998,67.824 13.6582439,68 14.0020416,68 L28.6420072,68 C29.0299071,68 29.3817234,67.777 29.5481094,67.428 L37.563706,50.528 C37.693006,50.254 37.6920037,49.937 37.5586944,49.665 L30.2196674,34.553 Z M64.9953491,66 L52.6587274,66 L32.866809,24.57 C32.7014253,24.222 32.3486067,24 31.9617091,24 L23.8899822,24 L23.8990031,14 L39.7197081,14 L59.4204149,55.429 C59.5857986,55.777 59.9386172,56 60.3255148,56 L64.9953491,56 L64.9953491,66 Z M65.9976745,54 L60.9599868,54 L41.25928,12.571 C41.0938963,12.223 40.7410777,12 40.3531778,12 L22.89768,12 C22.3453987,12 21.8963569,12.447 21.8953545,12.999 L21.884329,24.999 C21.884329,25.265 21.9885708,25.519 22.1780103,25.707 C22.3654452,25.895 22.6200358,26 22.8866544,26 L31.3292417,26 L51.1221625,67.43 C51.2885485,67.778 51.6393624,68 52.02626,68 L65.9976745,68 C66.5519605,68 67,67.552 67,67 L67,55 C67,54.448 66.5519605,54 65.9976745,54 L65.9976745,54 Z" id="AWS-Lambda_Icon_64_Squid" fill="#FFFFFF"></path>
     </g></g>
-        <text x="720" y="160" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" fill="#232F3E">AWS Lambda</text>
-        <text x="720" y="175" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">alarm bridge</text>
-        <path d="M596 122 L692 122" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
-        <circle cx="644" cy="92" r="11" fill="#232F3E"/>
-        <text x="644" y="96" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">4</text>
-        <rect x="720" y="250" width="240" height="66" rx="6" fill="#fff" stroke="#D5DBDB" stroke-width="1.4"/>
-        <text x="732" y="272" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">Ops Agent space</text>
-        <text x="732" y="288" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">opens the investigation</text>
-        <path d="M722 150 L790 244" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
-        <circle cx="756" cy="197" r="11" fill="#232F3E"/>
-        <text x="756" y="201" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">5</text>
-        <rect x="382" y="230" width="286" height="122" rx="2" fill="none" stroke="#5A6B7B" stroke-width="1.5" stroke-dasharray="6 4"/>
-        <text x="394" y="250" font-family="Arial,sans-serif" font-size="12" font-weight="600" fill="#5A6B7B">What the agent reads</text>
-        <g transform="translate(404,252) scale(0.50000)"><g id="Icon-Architecture/64/Arch_Amazon-CloudWatch_64" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
-        <g id="Icon-Architecture-BG/64/Management-Governance" fill="#E7157B">
-            <rect id="Rectangle" x="0" y="0" width="80" height="80"></rect>
-        </g>
-        <path d="M55.0592315,46.7773707 C55.0592315,42.8680281 51.8575588,39.6876305 47.9220646,39.6876305 C43.9865705,39.6876305 40.785903,42.8680281 40.785903,46.7773707 C40.785903,50.6867133 43.9865705,53.8671108 47.9220646,53.8671108 C51.8575588,53.8671108 55.0592315,50.6867133 55.0592315,46.7773707 M57.0697011,46.7773707 C57.0697011,51.7881194 52.9663327,55.8642207 47.9220646,55.8642207 C42.8788018,55.8642207 38.7754334,51.7881194 38.7754334,46.7773707 C38.7754334,41.7666219 42.8788018,37.6905206 47.9220646,37.6905206 C52.9663327,37.6905206 57.0697011,41.7666219 57.0697011,46.7773707 M65.5096522,60.4735504 L58.5011554,54.2026253 C57.9352082,54.9944794 57.2808004,55.7174332 56.5540156,56.3634982 L63.5524601,62.6334248 C64.1495696,63.1686502 65.0784065,63.1187225 65.6182176,62.5255808 C66.155013,61.9324392 66.1067617,61.010773 65.5096522,60.4735504 M47.9220646,57.6616197 C53.9645309,57.6616197 58.8801289,52.7786859 58.8801289,46.7773707 C58.8801289,40.7750569 53.9645309,35.8931217 47.9220646,35.8931217 C41.8806036,35.8931217 36.9650056,40.7750569 36.9650056,46.7773707 C36.9650056,52.7786859 41.8806036,57.6616197 47.9220646,57.6616197 M67.1119965,63.8626459 C66.4264264,64.6165549 65.47849,65 64.5285431,65 C63.7002296,65 62.8699057,64.708422 62.207456,64.1172774 L54.9305615,57.5987107 C52.9070239,58.8968321 50.505518,59.6587296 47.9220646,59.6587296 C40.7718297,59.6587296 34.9545361,53.8800921 34.9545361,46.7773707 C34.9545361,39.6746493 40.7718297,33.8960118 47.9220646,33.8960118 C55.0733048,33.8960118 60.8905985,39.6746493 60.8905985,46.7773707 C60.8905985,48.8154213 60.3990387,50.7366411 59.5465996,52.4511599 L66.8556616,58.9906963 C68.2750531,60.265851 68.3896499,62.4496907 67.1119965,63.8626459 M21.2803274,29.392529 C21.2803274,29.9117776 21.3124949,30.429029 21.3738143,30.9293051 C21.4089975,31.2138932 21.3205368,31.4984814 21.1295422,31.7131707 C20.9777518,31.8839236 20.7736891,31.9967603 20.550527,32.0347054 C18.0786547,32.6687878 14.0104695,34.5880104 14.0104695,40.3456782 C14.0104695,44.6933865 16.4240382,47.0929141 18.4495863,48.3411077 C19.1411878,48.7744806 19.9594489,49.0051468 20.8229456,49.0141338 L32.9450717,49.0251179 L32.9430613,51.0222278 L20.811888,51.0112437 C19.5664021,50.9982625 18.384246,50.6607509 17.3840374,50.0346569 C15.3765836,48.7974474 12,45.8896553 12,40.3456782 C12,33.66235 16.5999543,31.191925 19.3000149,30.319188 C19.2799102,30.0116331 19.2698579,29.702081 19.2698579,29.392529 C19.2698579,23.9324305 22.9982737,18.2696254 27.9420183,16.2215892 C33.7241287,13.8150717 39.8500294,15.0083449 44.3263399,19.4109737 C45.7135638,20.7749998 46.8545053,22.4316024 47.7300648,24.3478294 C48.9061895,23.3802296 50.355738,22.8460027 51.8836949,22.8460027 C54.8863312,22.8460027 58.2659305,25.1097268 58.8680661,30.0605622 C61.6797078,30.7046302 67.6206453,32.9553731 67.6206453,40.422567 C67.6206453,43.4042521 66.6797455,45.8666886 64.8230769,47.7419748 L63.3896121,46.3410022 C64.8632863,44.8531553 65.6101757,42.8620367 65.6101757,40.422567 C65.6101757,33.891019 60.1055101,32.2663701 57.737177,31.8719409 C57.4677741,31.827006 57.2295334,31.6752256 57.0757325,31.4515493 C56.9259525,31.2358614 56.8686541,30.9712444 56.9138897,30.7146157 C56.5851779,26.6604826 54.1605516,24.8431126 51.8836949,24.8431126 C50.4472144,24.8431126 49.1001998,25.5381069 48.1874466,26.7503526 C47.9652897,27.0439277 47.6044105,27.193711 47.2344841,27.139789 C46.8695838,27.085867 46.5629872,26.8362283 46.4373329,26.4917268 C45.6140456,24.2260057 44.4278686,22.3207628 42.9119745,20.8309188 C39.0327735,17.0154404 33.7281496,15.9809374 28.7170543,18.0649216 C24.5463352,19.7924217 21.2803274,24.7672224 21.2803274,29.392529" id="Amazon-CloudWatch_Icon_64_Squid" fill="#FFFFFF"></path>
-    </g></g>
-        <text x="424" y="308" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" fill="#232F3E">CloudWatch</text>
-        <text x="424" y="323" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">logs, metrics</text>
-        <rect x="508" y="260" width="142" height="52" rx="6" fill="#fff" stroke="#D5DBDB" stroke-width="1.4"/>
-        <text x="520" y="282" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">Datadog</text>
-        <text x="520" y="298" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">MCP provider</text>
-        <path d="M654 288 L714 288" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
-        <circle cx="684" cy="258" r="11" fill="#232F3E"/>
-        <text x="684" y="262" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">6</text>
-        <g transform="translate(430,400) scale(0.91667)"><g id="Icon-Resource/General-Resource/Res_Users_48" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
-        <path d="M28.639,9.286 C28.639,6.371 31.052,4 34.019,4 C36.985,4 39.397,6.371 39.397,9.286 C39.397,12.201 36.985,14.572 34.019,14.572 C31.052,14.572 28.639,12.201 28.639,9.286 L28.639,9.286 Z M40.163,16.334 C39.516,15.932 38.833,15.6 38.128,15.333 C40.098,14.023 41.397,11.802 41.397,9.286 C41.397,5.269 38.087,2 34.019,2 C29.95,2 26.639,5.269 26.639,9.286 C26.639,11.796 27.932,14.014 29.895,15.325 C28.614,15.808 27.41,16.515 26.349,17.425 L27.652,18.943 C29.434,17.414 31.689,16.572 34,16.572 C35.802,16.572 37.569,17.077 39.109,18.033 C41.849,19.735 43.647,22.725 43.953,26 L34,26 L34,28 L45,28 C45.553,28 46,27.553 46,27 C46,22.657 43.764,18.57 40.163,16.334 L40.163,16.334 Z M8.639,9.286 C8.639,6.371 11.052,4 14.019,4 C16.985,4 19.397,6.371 19.397,9.286 C19.397,12.201 16.985,14.572 14.019,14.572 C11.052,14.572 8.639,12.201 8.639,9.286 L8.639,9.286 Z M14,26 L4.046,26 C4.53,20.717 8.81,16.572 14,16.572 C15.802,16.572 17.569,17.077 19.109,18.033 C19.541,18.302 19.958,18.608 20.349,18.943 L21.652,17.426 C21.184,17.024 20.684,16.657 20.163,16.334 C19.516,15.932 18.833,15.6 18.128,15.333 C20.098,14.023 21.397,11.802 21.397,9.286 C21.397,5.269 18.087,2 14.019,2 C9.95,2 6.639,5.269 6.639,9.286 C6.639,11.801 7.937,14.023 9.907,15.332 C5.302,17.071 2,21.638 2,27 C2,27.553 2.448,28 3,28 L14,28 L14,26 Z M14.046,44 C14.53,38.717 18.81,34.572 24,34.572 C25.802,34.572 27.569,35.077 29.109,36.033 C31.849,37.735 33.647,40.725 33.953,44 L14.046,44 Z M18.639,27.286 C18.639,24.371 21.052,22 24.019,22 C26.985,22 29.397,24.371 29.397,27.286 C29.397,30.201 26.985,32.572 24.019,32.572 C21.052,32.572 18.639,30.201 18.639,27.286 L18.639,27.286 Z M30.163,34.334 C29.516,33.932 28.833,33.6 28.128,33.333 C30.098,32.023 31.397,29.802 31.397,27.286 C31.397,23.269 28.087,20 24.019,20 C19.95,20 16.639,23.269 16.639,27.286 C16.639,29.801 17.937,32.023 19.907,33.332 C15.302,35.071 12,39.638 12,45 C12,45.553 12.448,46 13,46 L35,46 C35.553,46 36,45.553 36,45 C36,40.657 33.764,36.57 30.163,34.334 L30.163,34.334 Z" id="Fill-1" fill="#242F3E"></path>
-    </g></g>
-        <text x="452" y="460" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" fill="#232F3E">Approver</text>
-        <text x="452" y="475" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">single-use, pinned</text>
-        <path d="M490 422 L578 422" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
-        <circle cx="534" cy="392" r="11" fill="#232F3E"/>
-        <text x="534" y="396" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">9</text>
-        <g transform="translate(590,400) scale(0.55000)"><g id="Icon-Architecture/64/Arch_AWS-CloudTrail_64" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
-        <g id="Icon-Architecture-BG/64/Management-Governance" fill="#E7157B">
-            <rect id="Rectangle" x="0" y="0" width="80" height="80"></rect>
-        </g>
-        <path d="M25,52.996052 L29,52.996052 L29,50.994078 L25,50.994078 L25,52.996052 Z M59.971,38.1634268 C59.746,35.1264322 58.261,32.8902273 55.902,32.1004485 C54.003,31.4668238 51.911,31.914265 50.318,33.2125451 C49.352,31.3076668 47.9,29.4418271 46.702,28.2596615 C42.406,24.0194805 37.668,22.9384146 32.616,25.0454922 C28.106,26.9223428 24,33.0874217 24,37.9812471 L24,38.1714347 C21.293,39.0863368 19.109,41.0742969 18.074,43.608796 L19.926,44.3655422 C21.245,41.1353571 24.332,40.1223583 25.247,39.8891283 C25.69,39.7760168 26,39.376623 26,38.9191719 L26,37.9812471 C26,33.9362587 29.657,28.444844 33.385,26.8933142 C37.68,25.1025485 41.578,26.0114447 45.298,29.6850669 C46.88,31.2456057 48.427,33.5608886 49.06,35.3176207 C49.184,35.6639622 49.488,35.913208 49.852,35.9682623 C50.212,36.0233166 50.577,35.8741695 50.799,35.5798793 C51.904,34.1104304 53.696,33.4738027 55.269,33.9993209 C57.004,34.5808943 58,36.3966847 58,38.9822341 C58,39.4717168 58.354,39.8891283 58.836,39.9692073 C59.569,40.0913277 66,41.3515703 66,47.9911171 C66,54.8678977 59.281,54.996024 59,54.998026 L36,54.998026 L36,57 L59.002,57 C62.114,56.9939941 68,55.1041306 68,47.9911171 C68,41.7839967 63.279,38.989241 59.971,38.1634268 L59.971,38.1634268 Z M31,52.996052 L45,52.996052 L45,50.994078 L31,50.994078 L31,52.996052 Z M27,57 L33,57 L33,54.998026 L27,54.998026 L27,57 Z M12,57 L15,57 L15,54.998026 L12,54.998026 L12,57 Z M15,48.9921041 L24,48.9921041 L24,46.9901301 L15,46.9901301 L15,48.9921041 Z M13,52.996052 L23,52.996052 L23,50.994078 L13,50.994078 L13,52.996052 Z M27,48.9921041 L34,48.9921041 L34,46.9901301 L27,46.9901301 L27,48.9921041 Z M17,57 L25,57 L25,54.998026 L17,54.998026 L17,57 Z" id="AWS-CloudTrail_Icon_64_Squid" fill="#FFFFFF"></path>
-    </g></g>
-        <text x="612" y="460" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" fill="#232F3E">AWS CloudTrail</text>
-        <text x="612" y="475" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">sts:SetSourceIdentity</text>
-        <path d="M780 322 L452 394" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
-        <circle cx="700" cy="349" r="11" fill="#232F3E"/>
-        <text x="700" y="353" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">8</text>
-        <rect x="596" y="564" width="190" height="62" rx="6" fill="#fff" stroke="#D5DBDB" stroke-width="1.4"/>
-        <text x="608" y="586" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">ServiceNow</text>
-        <text x="608" y="602" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">incident + RCA note</text>
-        <rect x="808" y="564" width="190" height="62" rx="6" fill="#fff" stroke="#D5DBDB" stroke-width="1.4"/>
-        <text x="820" y="586" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">Microsoft Teams</text>
-        <text x="820" y="602" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">on-call channel</text>
-        <path d="M800 322 L706 558" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
-        <path d="M910 322 L920 558" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
-        <circle cx="915" cy="440" r="11" fill="#232F3E"/>
-        <text x="915" y="444" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">7</text>
+        <text x="576" y="264" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" fill="#232F3E">AWS Lambda</text>
+        <text x="576" y="279" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">alarm bridge</text>
+        <path d="M450 228 L548 228" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
+        <circle cx="499" cy="200" r="11" fill="#232F3E"/>
+        <text x="499" y="204" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">3</text>
+        <rect x="660" y="198" width="302" height="60" rx="6" fill="#fff" stroke="#D5DBDB" stroke-width="1.4"/>
+        <text x="672" y="220" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">Agent space webhook</text>
+        <text x="672" y="236" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">bearer token, schema-validated</text>
+        <path d="M608 228 L654 228" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
+        <circle cx="631" cy="200" r="11" fill="#232F3E"/>
+        <text x="631" y="204" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">4</text>
+        <rect x="660" y="86" width="302" height="62" rx="6" fill="#fff" stroke="#D5DBDB" stroke-width="1.4"/>
+        <text x="672" y="108" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">AWS DevOps Agent</text>
+        <text x="672" y="124" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">investigates; proposes; executes only on approval</text>
+        <path d="M811 192 L811 154" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
+        <rect x="368" y="330" width="616" height="150" rx="2" fill="none" stroke="#5A6B7B" stroke-width="1.5" stroke-dasharray="6 4"/>
+        <text x="380" y="350" font-family="Arial,sans-serif" font-size="12" font-weight="600" fill="#5A6B7B">Cross-account trust: sts:AssumeRole + sts:SetSourceIdentity</text>
+        <rect x="392" y="370" width="272" height="76" rx="6" fill="#fff" stroke="#D5DBDB" stroke-width="1.4"/>
+        <text x="404" y="392" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">DevOpsAgent-ReadOnly-Spoke</text>
+        <text x="404" y="408" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">logs, metrics, tags, CloudTrail</text>
+        <rect x="692" y="370" width="268" height="76" rx="6" fill="#fff" stroke="#1A7F37" stroke-width="1.8"/>
+        <text x="704" y="392" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">DevOpsAgent-ElevatedAction-Spoke</text>
+        <text x="704" y="408" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">tag-gated; approval required</text>
+        <path d="M760 264 L760 364" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
+        <circle cx="760" cy="314" r="11" fill="#232F3E"/>
+        <text x="760" y="318" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">5</text>
+        <text x="392" y="466" text-anchor="start" font-family="Arial,sans-serif" font-size="10.5" font-weight="400" fill="#687078">Both roles pin aws:SourceAccount and aws:SourceArn to the agent space - confused-deputy protection.</text>
+        <rect x="36" y="526" width="206" height="60" rx="6" fill="#fff" stroke="#D5DBDB" stroke-width="1.4"/>
+        <text x="48" y="548" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">ServiceNow</text>
+        <text x="48" y="564" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">incident + RCA work note</text>
+        <rect x="260" y="526" width="206" height="60" rx="6" fill="#fff" stroke="#D5DBDB" stroke-width="1.4"/>
+        <text x="272" y="548" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">Microsoft Teams</text>
+        <text x="272" y="564" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">on-call channel</text>
+        <rect x="484" y="526" width="262" height="60" rx="6" fill="#fff" stroke="#D5DBDB" stroke-width="1.4"/>
+        <text x="496" y="548" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">Datadog (MCP provider)</text>
+        <text x="496" y="564" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">registered; not used in investigations</text>
+        <path d="M368 300 L162 518" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
+        <circle cx="265" cy="409" r="11" fill="#232F3E"/>
+        <text x="265" y="413" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">6</text>
+        <text x="36" y="610" text-anchor="start" font-family="Arial,sans-serif" font-size="10.5" font-weight="400" fill="#687078">Datadog is not an independent source here: its AWS integration forwards CloudWatch and CloudTrail data.</text>
       </svg>
-<p class="obs-diagcap"><b>1&ndash;5</b> the trigger path: a failing function fills the dead-letter queue, the alarm fires, and a bridge Lambda turns it into an incident the agent will accept. <b>6</b> the agent reads two independent sources and cross-checks them. <b>7</b> it writes the incident and the RCA itself. <b>8&ndash;9</b> a directed action runs only after a named human approves it, and CloudTrail records that person rather than a role. <b>Step 7 is the only one that ever executed against anything outside AWS, and no step ever changed infrastructure.</b></p>
+<!--/diagram:technical-->
+</div>
+<p class="obs-diagcap"><b>1</b> the consumer fails and fills the dead-letter queue. <b>2</b> EventBridge matches the alarm. <b>3</b> a bridge Lambda reshapes it. <b>4</b> it posts to the webhook. <b>5</b> the agent assumes a read-only role in the spoke. <b>6</b> it writes to ServiceNow and Teams, on approval. The elevated role exists, is tag-gated, and was never used.</p>
+
+<p>The bridge Lambda is not an accident of the lab. There is no native EventBridge target for an agent space, so something must translate an alarm state change into the agent's incident schema. In production an EventBridge API Destination would do the same job; a Lambda was simply easier to debug.</p>
 </div>
 
-<p>Three accounts: a hub holding the agent space, and two spokes carrying the workload and the IAM roles the agent assumes. The roles are the load-bearing part. <code>sts:AssumeRole</code> alone is not enough — omit <code>sts:SetSourceIdentity</code> and attribution dies silently, which defeats the entire point of the approval gate.</p>
+<div class="section">
+<h2 id="walkthrough">The incident, end to end</h2>
+
+<p><strong>What was deployed.</strong> A deliberately fragile workload: an SQS queue feeding a Lambda consumer, a DynamoDB table provisioned at 1 write capacity unit with no autoscaling, a dead-letter queue, and a CloudWatch alarm on DLQ depth.</p>
+
+<p><strong>How it was broken.</strong> Two faults at once. A load generator wrote concurrently to the undersized table, and a fault injector pushed five deliberately malformed messages into the queue. The consumer raises on malformed input, so those five failed, retried, and landed in the dead-letter queue.</p>
+
+<p>Getting it to fail at all took three attempts. The first DynamoDB throttle test produced <strong>zero throttles</strong> — roughly 300 seconds of banked burst capacity absorbed everything. Real throttles needed larger items and genuine concurrency.</p>
 
 <figure class="obs-fig">
-  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/108-agentspace-capabilities.png" alt="The agent space overview showing its registered and associated capabilities">
-  <figcaption><b>The agent space and what it is wired to.</b> Capability providers are registered at <em>account</em> level, not space level, and <code>RegisterService</code> is not <code>AssociateService</code> — a provider stays <em>not connected</em> until both calls have run.</figcaption>
+  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/55-cloudwatch-alarm-dlq.png" alt="CloudWatch alarm for the dead-letter queue in ALARM state with its metric graph">
+  <figcaption><b>Proves the trigger existed.</b> The DLQ alarm in ALARM state. This was the agent's only input — nobody described the problem to it.</figcaption>
+</figure>
+
+<p><strong>How the investigation started.</strong> The alarm reached EventBridge, the bridge Lambda reshaped it, and the agent opened an investigation on its own. The schema matters more than it should: omit <code>eventType</code>, <code>incidentId</code>, <code>action</code> or <code>priority</code> and the webhook returns <strong>HTTP 200 and does nothing</strong>. A success response that silently discards your event cost me an hour.</p>
+
+<figure class="obs-fig">
+  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/172-teams-auto-triggered.png" alt="Teams channel showing an investigation triggered automatically by a CloudWatch alarm">
+  <figcaption><b>Proves nobody started it.</b> The investigation card arrives in Teams with no human in the loop: alarm, to investigation, to notification.</figcaption>
+</figure>
+
+<h3>Timeline</h3>
+
+<p>Timestamps are from the agent's own investigation journal.</p>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Elapsed</th><th>What happened</th></tr></thead>
+<tbody>
+<tr><td>00:00</td><td>Investigation opened from the alarm</td></tr>
+<tr><td>↓</td><td>Reads CloudWatch Logs and metrics in the spoke account</td></tr>
+<tr><td>↓</td><td>Reads CloudTrail for the failure window; dismisses Datadog's polling calls as unrelated</td></tr>
+<tr><td>↓</td><td>Identifies 381 write throttles on the orders table</td></tr>
+<tr><td>↓</td><td>Separates the two faults: capacity, and five malformed messages</td></tr>
+<tr><td><strong>04:46</strong></td><td>Investigation complete — 114 journal records</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>The first investigation, run the night before against a wider scope, took <strong>11 minutes 5 seconds</strong> and produced 133 records. Both are unattended wall-clock times from first to last journal entry. Neither is a benchmark: two runs, one workload.</p>
+
+<figure class="obs-fig">
+  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/23-investigation2-findings.png" alt="Agent investigation findings listing throttling, the fault injection burst and the malformed messages">
+  <figcaption><b>Proves what it concluded.</b> Three findings and two symptoms, each carrying its own evidence. Note that it distinguished the <em>injected</em> burst from the capacity problem rather than blaming one for the other.</figcaption>
+</figure>
+
+<figure class="obs-fig">
+  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/24-investigation2-mitigation.png" alt="Agent mitigation plan listing proposed steps with blast radius">
+  <figcaption><b>Proves it proposed rather than acted.</b> A mitigation plan with blast radius and rollback. None of it was executed.</figcaption>
 </figure>
 </div>
 
 <div class="section">
-<h2>What Worked</h2>
+<h2 id="rca-correct">Why the root cause was correct</h2>
 
-<h3>It genuinely reads across accounts</h3>
+<p>Showing that an agent produced a root cause is easy. Showing it was <em>right</em> means checking its conclusions against the thing it investigated. Because the workload is in version control, every finding can be verified line by line.</p>
 
-<p>No per-account console login, no credential juggling. The agent assumed its spoke role, read logs, metrics, tags and CloudTrail, and arrived at a correct cause. It did this while <strong>missing <code>lambda:GetFunction</code></strong> from its own access policy — it worked around the gap and still reached the right conclusion, which I found more impressive than if the permission had been there.</p>
+<div class="table-scroll">
+<table>
+<thead><tr><th>The agent concluded</th><th>Verified against</th><th></th></tr></thead>
+<tbody>
+<tr><td>Table provisioned at 1 WCU with no autoscaling</td><td><code>main.tf</code> — <code>write_capacity = 1</code>, <code>billing_mode = "PROVISIONED"</code>, and no autoscaling resource exists</td><td>Correct</td></tr>
+<tr><td>Five malformed messages, dead-lettered by design</td><td><code>inject_fault.py</code> — <code>for i in range(5)</code> sending <code>{"poison": true, "reason": "malformed-i"}</code></td><td>Correct</td></tr>
+<tr><td>The consumer always rejects them</td><td><code>scanner.py</code> — <code>raise ValueError("unprocessable message: …")</code></td><td>Correct</td></tr>
+<tr><td>A Terraform visibility-timeout change preceded the failures</td><td><code>main.tf</code> — <code>visibility_timeout_seconds = 90</code>, reduced from 360</td><td>Correct</td></tr>
+<tr><td>381 write throttles</td><td>CloudWatch metrics for the window</td><td>Correct</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>Two things stand out. It correctly identified the fault injection as <em>a test</em> rather than an organic failure. And it kept the two faults separate instead of collapsing them into one story — the throttling and the dead-lettered messages had different causes, and conflating them is exactly the mistake a tired human makes at 02:14.</p>
+
+<p>The honest caveat: this is a small workload I wrote, with its source available. A real estate has more services, worse tagging and no such ground truth. <strong>RCA accuracy on unfamiliar production incidents is unmeasured here</strong> and would need a sampled review against human-written RCAs to establish.</p>
+</div>
+
+<div class="section">
+<h2 id="security">Cross-account access, approvals and attribution</h2>
+
+<p>This is the part I would examine first if I were evaluating the architecture, and the part the first version of this article barely mentioned.</p>
+
+<h3>Two roles, not one</h3>
+
+<p>Each spoke account gets <strong>two separate roles</strong>: a read-only role for investigation, and an elevated role for approved actions. They are deployed by StackSet and trust <code>aidevops.amazonaws.com</code> with <code>sts:AssumeRole</code>, <code>sts:SetSourceIdentity</code> and <code>sts:TagSession</code>.</p>
+
+<p>Both pin <code>aws:SourceAccount</code> and <code>aws:SourceArn</code> to the agent space ARN. That is the documented mitigation for the <a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/confused-deputy.html">confused deputy problem</a>: without it, another customer's agent space could in principle ask the service to assume your role.</p>
+
+<p>The elevated role deliberately does <strong>not</strong> use the managed <code>AIDevOpsAgentActionsPolicy</code>, which grants all actions on all resources. Its mutations are gated on a resource tag instead:</p>
+
+<pre><code>Action:
+  - ec2:ModifyVolume
+  - autoscaling:SetDesiredCapacity
+  - lambda:PutFunctionConcurrency
+  - dynamodb:UpdateTable
+  - rds:ModifyDBInstance
+Condition:
+  StringEquals:
+    aws:ResourceTag/ops-agent-managed: 'true'</code></pre>
+
+<p>Reversible actions are tag-gated. The one irreversible action is gated twice: <code>sqs:PurgeQueue</code> is additionally restricted to queue names matching <code>*-dlq</code>, so the agent cannot purge a live queue even if the tag were applied to it. The role is a ceiling; approval and a per-action session policy narrow it further at execution time.</p>
 
 <figure class="obs-fig">
-  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/23-investigation2-findings.png" alt="Agent investigation findings listing the root cause of the Lambda failures">
-  <figcaption><b>The findings.</b> Correct cause, identified from telemetry the agent gathered itself across account boundaries.</figcaption>
+  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/108-agentspace-capabilities.png" alt="Agent space showing its registered and associated capability providers">
+  <figcaption><b>Proves what it was wired to.</b> Capability providers register at <em>account</em> level, and <code>RegisterService</code> is not <code>AssociateService</code> — a provider shows as "not connected" until both calls have run.</figcaption>
+</figure>
+
+<h3>Every write needed a human</h3>
+
+<p>The agent did not create its ServiceNow incident autonomously. It <em>requested</em> each write and a person approved it — three separate approvals: create the incident, set its state, add the RCA work note.</p>
+
+<figure class="obs-fig">
+  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/166-approval-card-onscreen.png" alt="Approval card for the agent's update_servicenow_incident call">
+  <figcaption><b>Proves the write was gated.</b> <code>update_servicenow_incident</code> waiting on a human, with its arguments shown before anything runs.</figcaption>
 </figure>
 
 <figure class="obs-fig">
-  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/24-investigation2-mitigation.png" alt="Agent mitigation plan with proposed steps and blast radius">
-  <figcaption><b>And the mitigation plan.</b> Proposed, scoped, with a blast radius — but, crucially, not executed. See the next section.</figcaption>
-</figure>
-
-<h3>Two vendors, one answer</h3>
-
-<p>This was the result I least expected to work cleanly. Datadog is registered as an MCP capability provider, so the agent can query it as a tool and cross-check it against CloudWatch. <strong>The numbers cross-validated exactly.</strong></p>
-
-<p>The registration itself has a trap in it: <code>RegisterService</code> is not <code>AssociateService</code>. Register the provider and it sits there showing <em>not connected</em> indefinitely, with nothing to indicate you are one call short.</p>
-
-<figure class="obs-fig">
-  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/50-datadog-aws-integration.png" alt="Datadog AWS integration page showing the account connected and installed">
-  <figcaption><b>Datadog, connected to AWS</b> — and separately to Azure and GCP, which is why this series is not AWS-only. The agent reaches it as an MCP capability provider.</figcaption>
-</figure>
-
-<figure class="obs-fig">
-  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/39-datadog-cloudwatch-correlation-final.png" alt="Side-by-side correlation of Datadog and CloudWatch metrics for the same incident window">
-  <figcaption><b>Two independent sources agreeing.</b> This is what makes an agent conclusion trustworthy rather than plausible — and it is the single most valuable thing in the lab.</figcaption>
-</figure>
-
-<p class="obs-more"><a href="https://github.com/katta698/AWS-Platform-Engineering-Lab/blob/main/observability/01-ops-agent-autonomous-investigations/docs/LAB_REPORT.md">Datadog setup, monitors and the cross-cloud integrations in the full report →</a></p>
-
-<h3>It opens its own ticket</h3>
-
-<p>Not "a Lambda opens a ticket on the agent's behalf." The agent called ServiceNow itself, created the incident, wrote the description, set the priority, moved the state and added the RCA as a work note — under three separate approvals.</p>
-
-<figure class="obs-fig">
-  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/166-approval-card-onscreen.png" alt="Approval card for the agent's update_servicenow_incident call, showing tool details and Approve and Deny buttons">
-  <figcaption><b>The agent asking to touch ServiceNow.</b> <code>update_servicenow_incident</code>, with the exact arguments pinned, waiting on a human. Approving this does not grant the next one.</figcaption>
+  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/168-approval-card-worknote.png" alt="Approval card showing tool details, risk assessment, blast radius and rollback notes">
+  <figcaption><b>Proves what a reviewer sees.</b> Tool, risk, blast radius and rollback on one card. This is what an engineer reads at 08:30 before deciding.</figcaption>
 </figure>
 
 <figure class="obs-fig">
   <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/33-servicenow-rca-work-note.png" alt="ServiceNow incident showing the agent-written root cause analysis as a work note">
-  <figcaption><b>The RCA, written into the ticket.</b> One flaw: the work note is stamped <code>admin</code>, indistinguishable from a human's. AWS-side attribution is perfect; ServiceNow-side is absent because I never built a dedicated integration user.</figcaption>
+  <figcaption><b>Proves the record was written.</b> The RCA in the ticket. One flaw: the note is stamped <code>admin</code> — I never built a dedicated ServiceNow integration user, so on that side the agent is indistinguishable from a human.</figcaption>
 </figure>
 
-<p class="obs-more"><a href="https://github.com/katta698/AWS-Platform-Engineering-Lab/blob/main/observability/01-ops-agent-autonomous-investigations/docs/LAB_REPORT.md">Every ServiceNow step, including the OAuth configuration, in the full report →</a></p>
+<h3>What CloudTrail actually records</h3>
 
-<h3>The approval gate is the best-designed part</h3>
+<p>The approval appears in CloudTrail as <code>UpdateApprovalAction</code> against <code>aidevops.amazonaws.com</code>, carrying:</p>
 
-<p>An approval is <code>singleUse: true</code> with <code>argumentPins</code>: <strong>one call, one argument set, once.</strong> Approving "restart the service" does not grant "restart any service" — the arguments are pinned at approval time. That is the correct design, and it is rarer than it should be.</p>
+<pre><code>"userName": "AROA…-katta698"
+"requestParameters": {
+  "singleUse": true,
+  "action": "APPROVED",
+  "finalPattern": {
+    "tool": "add_servicenow_incident_note",
+    "argumentPins": { "sys_id": …, "thread": …, "note": … }
+  }
+}</code></pre>
+
+<p><code>singleUse</code> with <code>argumentPins</code> means one call, one argument set, once. Approving "add this note to this ticket" does not grant "add notes to tickets". That is the correct design and it is rarer than it should be.</p>
 
 <figure class="obs-fig">
-  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/168-approval-card-worknote.png" alt="Approval card showing tool details, risk assessment, blast radius and rollback notes with Approve and Deny buttons">
-  <figcaption><b>Tool, risk, blast radius, rollback — on one card.</b> <code>singleUse: true</code> with <code>argumentPins</code>: one call, one argument set, once.</figcaption>
+  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/31-cloudtrail-approval-attribution.png" alt="CloudTrail event showing the named source identity on the approved action">
+  <figcaption><b>Proves who approved.</b> A source identity, not just a role ARN. This requires <code>sts:SetSourceIdentity</code> alongside <code>sts:AssumeRole</code> — omit it and the trail shows a role, and the audit story collapses.</figcaption>
 </figure>
-
-<figure class="obs-fig">
-  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/31-cloudtrail-approval-attribution.png" alt="CloudTrail event showing the named human source identity on the approved action">
-  <figcaption><b>CloudTrail names the human.</b> Not the agent, not a service role — the person who approved. This requires <code>sts:SetSourceIdentity</code> alongside <code>sts:AssumeRole</code>; without it the trail shows a role and the audit story collapses.</figcaption>
-</figure>
-
-<h3>Teams, eventually</h3>
-
-<p>Teams took the longest of anything here and almost none of it was technical. My personal Microsoft account has no tenant, so it could not be used. The tenant I did have held zero licences, and the admin centre's purchase flow failed repeatedly — the <strong>public signup page worked</strong>, into the same tenant, with no rework of the consent I had already granted.</p>
-
-<p>Then: two consent gates, not one. An Entra admin grant, <em>and</em> a separate Authorize card inside the channel itself.</p>
-
-<figure class="obs-fig">
-  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/144-teams-channel-awsops.png" alt="The AWS DevOps Agent authorization request card inside the Teams channel with Authorize and Deny buttons">
-  <figcaption><b>The second consent gate.</b> Tenant-level admin consent is not channel-level consent. Expect two per SaaS integration and request both up front.</figcaption>
-</figure>
-
-<h3>CloudWatch Omni, at account scope</h3>
-
-<p>Omni answers questions in natural language over existing CloudWatch data and generates PromQL to do it. Reading data already in CloudWatch through the dataset integration is <strong>not ingestion</strong>, so it is free — and UI queries are free too.</p>
-
-<figure class="obs-fig">
-  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/101-omni-promql-answer.png" alt="CloudWatch Omni answering a natural-language question with generated PromQL over real metrics">
-  <figcaption><b>Natural language in, PromQL out, real metrics underneath.</b> The "has this happened before?" question, answered without writing a query.</figcaption>
-</figure>
-
-<p class="obs-more"><a href="https://github.com/katta698/AWS-Platform-Engineering-Lab/blob/main/observability/01-ops-agent-autonomous-investigations/docs/LAB_REPORT.md">The whole Omni walkthrough, domain and space setup included, in the full report →</a></p>
-
-<figure class="obs-fig">
-  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/95-omni-application-map.png" alt="CloudWatch Omni application map showing no services to display">
-  <figcaption><b>And this is Omni without OpenTelemetry.</b> "No services to display." The service map, traces and most dashboards stay empty until something is instrumented — the single biggest caveat on the product.</figcaption>
-</figure>
-</div>
-
-<div class="section">
-<h2>What Didn't Work, and Why</h2>
 
 <div class="callout amber">
-<p><strong>This section exists because a lab writeup that only shows the wins is marketing.</strong> Roughly a third of what I set out to prove did not work, and two of the failures are AWS-side defects rather than mistakes of mine.</p>
+<p><strong>What this does not prove.</strong> CloudTrail attributed the <em>approval</em>. It did not attribute an action against AWS infrastructure, because no such action ever ran. Whether a directed <code>dynamodb:UpdateTable</code> would carry the approver's source identity through to the target account's CloudTrail is <strong>untested here</strong>, and it is the first thing I would verify before relying on this for audit.</p>
 </div>
-
-<h3>Nothing was ever remediated — the headline gap</h3>
-
-<p>No DLQ purge. No capacity change. No SSM document. The approval mechanism works and is well designed, but the only action that ever ran through it was <em>writing to a ticket</em>. I proved the gate; I did not prove it can fix infrastructure.</p>
-
-<p>Stated plainly: <strong>if a slide built on this lab says "auto-remediation", that is currently unsupported.</strong> One SSM document executed under approval would convert this from monitoring into operations, and it is the first thing I will do next.</p>
-
-<h3>Organization scope silently fails; account scope works first try</h3>
-
-<p>Three separate things failed the same way — the centralization rule, <code>StartTelemetryEvaluationForOrganization</code>, and the Omni org-level space. All three are organization-scoped <code>observabilityadmin</code> operations. All three failed without a usable error. The account-scoped equivalents worked on the first call.</p>
-
-<figure class="obs-fig">
-  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/77-omni-space-error-details.png" alt="Omni space creation failing with a not-a-member error for an account that is demonstrably a member of the organization">
-  <figcaption><b>"Not a member" — for an account that is demonstrably a member.</b> Verified against <code>list-accounts</code>. This is written up as a support case in the repo.</figcaption>
-</figure>
-
-<p>I called this unfixable twice. I was wrong both times, and the lesson is worth more than the finding: <strong>test the account-level path before declaring an org-level blocker fatal.</strong></p>
-
-<h3>Bidirectional Teams chat is impossible right now</h3>
-
-<p>Replying to the agent from inside Teams needs an IAM role built on <code>AIDevOpsChannelAccessPolicy</code>. <strong>That policy does not exist.</strong> Creating the role fails with <code>NoSuchEntity</code>. This is not a permissions problem or a misreading of the docs — the managed policy the documentation requires is absent, so the capability cannot be configured today.</p>
-
-<figure class="obs-fig">
-  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/124-teams-bidirectional-on.png" alt="The agent space Teams association form with bidirectional mode enabled, naming the AIDevOpsChannelAccessPolicy managed policy">
-  <figcaption><b>The console names the policy it cannot attach.</b> “Creates the role in your account with the <code>AIDevOpsChannelAccessPolicy</code> AWS managed policy attached.” That policy does not exist. The toggle is here, the role is impossible.</figcaption>
-</figure>
-
-<h3>Everything else I did not get to</h3>
-
-<ul>
-<li><strong>ServiceNow- and Datadog-initiated triggering.</strong> Both webhooks exist and were never fired. A ServiceNow Business Rule posting to its webhook is the last piece of the incident-driven story.</li>
-<li><strong>Systems Manager remediation.</strong> Never tested at all.</li>
-<li><strong>OpenTelemetry instrumentation.</strong> Without it there are no traces, no service map, and most of Omni stays empty.</li>
-<li><strong>Programmatic approval.</strong> Returns "response was malformed"; I had to approve through the operator web app. Unresolved.</li>
-</ul>
 </div>
 
 <div class="section">
-<h2>Issues and Resolutions</h2>
+<h2 id="results">What was proven, and what was not</h2>
 
-<p>64 logged in full in the repo. These are the ones that will cost someone else a day.</p>
+<div class="obs-diagram">
+<!--diagram:lifecycle-->
+<svg viewBox="0 0 1020 450" xmlns="http://www.w3.org/2000/svg" role="img"
+           aria-label="Investigation and action lifecycle. Receiving the alarm, gathering evidence, correlating it across accounts and producing the root cause ran autonomously and read-only. Writing the ServiceNow note and posting to Teams each required a separate human approval, and did execute. Infrastructure remediation was proposed by the agent but never approved or executed in this lab."
+           style="width:100%;height:auto;background:#fff;border:1px solid #e6e8eb;border-radius:8px">
+        <rect width="1020" height="450" fill="#ffffff"/>
+        <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5A6B7B"/></marker></defs>
+        <rect x="20" y="40" width="470" height="200" rx="2" fill="none" stroke="#5A6B7B" stroke-width="1.5" stroke-dasharray="6 4"/>
+        <text x="32" y="60" font-family="Arial,sans-serif" font-size="12" font-weight="600" fill="#5A6B7B">Autonomous - read-only, no human</text>
+        <rect x="44" y="80" width="196" height="56" rx="6" fill="#fff" stroke="#D5DBDB" stroke-width="1.4"/>
+        <text x="56" y="102" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">Alarm received</text>
+        <text x="56" y="118" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">schema-validated webhook</text>
+        <rect x="268" y="80" width="196" height="56" rx="6" fill="#fff" stroke="#D5DBDB" stroke-width="1.4"/>
+        <text x="280" y="102" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">Evidence gathered</text>
+        <text x="280" y="118" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">logs, metrics, CloudTrail</text>
+        <path d="M244 108 L262 108" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
+        <rect x="44" y="162" width="196" height="56" rx="6" fill="#fff" stroke="#D5DBDB" stroke-width="1.4"/>
+        <text x="56" y="184" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">Correlated</text>
+        <text x="56" y="200" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">across 3 accounts</text>
+        <rect x="268" y="162" width="196" height="56" rx="6" fill="#fff" stroke="#D5DBDB" stroke-width="1.4"/>
+        <text x="280" y="184" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">Root cause</text>
+        <text x="280" y="200" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">independently verified</text>
+        <path d="M244 190 L262 190" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
+        <text x="44" y="262" text-anchor="start" font-family="Arial,sans-serif" font-size="11" font-weight="400" fill="#687078">4m 46s unattended, 114 journal records.</text>
+        <rect x="530" y="40" width="470" height="200" rx="2" fill="none" stroke="#5A6B7B" stroke-width="1.5" stroke-dasharray="6 4"/>
+        <text x="542" y="60" font-family="Arial,sans-serif" font-size="12" font-weight="600" fill="#5A6B7B">Human approval required</text>
+        <rect x="554" y="80" width="190" height="56" rx="6" fill="#fff" stroke="#D5DBDB" stroke-width="1.4"/>
+        <text x="566" y="102" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">Approval card</text>
+        <text x="566" y="118" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">tool, arguments, blast radius</text>
+        <g transform="translate(792,72) scale(0.83333)"><g id="Icon-Resource/General-Resource/Res_Users_48" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
+        <path d="M28.639,9.286 C28.639,6.371 31.052,4 34.019,4 C36.985,4 39.397,6.371 39.397,9.286 C39.397,12.201 36.985,14.572 34.019,14.572 C31.052,14.572 28.639,12.201 28.639,9.286 L28.639,9.286 Z M40.163,16.334 C39.516,15.932 38.833,15.6 38.128,15.333 C40.098,14.023 41.397,11.802 41.397,9.286 C41.397,5.269 38.087,2 34.019,2 C29.95,2 26.639,5.269 26.639,9.286 C26.639,11.796 27.932,14.014 29.895,15.325 C28.614,15.808 27.41,16.515 26.349,17.425 L27.652,18.943 C29.434,17.414 31.689,16.572 34,16.572 C35.802,16.572 37.569,17.077 39.109,18.033 C41.849,19.735 43.647,22.725 43.953,26 L34,26 L34,28 L45,28 C45.553,28 46,27.553 46,27 C46,22.657 43.764,18.57 40.163,16.334 L40.163,16.334 Z M8.639,9.286 C8.639,6.371 11.052,4 14.019,4 C16.985,4 19.397,6.371 19.397,9.286 C19.397,12.201 16.985,14.572 14.019,14.572 C11.052,14.572 8.639,12.201 8.639,9.286 L8.639,9.286 Z M14,26 L4.046,26 C4.53,20.717 8.81,16.572 14,16.572 C15.802,16.572 17.569,17.077 19.109,18.033 C19.541,18.302 19.958,18.608 20.349,18.943 L21.652,17.426 C21.184,17.024 20.684,16.657 20.163,16.334 C19.516,15.932 18.833,15.6 18.128,15.333 C20.098,14.023 21.397,11.802 21.397,9.286 C21.397,5.269 18.087,2 14.019,2 C9.95,2 6.639,5.269 6.639,9.286 C6.639,11.801 7.937,14.023 9.907,15.332 C5.302,17.071 2,21.638 2,27 C2,27.553 2.448,28 3,28 L14,28 L14,26 Z M14.046,44 C14.53,38.717 18.81,34.572 24,34.572 C25.802,34.572 27.569,35.077 29.109,36.033 C31.849,37.735 33.647,40.725 33.953,44 L14.046,44 Z M18.639,27.286 C18.639,24.371 21.052,22 24.019,22 C26.985,22 29.397,24.371 29.397,27.286 C29.397,30.201 26.985,32.572 24.019,32.572 C21.052,32.572 18.639,30.201 18.639,27.286 L18.639,27.286 Z M30.163,34.334 C29.516,33.932 28.833,33.6 28.128,33.333 C30.098,32.023 31.397,29.802 31.397,27.286 C31.397,23.269 28.087,20 24.019,20 C19.95,20 16.639,23.269 16.639,27.286 C16.639,29.801 17.937,32.023 19.907,33.332 C15.302,35.071 12,39.638 12,45 C12,45.553 12.448,46 13,46 L35,46 C35.553,46 36,45.553 36,45 C36,40.657 33.764,36.57 30.163,34.334 L30.163,34.334 Z" id="Fill-1" fill="#242F3E"></path>
+    </g></g>
+        <text x="812" y="128" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" fill="#232F3E">Approver</text>
+        <text x="812" y="143" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">named in CloudTrail</text>
+        <path d="M748 108 L784 108" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
+        <rect x="554" y="162" width="420" height="56" rx="6" fill="#fff" stroke="#1A7F37" stroke-width="1.8"/>
+        <text x="566" y="184" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">Executed: ServiceNow note, Teams post</text>
+        <text x="566" y="200" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">single-use, argument-pinned</text>
+        <path d="M650 140 L650 156" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
+        <path d="M290 140 L226 158" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
+        <path d="M468 190 L548 126" fill="none" stroke="#5A6B7B" stroke-width="1.6" marker-end="url(#ah)"/>
+        <rect x="268" y="322" width="470" height="60" rx="6" fill="#fff" stroke="#D13212" stroke-width="1.8"/>
+        <text x="280" y="344" font-family="Arial,sans-serif" font-size="12.5" font-weight="600" fill="#232F3E">Proposed: DLQ purge, DynamoDB capacity change</text>
+        <text x="280" y="360" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">never approved, never executed</text>
+        <path d="M650 224 L650 316" fill="none" stroke="#D13212" stroke-width="1.6" marker-end="url(#ah)" stroke-dasharray="5 4"/>
+        <text x="268" y="406" text-anchor="start" font-family="Arial,sans-serif" font-size="11" font-weight="400" fill="#D13212">The elevated role and its tag-gated policy were deployed. No directed action ever ran against infrastructure.</text>
+      </svg>
+<!--/diagram:lifecycle-->
+</div>
+<p class="obs-diagcap">The left half ran with no human. The right half ran only with one. The red box did not run at all.</p>
 
-<div class="challenge-card">
-  <div class="challenge-header"><span class="num">1</span> Terraform plan is never clean</div>
-  <div class="challenge-body">
-    <p>Repeated applies kept showing drift on resources nobody had touched.</p>
-    <p><span class="fix-label">Resolution</span> <code>awscc</code> returns server-side defaults for <code>skill_type</code>, <code>status</code> and <code>tools</code>. Declare them explicitly and the plan settles.</p>
-  </div>
+<div class="table-scroll">
+<table>
+<thead><tr><th>Capability</th><th>Status</th><th>Evidence</th></tr></thead>
+<tbody>
+<tr><td>Alarm → investigation, no human</td><td>Demonstrated</td><td>Journal, Teams card</td></tr>
+<tr><td>Cross-account reads</td><td>Demonstrated</td><td>Three accounts in one transcript</td></tr>
+<tr><td>Correct root cause</td><td>Demonstrated</td><td>Verified against source</td></tr>
+<tr><td>Incident record and RCA</td><td>Demonstrated, human-approved</td><td>CloudTrail, ServiceNow</td></tr>
+<tr><td>Approval and attribution</td><td>Demonstrated for the approval itself</td><td>CloudTrail event</td></tr>
+<tr><td>Teams delivery</td><td>Demonstrated</td><td>Channel cards</td></tr>
+<tr><td>CloudWatch Omni</td><td>Partial — account scope only, mostly empty</td><td>No OTel instrumentation</td></tr>
+<tr><td>Datadog as a second source</td><td><strong>Not demonstrated</strong></td><td>Never queried; not independent anyway</td></tr>
+<tr><td>Infrastructure remediation</td><td><strong>Not attempted</strong></td><td>Role deployed, never exercised</td></tr>
+<tr><td>Bidirectional Teams chat</td><td><strong>Failed</strong></td><td>Required managed policy does not exist</td></tr>
+<tr><td>Organisation-scoped Omni</td><td><strong>Failed</strong></td><td>Silent failure; account scope works</td></tr>
+<tr><td>Enterprise scale</td><td><strong>Untested</strong></td><td>Three accounts, one workload</td></tr>
+</tbody>
+</table>
 </div>
 
-<div class="challenge-card">
-  <div class="challenge-header"><span class="num">2</span> HTTP 200, and nothing happens</div>
-  <div class="challenge-body">
-    <p>The webhook accepted every POST and created no investigation. A success response is the worst possible failure mode.</p>
-    <p><span class="fix-label">Resolution</span> Wrong payload schema. <code>eventType</code>, <code>incidentId</code>, <code>action</code> and <code>priority</code> are all required. The response body says so, quietly, and nothing else surfaces it.</p>
-  </div>
-</div>
+<h3>The two failures worth knowing about</h3>
 
-<div class="challenge-card">
-  <div class="challenge-header"><span class="num">3</span> A signing secret ended up in a screenshot</div>
-  <div class="challenge-body">
-    <p>My redaction pipeline covered account IDs and GUIDs. It did not cover a base64 webhook signing secret or a 32-hex Datadog External ID, and both were photographed before I noticed.</p>
-    <p><span class="fix-label">Resolution</span> Three screenshots quarantined, patterns added for base64 runs and 32-hex strings, and a rule for next time: <strong>capture secret-bearing screens last, or not at all.</strong></p>
-  </div>
-</div>
+<p>Bidirectional Teams chat needs an IAM role built on <code>AIDevOpsChannelAccessPolicy</code>. That managed policy does not exist — role creation fails with <code>NoSuchEntity</code>. The console names the policy while being unable to attach it.</p>
 
-<div class="challenge-card">
-  <div class="challenge-header"><span class="num">4</span> The account ID survived redaction on every wide capture</div>
-  <div class="challenge-body">
-    <p>Text-replacement redaction worked everywhere except the console's own account menu, which kept leaking the ID on every full-width screenshot.</p>
-    <p><span class="fix-label">Resolution</span> The AWS console renders it inside a <strong>closed shadow root</strong>, which no injected script can reach. Covered with an overlay element positioned over the region instead.</p>
-  </div>
-</div>
+<figure class="obs-fig">
+  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/01-ops-agent-autonomous-investigations/docs/blog/screenshots/124-teams-bidirectional-on.png" alt="Agent space Teams association form naming the AIDevOpsChannelAccessPolicy managed policy">
+  <figcaption><b>Proves the dead end.</b> "Creates the role in your account with the <code>AIDevOpsChannelAccessPolicy</code> AWS managed policy attached." That policy is not in IAM.</figcaption>
+</figure>
 
-<div class="challenge-card">
-  <div class="challenge-header"><span class="num">5</span> An approval that could not be approved</div>
-  <div class="challenge-body">
-    <p>Chats created through the API were invisible in the operator web app, so the approval card they generated could never be actioned.</p>
-    <p><span class="fix-label">Resolution</span> API-created chats need a <code>userId</code>. Without one the chat exists, the approval exists, and no human can ever see it.</p>
-  </div>
-</div>
-
-<div class="challenge-card">
-  <div class="challenge-header"><span class="num">6</span> SQS event source mapping rejected</div>
-  <div class="challenge-body">
-    <p><code>CreateEventSourceMapping</code> failed with nothing obviously wrong in the configuration.</p>
-    <p><span class="fix-label">Resolution</span> The queue's visibility timeout must be <strong>greater than or equal to the Lambda timeout</strong>. Raise the queue, not the function.</p>
-  </div>
-</div>
+<p>Separately, three organisation-scoped <code>observabilityadmin</code> operations failed without a usable error while their account-scoped equivalents worked first time.</p>
 
 <div class="callout">
-<p><strong>The pattern across all 64:</strong> three dead ends — the Datadog MCP path, the Teams registration flow and the webhook schema — were each resolved in minutes by inspecting the API shape rather than reading the documentation. Where the two disagreed, the API was right every time.</p>
+<p><strong>Both are my observations, not confirmed AWS defects.</strong> I wrote them up but never filed a support case, so no AWS engineer has reproduced or acknowledged either. Treat them as "this did not work for me, and here is exactly what I ran". The write-up is in the repository.</p>
 </div>
 </div>
 
 <div class="section">
-<h2>What It Cost</h2>
+<h2 id="cost">Cost, and what it would mean at 500 accounts</h2>
 
-<dl class="obs-cost">
-  <div><dt>Deploy day</dt><dd>$0.61</dd></div>
-  <div><dt>Per investigation</dt><dd>≈ $4</dd></div>
-  <div><dt>Agent total</dt><dd>$20.39</dd></div>
-  <div><dt>Everything else</dt><dd>$0.61</dd></div>
-  <div><dt>Credits applied</dt><dd>$0</dd></div>
-</dl>
+<div class="table-scroll">
+<table>
+<thead><tr><th>Item</th><th>Measured</th></tr></thead>
+<tbody>
+<tr><td>Deploy day — hub, spoke, workload, StackSet, every integration</td><td><strong>$0.61</strong></td></tr>
+<tr><td>Agent usage — five investigations plus about ten chat sessions</td><td><strong>$20.39</strong></td></tr>
+<tr><td>Everything else (EC2, EBS, logs, S3, DynamoDB)</td><td>$0.61</td></tr>
+<tr><td>Credits applied</td><td>$0</td></tr>
+</tbody>
+</table>
+</div>
 
-<p><strong>Deploying cost nothing. Running the agent cost everything.</strong> The day the entire hub-and-spoke, workload, StackSet and every integration went in came to $0.61 — <em>below</em> the pre-existing daily baseline. The cost arrived the next day, when investigations started: five investigations and roughly ten chats, $20.39, about $4 each.</p>
+<p><strong>Deploying cost nothing. Running the agent cost everything.</strong> The day the entire estate went in came to $0.61 — below the pre-existing daily baseline.</p>
+
+<p>I previously quoted "about $4 per investigation". <strong>That figure cannot be isolated from this data.</strong> The $20.39 covers five investigations <em>and</em> roughly ten chat sessions, and Cost Explorer does not separate them. The honest statement is that twenty dollars bought about fifteen agent interactions. Getting a real per-investigation number needs a controlled run that performs investigations only — a straightforward experiment I did not do.</p>
 
 <div class="callout amber">
-<p><strong>A lesson about Cost Explorer that I learned the hard way.</strong> I reported these figures twice during the lab and was wrong both times. One day read <strong>$12.71</strong> six hours in and settled at <strong>$16.65</strong>; investigations run late in the local evening landed on the following UTC day and only appeared later. <strong>Cost Explorer takes roughly 24 hours to settle — treat any same-day figure as a floor, not a total.</strong> A budget alert at 80% of $30 is what finally surfaced the real number, not my own checking.</p>
+<p><strong>Cost Explorer takes roughly 24 hours to settle.</strong> One day read <strong>$12.71</strong> six hours in and settled at <strong>$16.65</strong> — investigations run late in the local evening landed on the following UTC day. I reported this lab's cost twice and was wrong both times. A budget alert at 80% of $30 surfaced the real number, not my own checking.</p>
 </div>
 
-<p>One more trap worth naming: the <strong>CloudWatch Omni promotional credit does not apply to a lab like this.</strong> It offsets OpenTelemetry <em>ingestion</em> only. Storage, queries and centralization copies are not covered, and reading existing CloudWatch data through the dataset integration is not ingestion. This lab ingested zero OTel, so the credit had nothing to offset — and I briefly mistook it for a charge, which is its own kind of alarming.</p>
-</div>
+<p>At 500 accounts the agent is the only meter that matters, which reframes the design problem. You do not ask "can it investigate?" — you ask <strong>"what is allowed to open an investigation?"</strong> An over-broad EventBridge pattern becomes a cost incident, not merely a noisy one. I learned that in miniature: my first rule matched <em>every</em> alarm in the hub account, including three unrelated production alarms.</p>
 
-<div class="section">
-<h2>At 500 Accounts and 8,000 Instances</h2>
-
-<p>The lab ran three accounts. The estate I actually care about is 500+ accounts and close to 8,000 EC2 instances, so the only number that matters is the one that scales: <strong>roughly $4 per investigation.</strong></p>
-
-<p>Nothing else here is usage-priced in a way that bites. Deployment is effectively free, Omni UI queries are free, and the first centralization copy is free. The agent is the meter.</p>
-
-<p>That reframes the design problem entirely. At this scale you do not ask "can the agent investigate?" — you ask <strong>"what is allowed to open an investigation?"</strong> An EventBridge rule scoped too broadly is now a cost incident, not merely a noisy one. I learned that in miniature: my first rule matched <em>every</em> alarm in the hub account, including three unrelated production alarms that had nothing to do with the lab. At 8,000 instances that mistake has a very different invoice attached.</p>
-
-<p>So the honest architectural conclusion is that the gating matters more than the agent. Alarm hygiene, tight event patterns, and a deliberate policy about which severities justify $4 of autonomous investigation.</p>
+<p><strong>Nothing in this lab validates enterprise-scale behaviour.</strong> Three accounts and two investigations say nothing about concurrency limits, API throttling, or what happens when two hundred alarms fire during a regional event.</p>
 </div>
 
 <div class="section">
-<h2>What I'd Do Differently</h2>
+<h2 id="production">Production readiness gaps</h2>
+
+<p>Taking this past a lab, in the order I would fix them.</p>
+
+<p><strong>Mandatory.</strong></p>
 
 <ul>
-<li><strong>Read the API shape before the documentation.</strong> Where they disagreed, the API was correct every time.</li>
-<li><strong>Test the account-scoped path before calling an org-scoped blocker fatal.</strong> I declared Omni impossible twice; the account-level route worked on the first attempt.</li>
-<li><strong>Treat an API change and a portal change identically for evidence.</strong> I split them, and a dozen changes had text logs and no screenshot until the very end.</li>
-<li><strong>Choose "open an investigation" over "answer in chat"</strong> whenever anything needs to reach Teams, ServiceNow or the backlog. Chat leaves no trace outside the app.</li>
-<li><strong>Expect two consent gates per SaaS integration</strong>, and request both up front.</li>
-<li><strong>Never run teardown with <code>--yes</code> until the scope is unambiguous.</strong> I destroyed an agent space, five investigations, the topology and the whole workload while there were still scenarios left to test. The interrupt arrived after Terraform had already started.</li>
+<li><strong>Duplicate suppression.</strong> Nothing stops a flapping alarm opening an investigation per transition. With per-investigation billing that is both a noise defect and a cost defect. No idempotency key was implemented.</li>
+<li><strong>Alarm filtering by severity.</strong> Decide deliberately which severities justify an autonomous investigation.</li>
+<li><strong>Webhook secret in Secrets Manager.</strong> Mine was a Lambda environment variable, which is how it ended up in a screenshot.</li>
+<li><strong>EventBridge DLQ and retry policy on the bridge.</strong> Not configured — a failed invoke is lost silently.</li>
+<li><strong>Scope the agent's knowledge.</strong> Its skill index listed unrelated personal projects. It had no reason to see them, and untrusted content reaching a reasoning agent is a prompt-injection surface.</li>
+<li><strong>Per-account cost controls.</strong></li>
 </ul>
+
+<p><strong>Worth doing, untestable here.</strong> Post-remediation health validation, rollback automation and recommendation validation all presuppose a remediation step this lab never reached.</p>
 </div>
 
 <div class="section">
-<h2>Closing Thought</h2>
+<h2 id="learnings">What I would do differently</h2>
 
-<p>The part of this that works is better than I expected. An alarm really can wake an agent that reads across account boundaries, cross-checks two independent telemetry vendors, reaches a correct conclusion, and records it where a human will find it at 08:30 — with the RCA already written.</p>
-
-<p>And the part that does not work is more interesting than the part that does. The approval gate is excellently designed — single-use, argument-pinned, attributed to a named human in CloudTrail — and in this entire lab it was never once used to change a piece of infrastructure. The gate is production-ready. The thing behind the gate is not yet proven.</p>
-
-<p>That gap is where the real engineering is, and anyone evaluating an operations agent should ask about it first.</p>
-
-<p><em>The full lab report, all 147 screenshots, the 64-issue troubleshooting log, the Terraform, the bridge Lambda and the support-case writeup are in the <a href="https://github.com/katta698/AWS-Platform-Engineering-Lab/tree/main/observability/01-ops-agent-autonomous-investigations">repo</a>. Account IDs are masked throughout.</em></p>
-</div>
-
-<div class="section">
-<h2>Official AWS Reference</h2>
 <ul>
-<li><a href="https://aws.amazon.com/cloudwatch/pricing/">Amazon CloudWatch pricing</a> — the Omni billing dimensions and what the OpenTelemetry ingestion credit covers</li>
-<li><a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp_control-access_monitor.html">Monitoring and controlling actions taken with assumed roles</a> — <code>sts:SetSourceIdentity</code>, which the whole attribution story depends on</li>
+<li><strong>Read the API shape before the documentation.</strong> Three dead ends — the Datadog MCP path, Teams registration, the webhook schema — were each resolved in minutes by inspecting the model. Where the two disagreed, the API was right every time.</li>
+<li><strong>Test the account-scoped path before calling an org-scoped blocker fatal.</strong> I declared Omni impossible twice; account scope worked first try.</li>
+<li><strong>Design the measurement before running the experiment.</strong> The cost-per-investigation number does not exist because I never ran investigations in isolation. One controlled run would have produced it.</li>
+<li><strong>Be suspicious of your own best result.</strong> The Datadog correlation claim was the most impressive thing in the first draft and the only one that did not survive checking.</li>
+<li><strong>Never run teardown with <code>--yes</code> until the scope is unambiguous.</strong> I destroyed the agent space, five investigations and the whole workload while scenarios were still untested.</li>
+</ul>
+
+<p>The part that works is better than I expected. An alarm really can wake an agent that reads across account boundaries and reaches a conclusion a human can check and agree with, in under five minutes, at two in the morning.</p>
+
+<p>The part that does not work is more interesting. The approval gate is well designed — single-use, argument-pinned, attributed to a named human — and in this entire lab it was never once used to change a piece of infrastructure. The gate is production-ready. The thing behind the gate is unproven. If you are evaluating an operations agent, that gap is the first question to ask, and the demos will not answer it for you.</p>
+</div>
+
+<div class="section">
+<h2 id="repo">Repository and references</h2>
+
+<p>The <a href="https://github.com/katta698/AWS-Platform-Engineering-Lab/tree/main/observability/01-ops-agent-autonomous-investigations">implementation repository</a> holds the Terraform, both Lambdas, the StackSet roles, the fault injector, the full lab report, all 41 redacted screenshots, a 64-issue troubleshooting log and the write-up of the two unfiled defects. Account IDs, organisation IDs, agent space identifiers and the operator's IP address are masked throughout.</p>
+
+<ul>
+<li><a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp_control-access_monitor.html">Monitoring and controlling actions taken with assumed roles</a> — <code>sts:SetSourceIdentity</code>, which the attribution story depends on</li>
 <li><a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/confused-deputy.html">The confused deputy problem</a> — <code>aws:SourceAccount</code> and <code>aws:SourceArn</code> on the spoke trust policies</li>
+<li><a href="https://aws.amazon.com/cloudwatch/pricing/">Amazon CloudWatch pricing</a> — the Omni billing dimensions and what the OpenTelemetry ingestion credit covers</li>
 </ul>
 </div>
 
