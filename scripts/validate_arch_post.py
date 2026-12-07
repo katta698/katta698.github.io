@@ -93,6 +93,38 @@ LAB_SCHEMAS = [('Master Standard', MASTER_LAB_HEADINGS),
 
 
 SERIES = {
+    # Observability Series. Cross-cloud and evidence-led rather than a reading
+    # of documentation, so its shape differs from the Architecture series: it
+    # opens on the operational problem, carries an incident walkthrough, and
+    # ends on takeaways rather than a closing thought. Registered here so the
+    # shared checks see it -- check_prose matched nothing before this existed
+    # and reported a green, which is the failure mode the pre-push gate exists
+    # to catch.
+    'obs': {
+        'label': 'Observability Series',
+        'series_label': 'Observability Series',
+        'requires_diagram': True,
+        'file_prefix': 'obs-',
+        'slug_glob': 'observability-*',
+        'labels': ['AWS', 'Observability Series'],
+        'labels_subset': True,
+        'externally_built': False,
+        'ref_heading': 'Repository and references',
+        'first_section': '<h2',
+        'vendor': 'AWS',
+        'doc_hosts': ('docs.aws.amazon.com', 'aws.amazon.com'),
+        'shell_hosts': ('docs.aws.amazon.com',),
+        'headings': [
+            ('the problem',      r'problem this is trying to solve$'),
+            ('Architecture',     r'^Architecture$'),
+            ('the walkthrough',  r'incident, end to end$'),
+            ('security',         r'approvals and attribution$'),
+            ('results',          r'^What was proven'),
+            ('Cost',             r'^Cost,'),
+            ('takeaways',        r'^What you should take away$'),
+            ('references',       r'^Repository and references$'),
+        ],
+    },
     'arch': {
         'label': 'Architecture Series',
         'requires_diagram': True,
