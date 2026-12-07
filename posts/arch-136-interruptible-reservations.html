@@ -1,0 +1,538 @@
+---
+title: "AWS Architecture Series #136 — A two-minute warning and nowhere to go"
+date: '2026-12-07T09:00:00'
+slug: aws-architecture-interruptible-capacity-reservations
+labels: [AWS, "AWS Architecture Series"]
+verified: '2026-12-07'
+problem: "Interruptible Capacity Reservations are the third capacity type a distribution segment can hold, and the two-minute interruption notice makes them read like Spot. They are not Spot. The documentation is explicit that there is no fallback to On-Demand or Spot, so an instance reclaimed here does not get replaced by a more expensive one - it is simply gone. The reclaim itself is not an API that asks for capacity back; it is the owner editing an allocation number on the source reservation, and whether that call terminates anything depends on how much of the pool happens to be idle: AWS reclaims available instances first, then running ones, and if the count can be met entirely from available instances no termination occurs. A consumer cannot see that headroom. Control is asymmetric throughout - the consumer cannot modify or cancel the reservation they are running in, and neither can the owner, who has to change the allocation on the source instead. And two AWS pages disagree on whether these reservations can sit in a Capacity Reservation Resource Group at all."
+builds: "A reading of interruptible Capacity Reservations from both sides of the share: what the owner is actually doing when they reclaim, why the same call is harmless or fatal depending on idle headroom, why the two-minute notice is not a Spot notice, the billing split that moves a line item without reducing a bill, the organization-only sharing and what happens when an account leaves it, the EventBridge events each side gets, and a documented conflict about resource groups that decides which Auto Scaling targeting path to use."
+verified_claims:
+  - claim: "Interruptible Capacity Reservations help you make unused capacity temporarily available for other workloads within your account"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/interruptible-capacity-reservations.html
+  - claim: "When you reclaim capacity, any instances running inside the interruptible reservation are terminated"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/interruptible-capacity-reservations.html
+  - claim: "We retain the association between the source reservation and the interruptible Capacity Reservation"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/interruptible-capacity-reservations.html
+  - claim: "Source reservation: You're billed for total capacity minus allocated capacity"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/interruptible-capacity-reservations.html
+  - claim: "Interruptible reservation: You're billed for the allocated capacity"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/interruptible-capacity-reservations.html
+  - claim: "You cannot directly modify or cancel an interruptible Capacity Reservation"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/interruptible-capacity-reservations.html
+  - claim: "You can create only one interruptible allocation per source Capacity Reservation"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/interruptible-capacity-reservations.html
+  - claim: "Interruptible Capacity Reservations are by default targeted Capacity Reservations, so you need to target them in your instance launch"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/interruptible-capacity-reservations.html
+  - claim: "You can't add interruptible Capacity Reservations to capacity reservation groups"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/interruptible-capacity-reservations.html
+  - claim: "there is no fallback to On-Demand or Spot"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/interruptible-capacity-reservations.html
+  - claim: "We recommend that you only use interruptible Capacity Reservations for applications that can be interrupted"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/interruptible-capacity-reservations.html
+  - claim: "Your Capacity Reservation must be in active state with no end date set"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-owner-procedures.html
+  - claim: "You can allocate a maximum of 1000 instances at once to an interruptible Capacity Reservation"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-owner-procedures.html
+  - claim: "When you reduce the allocation, we first reclaim available instances, then running instances, until we meet the requested count"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-owner-procedures.html
+  - claim: "If we can meet the count entirely with available instances, no termination occurs"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-owner-procedures.html
+  - claim: "All modifications to allocated instance count are done through the source Capacity Reservation, not directly on the interruptible Capacity Reservation"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-owner-procedures.html
+  - claim: "Running instances receive a 2-minute interruption warning through EventBridge events"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-owner-procedures.html
+  - claim: "When terminated, the reclaimed instances become available in your source Capacity Reservation for immediate use"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-owner-procedures.html
+  - claim: "Complete reclamation can take a few minutes depending on instance type and shutdown time"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-owner-procedures.html
+  - claim: "By default, Amazon EC2 cancels the interruptible reservation when you reduce its allocation to zero instances"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-owner-procedures.html
+  - claim: "The interruptible Capacity Reservation remains active at zero capacity when you reduce its allocation to zero"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-owner-procedures.html
+  - claim: "You can share interruptible reservations only within your AWS organization using AWS Resource Access Manager (RAM)"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-owner-procedures.html
+  - claim: "If a consumer account leaves your organization, the interruptible reservation is automatically unshared from that account"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-owner-procedures.html
+  - claim: "Any instances running in the unshared reservation are eventually terminated"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-owner-procedures.html
+  - claim: "You can only view, launch, tag, share, and assign billing for interruptible reservations"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/interruptible-capacity-reservations.html
+  - claim: "Unlike open reservations, interruptible reservations will not automatically cover matching instances"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-consumer-procedures.html
+  - claim: "You must explicitly specify the reservation ID when launching"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-consumer-procedures.html
+  - claim: "you receive an interruption notice 2 minutes before instance termination"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-consumer-procedures.html
+  - claim: "The EventBridge event includes details about which instances will be terminated and the exact termination time"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-consumer-procedures.html
+  - claim: "EC2 Capacity Reservation Instance Interruption Warning"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/monitor-interruptible-cr.html
+  - claim: "EC2 Interruptible Capacity Reservation Allocation Reclamation Completed"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/monitor-interruptible-cr.html
+  - claim: "InterruptibleCapacityReservationInstancesTerminated"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/monitor-interruptible-cr.html
+  - claim: "You target these reservation types by pointing your Auto Scaling group at a Capacity Reservation Resource Group that contains a mix of different Capacity Reservations"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/use-distribution-segments.html
+  - claim: "You can consume Capacity Blocks or interruptible Capacity Reservations from your Auto Scaling group using launch-template-based targeting"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/launch-template-capacity-blocks.html
+  - claim: "Instances can be terminated with a 2-minute notice when the capacity owner reclaims capacity"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/launch-template-capacity-blocks.html
+  - claim: "Launch-template-based targeting of Capacity Blocks or interruptible Capacity Reservations is not supported with mixed instances policies"
+    source: https://docs.aws.amazon.com/autoscaling/ec2/userguide/launch-template-capacity-blocks.html
+  - claim: "When the capacity of an interruptible Capacity Reservation is reclaimed, instances receive an interruption notice 2 minutes before termination"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-lifecycle.html
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">AWS Architecture Series &middot; #136 &middot; Reliability</div>
+  <h1 class="post-title">A two-minute warning and nowhere to go</h1>
+  <p class="post-subtitle">The third capacity type in a distribution segment gives you a two-minute interruption notice, which makes it read like Spot. The difference is what happens after the two minutes: nothing.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Dec 2026</span>
+    <span>AWS Well-Architected &middot; Reliability</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      Post #134 covered the reservation you hold indefinitely and may accidentally share. Post #135 covered
+      the one that ends on a clock and takes your instances with it. This is the third capacity type a
+      distribution segment can hold, and it is the only one where somebody else decides when your instances
+      die.
+    </p>
+    <p>
+      The premise is reasonable and the mechanism is small:
+      <em>&ldquo;Interruptible Capacity Reservations help you make unused capacity temporarily available for
+      other workloads within your account&rdquo;</em>, shared onward with RAM. One team's idle reserved
+      capacity becomes another team's compute until the first team wants it back.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>It looks like Spot, and the resemblance stops at the notice</strong></div>
+      <div class="challenge-body">
+        <p>
+          A consumer gets what Spot gives:
+          <em>&ldquo;you receive an interruption notice 2 minutes before instance termination&rdquo;</em>,
+          through EventBridge, and
+          <em>&ldquo;The EventBridge event includes details about which instances will be terminated and the
+          exact termination time.&rdquo;</em>
+        </p>
+        <p>
+          What Spot also gives you is somewhere to land &mdash; an Auto Scaling group that replaces a
+          reclaimed Spot instance with On-Demand, a mixed instances policy that rebalances. Here the
+          documentation closes that door in one clause:
+          <em>&ldquo;there is no fallback to On-Demand or Spot&rdquo;</em>.
+        </p>
+        <p>
+          So the capacity does not get more expensive when it is reclaimed. It stops existing. An
+          architecture that treats this as cheap Spot capacity has imported the interruption without the
+          recovery, and the recommendation attached to it is unusually blunt:
+          <em>&ldquo;We recommend that you only use interruptible Capacity Reservations for applications
+          that can be interrupted.&rdquo;</em>
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>The reclaim is a number going down, and its blast radius depends on idle headroom</strong></div>
+      <div class="challenge-body">
+        <p>
+          There is no "reclaim" API. The owner edits the allocation on the source reservation &mdash;
+          <code>update-interruptible-capacity-reservation-allocation</code> with a new
+          <code>--target-instance-count</code> &mdash; and
+          <em>&ldquo;All modifications to allocated instance count are done through the source Capacity
+          Reservation, not directly on the interruptible Capacity Reservation.&rdquo;</em>
+        </p>
+        <p>
+          What that edit does to running work is conditional, and this is the sentence worth keeping:
+          <em>&ldquo;When you reduce the allocation, we first reclaim available instances, then running
+          instances, until we meet the requested count.&rdquo;</em> With the consequence stated
+          immediately after:
+          <em>&ldquo;If we can meet the count entirely with available instances, no termination
+          occurs.&rdquo;</em>
+        </p>
+        <p>
+          So the same reduction &mdash; same API call, same numbers &mdash; is a no-op or a mass
+          termination depending on how much of the shared pool happened to be idle at that moment. The
+          owner is not choosing between those outcomes and is not told which one they are about to cause.
+          And the consumer, who is the one affected, has no say in it &mdash; the headroom that decides
+          their fate is a property of a pool somebody else administers.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>Nobody can modify the reservation the instances are in</strong></div>
+      <div class="challenge-body">
+        <p>
+          <em>&ldquo;You cannot directly modify or cancel an interruptible Capacity Reservation&rdquo;</em>
+          &mdash; and that is addressed to the owner, not the consumer. What the owner can do with it is
+          enumerated:
+          <em>&ldquo;You can only view, launch, tag, share, and assign billing for interruptible
+          reservations.&rdquo;</em>
+        </p>
+        <p>
+          Every lever lives on the source reservation. The interruptible reservation is a projection of an
+          allocation number, which is why its lifecycle is expressed as arithmetic on that number rather
+          than as its own create and delete. Reduce the number to zero and, by default,
+          <em>&ldquo;Amazon EC2 cancels the interruptible reservation when you reduce its allocation to
+          zero instances&rdquo;</em>.
+        </p>
+        <p>
+          There is a second mode for teams that share capacity on a cycle. With the zero size preference
+          set to retain,
+          <em>&ldquo;The interruptible Capacity Reservation remains active at zero capacity when you reduce
+          its allocation to zero&rdquo;</em> &mdash; so the reservation ID survives, and consumers' launch
+          templates keep pointing at something real between sharing windows.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <img src="/blog/assets/diagrams/arch-136-interruptible-reservations.svg" alt="Diagram: how an Amazon EC2 interruptible Capacity Reservation is created, consumed and reclaimed, and why it is not Spot. A capacity owner holds a source On-Demand Capacity Reservation, which must be in active state with no end date set, and allocates unused instances from it to an interruptible Capacity Reservation, with a maximum of 1000 instances at once and only one interruptible allocation per source Capacity Reservation. Amazon EC2 transfers those instances from the source reservation to the new interruptible reservation and retains the association between the source reservation and the interruptible Capacity Reservation. Billing splits rather than reduces: the source reservation is billed for total capacity minus allocated capacity and the interruptible reservation is billed for the allocated capacity, both in the owner account, and the owner can view, launch, tag, share, and assign billing for the interruptible reservation but cannot directly modify or cancel it. Sharing is only within your AWS organization using AWS Resource Access Manager, and if a consumer account leaves your organization the interruptible reservation is automatically unshared from that account and any instances running in the unshared reservation are eventually terminated. A capacity consumer must target the reservation explicitly, because interruptible Capacity Reservations are by default targeted Capacity Reservations and, unlike open reservations, interruptible reservations will not automatically cover matching instances, so you must explicitly specify the reservation ID when launching, using the interruptible-capacity-reservation market type. An Auto Scaling group can consume one through launch-template-based targeting, which is not supported with mixed instances policies. To reclaim, the owner reduces the allocation on the source reservation rather than calling any reclaim operation, since all modifications to allocated instance count are done through the source Capacity Reservation and not directly on the interruptible Capacity Reservation. When the allocation is reduced, Amazon EC2 first reclaims available instances, then running instances, until it meets the requested count, and if the count can be met entirely with available instances no termination occurs. Otherwise running instances receive a 2-minute interruption warning through EventBridge events, delivered as an EC2 Capacity Reservation Instance Interruption Warning event to the instance owner, and there is no fallback to On-Demand or Spot, so the instances are simply terminated. When terminated, the reclaimed instances become available in the source Capacity Reservation for immediate use, complete reclamation can take a few minutes depending on instance type and shutdown time, and the owner receives an EC2 Interruptible Capacity Reservation Allocation Reclamation Completed event while CloudTrail logs InterruptibleCapacityReservationInstancesTerminated. By default Amazon EC2 cancels the interruptible reservation when you reduce its allocation to zero instances, or with the zero size preference set to retain the interruptible Capacity Reservation remains active at zero capacity. Two pages disagree about resource groups: the considerations say you cannot add interruptible Capacity Reservations to capacity reservation groups, while the Auto Scaling distribution segments documentation has you target reservation types by pointing your Auto Scaling group at a Capacity Reservation Resource Group that contains a mix of different Capacity Reservations and lists interruptible reservations as one of those types.">
+
+    <h3>What the owner actually gives up, and what they do not</h3>
+    <p>
+      Creating the allocation moves instances rather than copying them. The source must be a plain, open-ended
+      reservation &mdash;
+      <em>&ldquo;Your Capacity Reservation must be in active state with no end date set&rdquo;</em> &mdash;
+      and the link back is kept:
+      <em>&ldquo;We retain the association between the source reservation and the interruptible Capacity
+      Reservation.&rdquo;</em> That is what makes the return path automatic:
+      <em>&ldquo;When terminated, the reclaimed instances become available in your source Capacity
+      Reservation for immediate use.&rdquo;</em>
+    </p>
+    <p>
+      What the owner does not give up is the bill. The split is stated as two line items, not a discount:
+      <em>&ldquo;Source reservation: You're billed for total capacity minus allocated capacity&rdquo;</em>
+      and
+      <em>&ldquo;Interruptible reservation: You're billed for the allocated capacity&rdquo;</em>. Both
+      reservations are in the owner's account, so the total is unchanged &mdash; sharing idle capacity moves
+      a line item and does not reduce a reservation bill. The lever that changes who pays is the billing
+      assignment listed among the few things the owner may do to the interruptible reservation.
+    </p>
+    <p>
+      That matters for how you justify this internally. The honest pitch is not "we will save money on our
+      reservations"; it is "the capacity we are already paying for will do some work". Those are different
+      claims, and only the second one survives the billing page.
+    </p>
+
+    <h3>The consumer has to opt in, and that is the one familiar part</h3>
+    <p>
+      After #134's open matching, the consumer side here is a relief:
+      <em>&ldquo;Interruptible Capacity Reservations are by default targeted Capacity Reservations, so you
+      need to target them in your instance launch&rdquo;</em>, and the consumer page is explicit about the
+      contrast &mdash;
+      <em>&ldquo;Unlike open reservations, interruptible reservations will not automatically cover matching
+      instances&rdquo;</em>, so
+      <em>&ldquo;You must explicitly specify the reservation ID when launching.&rdquo;</em>
+    </p>
+    <p>
+      The launch sets a market type of <code>interruptible-capacity-reservation</code> alongside the
+      reservation ID, which is the same shape as the Capacity Block launch in #135. For an Auto Scaling
+      group,
+      <em>&ldquo;You can consume Capacity Blocks or interruptible Capacity Reservations from your Auto
+      Scaling group using launch-template-based targeting&rdquo;</em> &mdash; with the same restriction that
+      applied to blocks:
+      <em>&ldquo;Launch-template-based targeting of Capacity Blocks or interruptible Capacity Reservations
+      is not supported with mixed instances policies.&rdquo;</em>
+    </p>
+
+    <h3>Two pages disagree about resource groups</h3>
+    <p>
+      This one changes which targeting path you pick, so it is worth stating as a conflict rather than
+      picking a side. The considerations list on the interruptible reservations page says:
+      <em>&ldquo;You can't add interruptible Capacity Reservations to capacity reservation groups&rdquo;</em>.
+    </p>
+    <p>
+      The Auto Scaling distribution segments documentation from #134 says the opposite is how you use them:
+      <em>&ldquo;You target these reservation types by pointing your Auto Scaling group at a Capacity
+      Reservation Resource Group that contains a mix of different Capacity Reservations&rdquo;</em>, and
+      <code>interruptible-capacity-reservation</code> is one of its four target capacity types. A third page,
+      on instance lifecycle within a group, describes what happens to these reservations in a group:
+      <em>&ldquo;When the capacity of an interruptible Capacity Reservation is reclaimed, instances receive
+      an interruption notice 2 minutes before termination.&rdquo;</em>
+    </p>
+    <p>
+      I cannot tell from the documentation which statement is current, and I have not tested it. What that
+      uncertainty is worth operationally: if you need interruptible capacity in a group today,
+      launch-template targeting is documented in one place with no contradiction, and a distribution segment
+      that includes this capacity type is a thing to verify in your own account before a workload depends on
+      it. That is a smaller claim than either page makes, and it is the one I can support.
+    </p>
+
+    <h3>Each side gets a different event, and the names matter</h3>
+    <p>
+      Both halves of this are EventBridge-driven, and the two events go to two different accounts. The
+      consumer's instances get
+      <em>&ldquo;EC2 Capacity Reservation Instance Interruption Warning&rdquo;</em> two minutes out. The
+      owner gets
+      <em>&ldquo;EC2 Interruptible Capacity Reservation Allocation Reclamation Completed&rdquo;</em> when
+      the reclaim finishes, which it needs to be, because
+      <em>&ldquo;Complete reclamation can take a few minutes depending on instance type and shutdown
+      time.&rdquo;</em>
+    </p>
+    <p>
+      Those few minutes are the part an owner's runbook gets wrong. Reducing the allocation does not hand
+      the capacity back synchronously; the capacity arrives when the consumer's instances have finished
+      shutting down. An owner reclaiming because their own workload is scaling up needs to wait for the
+      completion event rather than for the API call to return. CloudTrail records the destructive half
+      separately as
+      <em>&ldquo;InterruptibleCapacityReservationInstancesTerminated&rdquo;</em>, which is the audit trail
+      for "who ended those instances" when the answer is another team.
+    </p>
+
+    <h3>Organization-only sharing, and the exit nobody plans for</h3>
+    <p>
+      <em>&ldquo;You can share interruptible reservations only within your AWS organization using AWS
+      Resource Access Manager (RAM)&rdquo;</em> &mdash; narrower than standard Capacity Reservation sharing,
+      and sensible for a feature whose whole premise is that a trusted neighbour will take the
+      interruption.
+    </p>
+    <p>
+      The consequence is on the org boundary:
+      <em>&ldquo;If a consumer account leaves your organization, the interruptible reservation is
+      automatically unshared from that account&rdquo;</em>, and
+      <em>&ldquo;Any instances running in the unshared reservation are eventually terminated.&rdquo;</em>
+      So an account migration, a divestiture, or moving an account between organizations terminates
+      workloads that had nothing to do with the migration, with no reclaim involved and no two-minute
+      notice documented for that path.
+    </p>
+
+    <h3>The limits are small and worth knowing before you design around them</h3>
+    <p>
+      <em>&ldquo;You can create only one interruptible allocation per source Capacity Reservation&rdquo;</em>,
+      so one source reservation cannot be split across two consumer teams with separate reclaim policies &mdash;
+      they share one pool and one allocation number. And
+      <em>&ldquo;You can allocate a maximum of 1000 instances at once to an interruptible Capacity
+      Reservation&rdquo;</em>, which is a per-operation ceiling rather than a per-reservation one.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+
+    <h3>No fallback is the honest design for borrowed capacity</h3>
+    <p>
+      A fallback would be a lie about what is being shared. The owner's claim on this capacity is absolute
+      by construction &mdash; it is their reservation, temporarily lent &mdash; so a consumer instance that
+      survived reclamation by moving to On-Demand would mean the owner's reclaim had not actually worked.
+      Spot can offer a fallback because Spot capacity is not held on behalf of a specific other customer;
+      here it is.
+    </p>
+    <p>
+      The right response is not to wish for a fallback but to put one in your own architecture: a second
+      Auto Scaling group on ordinary capacity, a queue that survives its workers, a job that checkpoints.
+      The documentation's recommendation to use this only for interruptible applications is pointing at
+      exactly that.
+    </p>
+
+    <h3>Reclaiming idle capacity first is the kind thing to do</h3>
+    <p>
+      <em>&ldquo;we first reclaim available instances, then running instances&rdquo;</em> is the detail that
+      makes the feature usable in practice. An owner who shares 100 instances and needs 20 back will usually
+      get them from idle headroom and disturb nobody, because a shared pool is rarely fully subscribed.
+      Terminating running instances first would have made every reclaim an incident.
+    </p>
+    <p>
+      The cost of that kindness is the unpredictability in challenge 2: the outcome is a function of the
+      pool's instantaneous utilisation, which neither party monitors by default. The design optimises for
+      the common case and leaves the tail to the consumer's two minutes.
+    </p>
+
+    <h3>Putting every control on the source reservation keeps one owner</h3>
+    <p>
+      It reads as awkward that the reservation you are running in cannot be modified, cancelled, or resized
+      in its own right. The alternative is worse. If the interruptible reservation had its own size, there
+      would be two numbers describing one pool of hardware, and an owner could end up unable to reclaim
+      capacity they are still paying for. Expressing the whole thing as one allocation number on the source
+      means there is exactly one place the truth lives, and exactly one account that can change it.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+
+    <h3>The three capacity types, side by side</h3>
+    <p>
+      With #136 the distribution segment from #134 is fully covered, minus plain On-Demand.
+    </p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Property</th><th>ODCR (#134)</th><th>Capacity Block (#135)</th><th>Interruptible (#136)</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Who may consume it</td>
+            <td>Open by default</td>
+            <td>Must target the ID</td>
+            <td>Must target the ID</td>
+          </tr>
+          <tr>
+            <td>What ends your instances</td>
+            <td>Nothing &mdash; they keep running</td>
+            <td>The clock, at 11:30 UTC</td>
+            <td>Another account's edit</td>
+          </tr>
+          <tr>
+            <td>Warning you get</td>
+            <td>None needed</td>
+            <td>Known at purchase</td>
+            <td>2 minutes, via EventBridge</td>
+          </tr>
+          <tr>
+            <td>Fallback when it goes</td>
+            <td>n/a</td>
+            <td>None</td>
+            <td>None &mdash; stated explicitly</td>
+          </tr>
+          <tr>
+            <td>Who pays</td>
+            <td>Reservation owner</td>
+            <td>Buyer, up front</td>
+            <td>Owner, unless billing is assigned</td>
+          </tr>
+          <tr>
+            <td>Sharing scope</td>
+            <td>Accounts or organization</td>
+            <td>Not for UltraServer blocks</td>
+            <td>Organization only</td>
+          </tr>
+          <tr>
+            <td>Auto Scaling path</td>
+            <td>Preference and target, or segments</td>
+            <td>Launch template, or segments</td>
+            <td>Launch template; segments unclear</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Workloads to put here</td>
+            <td>Queue workers, batch, CI, dev</td>
+            <td>Termination has no fallback, so the work must be resumable elsewhere</td>
+          </tr>
+          <tr>
+            <td>Workloads to keep out</td>
+            <td>Anything serving users or holding state</td>
+            <td>Two minutes is not a drain window for a stateful service</td>
+          </tr>
+          <tr>
+            <td>Consumer-side handling</td>
+            <td>EventBridge rule on the interruption warning, plus a lifecycle hook</td>
+            <td>The event names the instances and the exact termination time</td>
+          </tr>
+          <tr>
+            <td>Owner-side runbook</td>
+            <td>Wait for the reclamation completion event, not the API response</td>
+            <td>Reclamation takes a few minutes while consumers shut down</td>
+          </tr>
+          <tr>
+            <td>Sharing on a cycle</td>
+            <td>Set the zero size preference to retain</td>
+            <td>The reservation ID survives, so consumer templates stay valid</td>
+          </tr>
+          <tr>
+            <td>Two consumer teams</td>
+            <td>Needs two source reservations</td>
+            <td>One interruptible allocation per source reservation</td>
+          </tr>
+          <tr>
+            <td>Expecting a cost saving</td>
+            <td>Do not</td>
+            <td>Billing splits across two line items in the same account</td>
+          </tr>
+          <tr>
+            <td>Account leaving the organization</td>
+            <td>Drain its interruptible workloads first</td>
+            <td>Unsharing eventually terminates whatever is running</td>
+          </tr>
+          <tr>
+            <td>Distribution segment including this type</td>
+            <td>Verify in your account before depending on it</td>
+            <td>The considerations and the segments documentation disagree</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running</h3>
+    <ul>
+      <li>
+        Whether anything on the consumer side subscribes to
+        <em>&ldquo;EC2 Capacity Reservation Instance Interruption Warning&rdquo;</em>. Without a rule, the
+        two minutes pass unnoticed and the termination looks like an unexplained instance loss.
+      </li>
+      <li>
+        Whether the owner's scale-up automation reclaims and then waits. Reducing the allocation and
+        immediately launching into the source reservation is a race against other teams' shutdown time.
+      </li>
+      <li>
+        The utilisation of the shared pool, on both sides. It is the variable that decides whether the next
+        reclaim is invisible or an outage, and neither party sees it by default.
+      </li>
+      <li>
+        Any account in the organization running interruptible workloads that is scheduled to move or close.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Six posts in, the word reservation has been stretched about as far as it goes. #134's reservation is a
+      slot you hold and might unknowingly share. #135's is a window you lose on a published schedule.
+      #136's is capacity you are borrowing from a colleague, on terms that are entirely theirs, with the
+      end announced two minutes ahead and nothing behind it.
+    </p>
+    <p>
+      The thing I did not expect is that the reclaim is not an event so much as an arithmetic side effect.
+      Nobody presses a button marked reclaim. Somebody lowers a number, and whether that number lands on
+      idle capacity or on running work is decided by the pool's utilisation in that instant &mdash; a value
+      neither the owner nor the consumer is shown. That is a reasonable design, and it means the
+      consumer's two-minute handler is not an edge case to write later. It is the part of this the consumer
+      actually controls.
+    </p>
+    <p>
+      The finding I would act on is the EventBridge rule, on the consumer side, before any workload goes
+      near this. Everything else here is a planning decision; that one is the difference between a
+      checkpointed job and an instance that vanished.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Reliability &mdash; Capacity Reservation Resource Groups: what a group actually is, how instances move between reservations inside one when a member is cancelled or reduced, and why the group is the unit a distribution segment points at.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/interruptible-capacity-reservations.html" target="_blank" rel="noopener">Interruptible Capacity Reservations &#8212; that the feature makes unused capacity temporarily available to other workloads, that reclaiming terminates the instances running inside the interruptible reservation, that the association with the source reservation is retained, the billing split across source and interruptible reservations, that the owner cannot directly modify or cancel the interruptible reservation and may only view, launch, tag, share and assign billing for it, the one-allocation-per-source limit, that these are targeted reservations by default, that they cannot be added to capacity reservation groups, that there is no fallback to On-Demand or Spot, and the recommendation to use them only for interruptible applications</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-owner-procedures.html" target="_blank" rel="noopener">Interruptible Capacity Reservations for capacity owners &#8212; that the source reservation must be active with no end date, the 1000-instance-per-operation ceiling, that reducing the allocation reclaims available instances before running ones and that no termination occurs when available instances cover the count, that all modifications go through the source reservation, the 2-minute EventBridge interruption warning, that reclaimed instances return to the source for immediate use, that complete reclamation takes a few minutes, the default cancellation and the retain zero size preference, and that sharing is organization-only with automatic unsharing and eventual termination when an account leaves</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-consumer-procedures.html" target="_blank" rel="noopener">Interruptible Capacity Reservations for capacity consumers &#8212; that unlike open reservations these do not automatically cover matching instances and the reservation ID must be specified explicitly at launch, the 2-minute interruption notice before termination, and that the EventBridge event names the instances and the exact termination time</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/monitor-interruptible-cr.html" target="_blank" rel="noopener">Monitor interruptible Capacity Reservations with EventBridge and CloudTrail &#8212; the EC2 Capacity Reservation Instance Interruption Warning event sent to the instance owner, the EC2 Interruptible Capacity Reservation Allocation Reclamation Completed event sent to the source reservation owner, and the CloudTrail event recorded when instances are terminated during reclamation</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-lifecycle.html" target="_blank" rel="noopener">Instance lifecycle in a group &#8212; that when the capacity of an interruptible Capacity Reservation is reclaimed, instances receive an interruption notice 2 minutes before termination</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/launch-template-capacity-blocks.html" target="_blank" rel="noopener">Target Capacity Blocks or interruptible Capacity Reservations from a launch template &#8212; that an Auto Scaling group consumes interruptible Capacity Reservations through launch-template-based targeting, that instances can be terminated with a 2-minute notice when the capacity owner reclaims capacity, and that this targeting path is not supported with mixed instances policies</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/use-distribution-segments.html" target="_blank" rel="noopener">Use Distribution Segments to target multiple Capacity Reservation types &#8212; that reservation types are targeted by pointing an Auto Scaling group at a Capacity Reservation Resource Group containing a mix of Capacity Reservations, which is the statement the interruptible considerations list contradicts; the rest of this page is covered in post #134</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-concepts.html" target="_blank" rel="noopener">Concepts for Amazon EC2 Capacity Reservations &#8212; further reading, the open and targeted matching behaviour this post compares against, covered in post #134; no claims in this post are drawn from it</a></li>
+    </ul>
+  </div>
+
+</div>
