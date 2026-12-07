@@ -107,7 +107,7 @@ def technical():
                 "bearer token, schema-validated")
     d.arrow(608, 228, 654, 228)
     d.step(631, 200, "4")
-    d.component(660, 86, 302, 62, "AWS DevOps Agent",
+    d.component(660, 86, 302, 62, "AWS Ops Agent",
                 "investigates; proposes; executes only on approval")
     d.arrow(811, 192, 811, 154)
 
