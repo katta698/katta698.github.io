@@ -1,0 +1,464 @@
+---
+title: 'Week 16 — A NAT Gateway Is Not an Egress Control'
+date: '2026-12-08T16:00:00'
+labels:
+- GCP
+- Terraform
+- GCP Weekly Lab
+slug: week-16-cloud-nat-egress-control
+verified: '2026-12-08'
+verified_claims:
+  - claim: "A single Cloud NAT gateway provides either Public NAT or Private NAT, not both"
+    source: https://docs.cloud.google.com/nat/docs/overview
+  - claim: "Secure Web Proxy has a default deny-all setting that blocks all outbound traffic until you explicitly allow it"
+    source: https://docs.cloud.google.com/secure-web-proxy/docs/overview
+  - claim: "TLS certificates are required for Secure Web Proxy only when clients connect to the proxy by using HTTPS"
+    source: https://docs.cloud.google.com/secure-web-proxy/docs/initial-setup-steps
+  - claim: "Secure Web Proxy requires a PRIVATE subnet and a REGIONAL_MANAGED_PROXY proxy-only subnet"
+    source: https://docs.cloud.google.com/secure-web-proxy/docs/initial-setup-steps
+  - claim: "Cloud NAT can log when a connection is created and when a packet is dropped because no port was available"
+    source: https://docs.cloud.google.com/nat/docs/monitoring
+  - claim: "The default TCP TIME_WAIT timeout for Cloud NAT is scheduled to decrease from 120 seconds to 30 seconds, across all regions"
+    source: https://docs.cloud.google.com/nat/docs/release-notes
+  - claim: "A proxy-only subnet for Secure Web Proxy is recommended as a /23, accommodating up to 512 proxy-only addresses"
+    source: https://docs.cloud.google.com/secure-web-proxy/docs/initial-setup-steps
+---
+<div id="jk-post">
+
+<div class="post-header">
+  <div class="post-eyebrow">GCP Platform Engineering Lab &middot; Week 16 of 58</div>
+  <div class="post-title">A NAT gateway is not an egress control</div>
+  <div class="post-subtitle">One of these gives a workload a way out. The other decides where it may go. They are not the same thing, and only one of them is a control.</div>
+  <div class="post-meta">
+    <span>8 December 2026</span>
+    <span>Cloud NAT &middot; Secure Web Proxy &middot; Terraform</span>
+    <span>cost pending</span>
+  </div>
+</div>
+
+<div class="toc">
+  <h3>&#128203; In This Post</h3>
+  <ol>
+    <li><a href="#overview">Lab Overview</a></li>
+    <li><a href="#services">Cloud Services and Concepts</a></li>
+    <li><a href="#architecture">Architecture and Workflow</a></li>
+    <li><a href="#prerequisites">Prerequisites</a></li>
+    <li><a href="#implementation">Implementation</a></li>
+    <li><a href="#validation">Validation and Evidence</a></li>
+    <li><a href="#security-cost">Security and Cost</a></li>
+    <li><a href="#troubleshooting">Troubleshooting and Lessons</a></li>
+    <li><a href="#cleanup">Cleanup and Key Takeaways</a></li>
+  </ol>
+</div>
+
+<div class="section" id="overview">
+<h2 id="overview">Lab Overview</h2>
+
+<p>A compliance questionnaire asks whether workloads can reach arbitrary
+destinations on the internet. Someone answers no &mdash; the machines have no
+public addresses, and everything goes out through a NAT gateway. Both halves
+of that sentence are true. The conclusion does not follow from them.</p>
+
+<p><strong>The problem.</strong> A NAT gateway is a connectivity device. Its
+job is to let a machine with no public address make an outbound connection.
+It has no opinion about where that connection goes. "Behind NAT" describes
+how traffic leaves, not whether anything decided it should.</p>
+
+<p><strong>The objective.</strong> Build it properly: a VM with no external
+IP, a Cloud NAT gateway, and then a Secure Web Proxy carrying a policy that
+allows exactly one destination. Send the same two requests through each and
+record what comes back.</p>
+
+<p><strong>Expected outcome.</strong> Through NAT, both hosts reachable &mdash;
+including one nobody approved. Through the proxy, one allowed and one refused.
+If both paths behave the same, there is no distinction to demonstrate.</p>
+
+<p><strong>Deployment method.</strong> Terraform on HCP Terraform agents with
+no stored credentials; the workspace mints an OIDC token per run and exchanges
+it for a short-lived Google token. Built in Week 02.</p>
+
+<h3>What this gives app teams</h3>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Capability</th><th>Who consumes it</th><th>What it replaces</th><th>What it costs them</th></tr></thead>
+<tbody>
+<tr><td>Outbound internet for workloads with no public address</td><td>Any team running private-only VMs</td><td>A public IP per VM, or a hand-built proxy box</td><td>Nothing &mdash; the gateway is platform-owned</td></tr>
+<tr><td>An allow-list for where workloads may actually go</td><td>Security, compliance</td><td>"It's behind NAT" offered as a control</td><td>One policy they can read</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+
+<div class="section" id="services">
+<h2 id="services">Cloud Services and Concepts</h2>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Service</th><th>Purpose here</th><th>What it is</th></tr></thead>
+<tbody>
+<tr><td>Cloud NAT</td><td>Gives the probe a way out</td><td>Managed network address translation. A VM with only an internal address can open outbound connections through it. There is no agent and no appliance &mdash; it is configuration on a Cloud Router.</td></tr>
+<tr><td>Cloud Router</td><td>The object the gateway attaches to</td><td>Normally a BGP speaker for hybrid connectivity. Here it peers with nothing; it exists because a NAT gateway is configuration <em>on</em> a router and needs one to hang off.</td></tr>
+<tr><td>Secure Web Proxy</td><td>The actual control</td><td>A managed explicit forward proxy for outbound HTTP and HTTPS. Clients are configured to send traffic to it, and it evaluates each request against a policy before forwarding.</td></tr>
+<tr><td>Gateway security policy</td><td>What the proxy enforces</td><td>A separate object from the proxy, holding ordered rules. Each rule has a priority, an action, and a session matcher describing which requests it applies to.</td></tr>
+<tr><td>Proxy-only subnet</td><td>Where the proxy runs</td><td>A subnet with purpose <code>REGIONAL_MANAGED_PROXY</code>, reserved for managed proxies. Not an ordinary subnet with a flag &mdash; the console files it in its own category, and the purpose cannot be changed later.</td></tr>
+<tr><td>Compute Engine</td><td>The probe</td><td>One e2-micro with no external IP. An instrument rather than the subject.</td></tr>
+<tr><td>Identity-Aware Proxy</td><td>Shell access without a public address</td><td>Tunnels SSH through Google's infrastructure, so the probe needs no external IP and no bastion.</td></tr>
+<tr><td>Terraform &amp; HCP Terraform</td><td>Declares it and applies it remotely</td><td>Infrastructure as code on hosted agents that authenticate per run through Workload Identity Federation, so no key is stored.</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>Why "no external IP" is not the same as "no internet"</h3>
+
+<p>The two ideas get conflated because they usually travel together. A VM
+without a public address cannot be <em>reached</em> directly from the internet
+&mdash; this one is reached all week through Identity-Aware Proxy, which is a
+different route, not an absence of one. Whether it can <em>reach</em> the
+internet is a separate question, answered by routing,
+and Cloud NAT is how you answer it yes.</p>
+
+<p>Google's own description of Public NAT is about connectivity: it lets
+resources that don't have external IPv4 addresses communicate with IPv4
+destinations on the internet. Nothing in that sentence is about policy,
+because the product is not a policy product.</p>
+
+<h3>Where the decision actually lives</h3>
+
+<p>Secure Web Proxy is an explicit forward proxy: clients point at it. What
+makes it a control is the policy attached to it, and the default posture is
+the useful part &mdash; the service <em>"has a default <code>deny-all</code>
+setting that blocks all outbound traffic until you explicitly allow it."</em></p>
+
+<p>That inverts the usual mental model. A rule on this proxy is not hardening
+something permissive; it is opening a specific hole in something that refuses
+everything. One rule naming one host is a complete egress policy.</p>
+</div>
+
+<div class="section" id="architecture">
+<h2 id="architecture">Architecture and Workflow</h2>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-16-cloud-nat-egress-control/docs/blog/week-16-architecture.svg" alt="A probe VM with no external IP inside the hub VPC, with two ways out drawn side by side. The upper path leaves the VPC through a Cloud NAT gateway and reaches the whole internet, approved or not. The lower path stays inside the VPC and goes through a Secure Web Proxy running in a proxy-only subnet, which allows one approved host and refuses everything else with 403." style="width:100%;height:auto">
+  <figcaption>Two ways out of one machine. The proxy sits inside the VPC because a proxy-only subnet puts it there; Cloud NAT sits outside because it is not in a subnet at all.</figcaption>
+</figure>
+
+<ol>
+<li>One e2-micro probe is created with no external IP, in an existing VPC subnet.</li>
+<li>A Cloud Router is created &mdash; no BGP, purely the object a NAT gateway attaches to.</li>
+<li>A Public Cloud NAT gateway is created and mapped to named subnets, with logging turned on.</li>
+<li>The same two hosts are requested from the probe, before and after the gateway exists.</li>
+<li>A proxy-only subnet, a gateway security policy and one allow rule are created.</li>
+<li>A Secure Web Proxy gateway joins them, and the probe sends the same two requests through it.</li>
+<li>Everything is destroyed, and the console is asked whether it is really gone.</li>
+</ol>
+
+<h3>Design decisions worth stating</h3>
+
+<p><strong>Three applies, not one.</strong> The measurement needs a state where
+the probe exists and the NAT does not, and another where the NAT exists and
+the proxy does not. Both flags default to false for that reason. A single
+apply would have made the week's own before-pictures impossible to take.</p>
+
+<p><strong>Plain HTTP between client and proxy.</strong>
+<em>"TLS certificates are required for Secure Web Proxy only when clients
+&mdash; the workloads, applications, or devices within your network &mdash;
+connect to the proxy by using HTTPS."</em> Keeping the client-to-proxy hop on
+HTTP means no certificate, no real domain, and a measurement that is about
+policy rather than about PKI.</p>
+
+<p><strong>One subnet mapped to the gateway, not all of them.</strong> The NAT
+form offers "all subnets" in one click. Choosing named subnets is the
+difference between a gateway for a workload and a gateway for the VPC &mdash;
+and, as it turned out, the difference between a working proxy and a broken
+one.</p>
+</div>
+
+<div class="section" id="prerequisites">
+<h2 id="prerequisites">Prerequisites</h2>
+
+<ul>
+<li>A project with Compute Engine enabled (Week 01), and keyless CI through Workload Identity Federation (Week 02).</li>
+<li>A VPC and a regional subnet (Week 04). This week creates no VPC.</li>
+<li>IAP TCP forwarding, because the probe has no public address and no bastion exists.</li>
+<li>A teardown check that can see a Secure Web Proxy gateway. At $1.25/hour it is the most expensive object this lab can create, and the org-wide sweep could not see the type until it was added for this week.</li>
+</ul>
+</div>
+
+<div class="section" id="implementation">
+<h2 id="implementation">Implementation</h2>
+
+<h3>What was deployed</h3>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>What</th><th>How many</th><th>Its job</th></tr></thead>
+<tbody>
+<tr><td>Probe VM + IAP firewall rule</td><td>1 + 1</td><td>e2-micro, no external IP; reachable only through IAP</td></tr>
+<tr><td>Cloud Router</td><td>1</td><td>The mount point for the NAT gateway. No BGP</td></tr>
+<tr><td>Cloud NAT gateway</td><td>1</td><td>Public NAT, logging on, mapped to named subnets</td></tr>
+<tr><td>Proxy-only subnet</td><td>1</td><td><code>REGIONAL_MANAGED_PROXY</code> &mdash; the proxy cannot exist without it</td></tr>
+<tr><td>Gateway security policy + rule</td><td>1 + 1</td><td><strong>The control.</strong> Allow one host; everything else hits the default deny</td></tr>
+<tr><td>Secure Web Proxy gateway</td><td>1</td><td>Joins network, subnet, proxy-only subnet, port and policy</td></tr>
+<tr><td>Service enablement</td><td>3</td><td>compute, networkservices, networksecurity</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>Eleven resources.</p>
+
+<h3>Step 1 &mdash; A machine with no way out</h3>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-16-cloud-nat-egress-control/docs/blog/screenshots/01-vm-no-external-ip.png" alt="Google Cloud console VM instances list showing one instance named wk16-probe with internal IP 10.20.0.10 and an empty External IP column" style="width:100%;height:auto">
+  <figcaption>The External IP column is empty. An internal address and nothing else &mdash; the state the rest of the week starts from.</figcaption>
+</figure>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-16-cloud-nat-egress-control/docs/blog/screenshots/02-no-nat-yet.png" alt="Google Cloud console Cloud NAT page showing no gateways, only a Get started button" style="width:100%;height:auto">
+  <figcaption>No gateway exists yet. Perishable &mdash; there is no console view of this once one does.</figcaption>
+</figure>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-16-cloud-nat-egress-control/docs/blog/screenshots/03-egress-fails.png" alt="Terminal output from the probe showing example.com returning 000 and neverssl.com returning 000" style="width:100%;height:auto">
+  <figcaption>Both hosts return <code>000</code> &mdash; curl's code for a connection that never opened. A terminal is used here because no console screen shows the result of a request to a named host.</figcaption>
+</figure>
+
+<p><strong>Validation:</strong> <code>000</code>, not a 4xx. The machine is not
+being refused by anything; it has no route out at all.</p>
+
+<h3>Step 2 &mdash; The router the gateway hangs off</h3>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-16-cloud-nat-egress-control/docs/blog/screenshots/04-create-router-form.png" alt="Cloud Router create form with Name, Network and Region marked required, and Cloud Router ASN, BGP keepalive interval and BGP identifier left optional" style="width:100%;height:auto">
+  <figcaption>Name, Network and Region carry the required asterisk. <strong>Cloud Router ASN does not</strong>, nor do the BGP fields &mdash; a router that only mounts a NAT gateway never peers with anything.</figcaption>
+</figure>
+
+<h3>Step 3 &mdash; The gateway, and the choices it asks for</h3>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-16-cloud-nat-egress-control/docs/blog/screenshots/05-nat-gateway-name-type.png" alt="Create Cloud NAT gateway form showing Gateway name, a NAT type radio group with Public pre-selected and Private below it, and the Select Cloud Router section" style="width:100%;height:auto">
+  <figcaption><strong>Public is pre-selected.</strong> Private NAT is the same radio group and a different product &mdash; $0.045/hr against $0.0014/hr, a 32&times; difference decided by one click.</figcaption>
+</figure>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-16-cloud-nat-egress-control/docs/blog/screenshots/06-nat-subnet-mapping.png" alt="Lower half of the Cloud NAT form showing IPv4 subnet ranges with a Source subnets selector, Cloud NAT IP addresses defaulting to Automatic recommended, and Network Service Tier defaulting to Premium" style="width:100%;height:auto">
+  <figcaption>Which subnets the gateway serves is its blast radius. IP allocation defaults to <em>Automatic</em>, which leaves you no stable address to give anyone who wants to allow-list you.</figcaption>
+</figure>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-16-cloud-nat-egress-control/docs/blog/screenshots/08-nat-logging-and-ports.png" alt="Advanced configurations section of the Cloud NAT form expanded, showing Port allocation with Min ports per VM set to 64 Default, and Timeouts for protocol connections including TCP time wait at 120 Default" style="width:100%;height:auto">
+  <figcaption>Inside <strong>Advanced configurations</strong>, collapsed by default: logging, port allocation, and timeouts. Min ports per VM is 64. TCP time wait reads <code>120 (Default)</code> &mdash; see Troubleshooting.</figcaption>
+</figure>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-16-cloud-nat-egress-control/docs/blog/screenshots/21-hcp-apply.png" alt="HCP Terraform run list for the gcp-week-16 workspace showing six runs, five successful and one errored, with the current run a destroy marked Applied" style="width:100%;height:auto">
+  <figcaption>Six runs, five successful and one errored. The failure is left visible: it is how the week learned that Secure Web Proxy rejects full self-links.</figcaption>
+</figure>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-16-cloud-nat-egress-control/docs/blog/screenshots/09-nat-created.png" alt="Cloud NAT list showing gateway wk16-nat on network hub in us-central1, NAT type Public, Cloud Router wk16-router, status Running" style="width:100%;height:auto">
+  <figcaption>Status <em>Running</em> means the gateway exists. It does not mean any traffic has succeeded.</figcaption>
+</figure>
+
+<h3>Step 4 &mdash; The gap</h3>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-16-cloud-nat-egress-control/docs/blog/screenshots/10-egress-now-open.png" alt="Terminal output from the probe after the NAT gateway exists, showing example.com returning 200 and neverssl.com returning 200" style="width:100%;height:auto">
+  <figcaption>The same command, six minutes later. Both hosts now answer <code>200</code> &mdash; and one of them is a destination nobody approved.</figcaption>
+</figure>
+
+<p><strong>Validation:</strong> this is the week's premise, and it is
+perishable. Once a policy is enforcing, this state cannot be reproduced
+without deleting the control.</p>
+
+<h3>Step 5 &mdash; A control in front of it</h3>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-16-cloud-nat-egress-control/docs/blog/screenshots/11-proxy-only-subnet.png" alt="VPC network details Subnets tab for the hub network, showing ordinary subnets in one table and a separate Reserved proxy-only subnets for load balancing table below it" style="width:100%;height:auto">
+  <figcaption>Proxy-only subnets get their own table. A proxy-only subnet is not an ordinary subnet with a setting changed, and its purpose cannot be changed after creation.</figcaption>
+</figure>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-16-cloud-nat-egress-control/docs/blog/screenshots/15-swp-created.png" alt="Network Security Web Proxies list showing wk16-swp with routing mode Explicit, region us-central1, network hub, web proxy IP address 10.20.0.11, ports 443 and an empty Certificate column" style="width:100%;height:auto">
+  <figcaption>The proxy's address is internal, and the <strong>Certificate column is empty</strong> &mdash; certificates are only required when clients reach the proxy over HTTPS.</figcaption>
+</figure>
+</div>
+
+<div class="section" id="validation">
+<h2 id="validation">Validation and Evidence</h2>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-16-cloud-nat-egress-control/docs/blog/screenshots/16-egress-through-proxy.png" alt="Terminal output showing the same two hosts sent through the Secure Web Proxy: example.com returns 200 and neverssl.com returns 403" style="width:100%;height:auto">
+  <figcaption>Same probe, same two hosts, through the proxy: the approved host answers 200, the unapproved one is refused 403 by policy.</figcaption>
+</figure>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Test</th><th>Expected result</th><th>Actual result</th><th>Status</th></tr></thead>
+<tbody>
+<tr><td>Approved host, no NAT</td><td>no connection</td><td><code>000</code></td><td>Pass</td></tr>
+<tr><td>Unapproved host, no NAT</td><td>no connection</td><td><code>000</code></td><td>Pass</td></tr>
+<tr><td>Approved host, Cloud NAT on</td><td>reachable</td><td><strong>200</strong></td><td>Pass</td></tr>
+<tr><td>Unapproved host, Cloud NAT on</td><td>reachable &mdash; the gap</td><td><strong>200</strong></td><td>Pass</td></tr>
+<tr><td>Approved host, through the proxy</td><td>allowed by the rule</td><td><strong>200</strong></td><td>Pass</td></tr>
+<tr><td>Unapproved host, through the proxy</td><td>refused by the default deny</td><td><strong>403</strong></td><td>Pass</td></tr>
+<tr><td>Refusal is auditable</td><td>a log entry naming the policy</td><td>403 at Warning, with <code>enforcedGatewaySecurityPolicy</code></td><td>Pass</td></tr>
+</tbody>
+</table>
+</div>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-16-cloud-nat-egress-control/docs/blog/screenshots/17-denial-in-logs.png" alt="Logs Explorer showing six gateway request entries alternating between example.com at 200 with Info severity and neverssl.com at 403 with Warning severity, with enforcedGatewaySecurityPolicy fields listed in the payload panel" style="width:100%;height:auto">
+  <figcaption>Every refusal is a log entry at Warning severity, and the policy names itself in the payload. The NAT path produced nothing comparable &mdash; a gateway that forwards everything has nothing to record.</figcaption>
+</figure>
+
+<p><strong>What the status codes prove.</strong> <code>000</code> is no
+connection; <code>200</code> is the destination answering; <code>403</code> is
+the proxy refusing a request it inspected. Rows three and four come from a single
+command looping over two hosts, and the only difference between them is which
+host was asked for &mdash; which the gateway did not care about.</p>
+
+<p><strong>One honest limit.</strong> The proxy sat beside an open NAT for the
+whole measurement. Both paths out existed at once, so the policy here is
+advice rather than enforcement: a workload could simply not use the proxy.
+Making it unavoidable means removing the direct path, which is the same
+second-door problem <a href="/blog/week-15-global-load-balancing/">Week 15</a>
+measured on a load balancer.</p>
+</div>
+
+<div class="section" id="security-cost">
+<h2 id="security-cost">Security and Cost</h2>
+
+<h3>Security</h3>
+
+<ul>
+<li><strong>"Behind NAT" is not an egress control</strong>, and that is the whole finding. If a questionnaire asks whether workloads can reach arbitrary destinations, a NAT gateway is not the evidence &mdash; a policy and its logs are.</li>
+<li><strong>Deny-by-default is the right posture and it is the product's default.</strong> The allow rule opens one host in something that refuses everything, rather than restricting something permissive.</li>
+<li><strong>Logging is off by default</strong>, inside a collapsed Advanced section. Egress goes unaudited by nobody opening it, not by anyone deciding.</li>
+<li><strong>The probe has no external address</strong> and shell access is through IAP, so no bastion exists and no port is open to the internet.</li>
+<li><strong>No service account keys</strong>, and the VM carries <code>enable-oslogin</code> and <code>block-project-ssh-keys</code> because the organization's policies refuse to create it otherwise.</li>
+</ul>
+
+<h3>Cost</h3>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Item</th><th>Rate (pricing export, 6 December)</th><th>This run</th></tr></thead>
+<tbody>
+<tr><td>Cloud NAT gateway</td><td>$0.0014 / hour</td><td>~45 minutes</td></tr>
+<tr><td>Cloud NAT data processing</td><td>$0.045 / GiB</td><td>negligible</td></tr>
+<tr><td><strong>Secure Web Proxy gateway</strong></td><td><strong>$1.25 / hour</strong></td><td>~25 minutes</td></tr>
+<tr><td>Secure Web Proxy data processing</td><td>$0.0193 / GiB</td><td>negligible</td></tr>
+<tr><td>e2-micro probe</td><td>free tier, us-central1</td><td>$0</td></tr>
+</tbody>
+</table>
+</div>
+
+<p class="note"><strong>Measured cost: not yet read.</strong> Those are rate
+card figures. The billing export is read the day <em>after</em> teardown,
+because an earlier week's export returned two different totals forty minutes
+apart on the day itself. The Secure Web Proxy gateway is about 893&times; the
+Cloud NAT gateway and roughly $900/month if left running &mdash; which is why
+the org-wide "is anything still running" sweep was taught to recognise the
+type <em>before</em> this week deployed one.</p>
+</div>
+
+<div class="section" id="troubleshooting">
+<h2 id="troubleshooting">Troubleshooting and Lessons</h2>
+
+<h3>A control that could refuse but not fulfil</h3>
+
+<p><strong>Problem:</strong> the first measurement through the proxy returned
+<code>403</code> for the unapproved host &mdash; correct &mdash; and
+<code>000</code> for the <strong>approved</strong> one.<br>
+<strong>Root cause:</strong> the proxy-only subnet was not in the NAT
+gateway's subnet list. The proxy had no route to the internet. A refusal is
+generated locally and needs no egress; fulfilling a request needs the proxy to
+reach the origin.<br>
+<strong>Resolution:</strong> add the proxy-only subnet to the gateway's
+mapping.<br>
+<strong>Lesson:</strong> a control that can only say no looks like it is
+working, right up until the allow rule is tested. If the lab had only measured
+the denial &mdash; the obvious thing to measure &mdash; it would have
+published a broken proxy as a working one.</p>
+
+<h3>A default that was announced and has not arrived</h3>
+
+<p><strong>Problem:</strong> the release notes say the Cloud NAT TCP
+<code>TIME_WAIT</code> default decreases from 120 seconds to 30 for gateways
+created after 30 September 2026. The create form showed <code>120
+(Default)</code>.<br>
+<strong>Root cause:</strong> unresolved. Asking the gateway created on
+8 December, in <code>us-central1</code>:</p>
+
+<pre><code class="language-text">tcpTimeWaitTimeoutSec: 120</code></pre>
+
+<p><strong>Resolution:</strong> report 120, with the API output beside it.<br>
+<strong>Lesson:</strong> this had already been written down as fact, from the
+release note, before the deployment contradicted it. A release note describes
+an intention with a date attached; the resource describes what happened. When
+they disagree, the resource wins.</p>
+
+<h3>An error message that blamed the wrong thing</h3>
+
+<p><strong>Problem:</strong> creating the proxy failed with <em>"provided
+subnetwork .../dev-us-central1 is not part of network .../hub"</em>. The
+subnet is in that network.<br>
+<strong>Root cause:</strong> the gateway's <code>network</code> and
+<code>subnetwork</code> fields want relative names
+(<code>projects/*/global/networks/*</code>). Full
+<code>https://www.googleapis.com/compute/v1/...</code> self-links fail the
+membership check.<br>
+<strong>Resolution:</strong> pass the relative form.<br>
+<strong>Lesson:</strong> the message described a topology problem that did not
+exist, which sent the first round of debugging at the VPC instead of at the
+string. <code>gcloud</code> returning a byte-identical self-link for the
+subnet's network is what ruled the topology out.</p>
+</div>
+
+<div class="section" id="cleanup">
+<h2 id="cleanup">Cleanup and Key Takeaways</h2>
+
+<h3>Cleanup</h3>
+
+<p><code>terraform destroy</code> removed all eleven resources. The hub VPC and
+its subnets belong to Week 04 and were untouched. Terraform reporting success
+is a claim about its own state file, so the services were asked directly:</p>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-16-cloud-nat-egress-control/docs/blog/screenshots/18-nat-gone.png" alt="Cloud NAT page after teardown, showing no gateways and only a Get started button" style="width:100%;height:auto">
+  <figcaption>No NAT gateway. This figure is identical to the one taken before anything existed &mdash; the console cannot distinguish "never created" from "destroyed", which is why teardown is also verified org-wide.</figcaption>
+</figure>
+
+<figure>
+  <img src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-16-cloud-nat-egress-control/docs/blog/screenshots/19-swp-gone.png" alt="Network Security Web Proxies list after teardown, showing an empty table with no proxies" style="width:100%;height:auto">
+  <figcaption>No web proxies. At $1.25/hour this is the figure that matters most at teardown.</figcaption>
+</figure>
+
+<p>Confirmed again by querying Cloud Asset Inventory across the organization
+for sixteen billable resource types &mdash; a sweep that fails loudly if it
+cannot see anything, rather than reporting good news while blind.</p>
+
+<h3>Key takeaways</h3>
+
+<ul>
+<li><strong>A NAT gateway answers "can this leave", not "where may it go".</strong> It gave the probe the whole internet and made no decision about any of it.</li>
+<li><strong>The control is a policy with logs.</strong> The refusal carried the policy's own name; the NAT path produced nothing to audit.</li>
+<li><strong>Deny-by-default changes what a rule means.</strong> On this proxy, a rule opens a hole rather than closing one.</li>
+<li><strong>Test the allow path, not just the deny path.</strong> A control that can only refuse looks healthy until something is supposed to succeed.</li>
+<li><strong>A policy beside an open route is advice.</strong> Both ways out existed throughout; making the proxy unavoidable is a separate piece of work.</li>
+</ul>
+
+<h3>References</h3>
+
+<ul>
+<li><a href="https://docs.cloud.google.com/nat/docs/overview">Cloud NAT overview</a> &mdash; Public and Private NAT, and what a gateway is for</li>
+<li><a href="https://docs.cloud.google.com/nat/docs/monitoring">Cloud NAT logging and monitoring</a> &mdash; what can be logged</li>
+<li><a href="https://docs.cloud.google.com/secure-web-proxy/docs/overview">Secure Web Proxy overview</a> &mdash; the deny-all default</li>
+<li><a href="https://docs.cloud.google.com/secure-web-proxy/docs/initial-setup-steps">Secure Web Proxy setup</a> &mdash; the two subnets, and when certificates are required</li>
+<li><a href="https://github.com/katta698/GCP-Platform-Engineering-Lab/tree/main/week-16-cloud-nat-egress-control">week-16-cloud-nat-egress-control</a> &mdash; Terraform, the measurement script, the raw results and the lab guide</li>
+</ul>
+</div>
+
+</div>
