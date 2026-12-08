@@ -64,6 +64,68 @@ PRE_STANDARD = {
         "Re-check when the post is migrated.",
 }
 
+# Lab posts whose build section names no deploy or apply step at all.
+#
+# Measured 2026-12-08: 45 of 57. For every one of them `deploy_step` returns
+# None, `premature_figures` returns [], and this check passes without having
+# examined a single figure - while printing a line that reads as though it
+# had. That is how a figure-order defect reached a published post on the very
+# week this file was pointed at it.
+#
+# A lab post deploys something; if its build section never says where, the
+# order this check exists to police is not expressible. So from now on that
+# is a FAILURE for any post not named below. These are grandfathered because
+# they are already published and retro-fitting a heading to 45 posts is a
+# different job - but they are named, so the gap is a recorded fact rather
+# than silence.
+NO_DEPLOY_STEP = {
+    "week-01-gcp-landing-zone.html",
+    "week-02-keyless-ci.html",
+    "week-03-org-policy-guardrails.html",
+    "week-04-shared-vpc.html",
+    "week-05-project-factory.html",
+    "week-06-billing-export.html",
+    "week-07-asset-inventory.html",
+    "week-08-iam-deny.html",
+    "week-09-ecs-fargate-self-service.html",
+    "week-09-sa-lifecycle.html",
+    "week-10-centralized-logging.html",
+    "week-10-group-access.html",
+    "week-10-opentelemetry.html",
+    "week-11-jit-access.html",
+    "week-11-managed-prometheus.html",
+    "week-11-security-hub-guardduty.html",
+    "week-12-config-compliance-automation.html",
+    "week-12-detections-as-code.html",
+    "week-12-secret-management.html",
+    "week-13-diagnostic-settings-at-scale.html",
+    "week-13-waf-shield-protection.html",
+    "week-14-postgres-no-passwords.html",
+    "week-14-vpc-flow-logs-intelligence.html",
+    "week-15-cloudtrail-audit-forensics.html",
+    "week-15-golden-path.html",
+    "week-16-devops-agent-investigations.html",
+    "week-16-sql-failover-group.html",
+    "week-17-mcp-platform-ops.html",
+    "week-18-eks-self-service.html",
+    "week-19-gitops-argocd.html",
+    "week-2-automating-postgresql-provisioning-with-servicenow-an.html",
+    "week-20-eventbridge-accountable-bus.html",
+    "week-21-bluegreen-ecs.html",
+    "week-22-container-image-security.html",
+    "week-23-service-networking-lattice.html",
+    "week-24-chaos-engineering-fis.html",
+    "week-25-serverless-microservices.html",
+    "week-26-dynamodb-tenant-isolation.html",
+    "week-27-elasticache-valkey.html",
+    "week-28-rds-multi-region-failover.html",
+    "week-29-dms-migration-validation.html",
+    "week-3-self-service-ec2-fleet-patching-with-aws-ssm.html",
+    "week-30-ebs-snapshot-protection.html",
+    "week-4-building-a-fleet-intelligence-platform-with-aws-glue-.html",
+    "week-7-iam-identity-center-sso-multi-account-permission-sets.html",
+}
+
 # The heading that turns a plan into infrastructure. Matching a bare "deploy"
 # is not enough: Week 5 names its deploy step "Push to GitHub and apply via HCP"
 # and its NEXT step "Test immediately after deploy", so a loose match picked the
@@ -166,6 +228,12 @@ def self_test():
          premature_figures(build_narrative(excused)) == []),
         ("says nothing when a post has no deploy step",
          premature_figures(build_narrative(nodeploy)) == []),
+        # The gap that let a real defect through: premature_figures is silent
+        # without a deploy step, so main() must refuse rather than pass.
+        ("a post with no deploy step is detectable",
+         deploy_step(build_narrative(nodeploy)) is None),
+        ("a named deploy step is still found",
+         deploy_step(build_narrative(good)) is not None),
         ("treats a missing build section as failure",
          build_narrative('<div id="other"><figure></figure></div>') == ""),
         ("finds the master-standard implementation section",
@@ -259,6 +327,13 @@ def main():
             failures.append(name)
             print('  [FAIL] %-52s no build section found (looked for how / '
                   'build / how-we-built-it / implementation)' % name)
+            continue
+        if deploy_step(narrative) is None and name not in NO_DEPLOY_STEP:
+            # Not "nothing to check" - the thing this check measures against
+            # does not exist. Silence here is how the rule stopped applying.
+            failures.append(name)
+            print('  [FAIL] %-52s build section names no deploy/apply step, '
+                  'so figure order cannot be checked at all' % name)
             continue
         checked += 1
         bad = premature_figures(narrative)
