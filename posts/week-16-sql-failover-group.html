@@ -1,0 +1,425 @@
+---
+title: 'Week 16 — One Connection String, Two Regions: A Geo-Failover Measured at 11.2 Seconds'
+date: '2026-12-07T19:00:00'
+labels:
+- Azure
+- Terraform
+- Azure Weekly Lab
+slug: week-16-sql-failover-group
+verified: '2026-12-07'
+verified_claims:
+  - claim: "Failover groups provide read-write and read-only listener endpoints that remain unchanged during geo-failovers, and the time to live of the primary and secondary listener DNS record is 30 seconds"
+    source: "https://learn.microsoft.com/en-us/azure/azure-sql/database/failover-group-sql-db"
+  - claim: "Customer managed is the recommended failover policy and its command-line value is manual; with Microsoft managed the grace period can't be set below one hour and failover is initiated for all failover groups in the region rather than one"
+    source: "https://learn.microsoft.com/en-us/azure/azure-sql/database/failover-group-sql-db"
+  - claim: "Failover performs full data synchronization between primary and secondary databases before the secondary switches to the primary role, which guarantees no data loss, while forced failover switches immediately and can lose data"
+    source: "https://learn.microsoft.com/en-us/azure/azure-sql/database/failover-group-sql-db"
+  - claim: "Hyperscale secondary databases created through a failover group inherit the high availability settings of their respective primary databases, and the secondary can't be in the same Azure region as the primary"
+    source: "https://learn.microsoft.com/en-us/azure/azure-sql/database/failover-group-sql-db"
+  - claim: "Hyperscale compute is billed per replica, the compute size range is 2 to 192 vCores, and storage is allocated between 10 GB and 128 TB and billed on actual allocation"
+    source: "https://learn.microsoft.com/en-us/azure/azure-sql/database/service-tier-hyperscale"
+  - claim: "SQL Database Hyperscale provisioned Gen5 compute is priced at 0.219192 per vCore per hour in both South Central US and Central US"
+    source: "https://prices.azure.com/api/retail/prices"
+---
+<div id="jk-post">
+
+<div class="meta">
+  <span class="stack-badge">Azure SQL Hyperscale</span>
+  <span class="stack-badge">Failover Groups</span>
+  <span class="stack-badge">Microsoft Entra ID</span>
+  <span class="stack-badge">Azure Policy</span>
+  <span class="stack-badge">Terraform</span>
+</div>
+
+<div class="post-eyebrow">Azure Platform Engineering Lab &middot; Week 16 of 53</div>
+
+<h1>Week 16 &mdash; One Connection String, Two Regions: A Geo-Failover Measured at 11.2 Seconds</h1>
+
+<p class="post-subtitle">An untested failover group is a diagram. This one was
+failed over twice, with a client writing through it the whole time, and the
+numbers are what a reader actually needs: how long writes failed, and whether
+anything committed was lost.</p>
+
+<h2>&#128203; In This Post</h2>
+<ul>
+  <li><a href="#overview">Lab Overview</a></li>
+  <li><a href="#services">Cloud Services and Concepts</a></li>
+  <li><a href="#architecture">Architecture and Workflow</a></li>
+  <li><a href="#prerequisites">Prerequisites</a></li>
+  <li><a href="#implementation">Implementation</a></li>
+  <li><a href="#validation">Validation and Evidence</a></li>
+  <li><a href="#security-cost">Security and Cost</a></li>
+  <li><a href="#troubleshooting">Troubleshooting and Lessons</a></li>
+  <li><a href="#cleanup">Cleanup and Key Takeaways</a></li>
+</ul>
+
+<h2 id="overview">Lab Overview</h2>
+
+<p><strong>The problem.</strong> Disaster recovery for a database usually gets
+as far as a second copy in a second region, and stops. The part nobody tests is
+the application: when the database moves, does the application follow, and what
+does it experience while that happens? A connection string naming a server is a
+connection string that has to change &mdash; in a deployment, under pressure,
+at the worst possible moment.</p>
+
+<p><strong>The objective.</strong> Build the pair properly, point the
+application at something that is not a server, fail over for real, and measure
+two things from the client's side: the window where writes failed, and whether
+any committed row was lost.</p>
+
+<p><strong>The outcome.</strong> <strong>11.2 seconds</strong> of failed writes
+on the failover and <strong>12.9 seconds</strong> on the fail back, with
+<strong>zero committed rows lost</strong> either time. The application's
+connection string never changed, and in each run some rows were accepted by one
+region and the rest by the other &mdash; the handover is visible in the data
+rather than inferred from a clock.</p>
+
+<h2 id="services">Cloud Services and Concepts</h2>
+
+<table>
+<thead><tr><th>Service</th><th>Purpose here</th><th>What it is</th></tr></thead>
+<tbody>
+<tr><td><strong>Azure SQL logical server</strong></td>
+    <td>Two of them, one per region</td>
+    <td>Not a machine. An endpoint, a firewall and an authentication configuration with a name in <code>database.windows.net</code>; the database is what has compute</td></tr>
+<tr><td><strong>Hyperscale service tier</strong></td>
+    <td>Runs the <code>orders</code> database</td>
+    <td>Separates compute from storage. Storage grows on demand from 10&nbsp;GB to 128&nbsp;TB, and <strong>compute is billed per replica</strong> &mdash; the fact that decides this week's cost</td></tr>
+<tr><td><strong>Failover group</strong></td>
+    <td>Moves the database between regions as a unit</td>
+    <td>A declarative layer over geo-replication: it creates the geo-secondary, keeps it in sync, and owns the failover operation</td></tr>
+<tr><td><strong>Read-write listener</strong></td>
+    <td>The only host the application ever names</td>
+    <td>A DNS CNAME pointing at whichever server currently holds the primary role, with a 30-second TTL</td></tr>
+<tr><td><strong>Entra-only authentication</strong></td>
+    <td>Removes the password from the design</td>
+    <td>A server-level setting that disables SQL authentication entirely, including SQL Server administrators and users</td></tr>
+</tbody>
+</table>
+
+<p><strong>One distinction worth making early.</strong> A <em>failover</em>
+synchronises first and then switches, which is why it can only run while the
+primary is reachable &mdash; and why it guarantees no data loss. A <em>forced
+failover</em> switches immediately without waiting, which is what you use when
+the primary is gone, and it is the one that can lose transactions. This week
+performed the first kind, twice.</p>
+
+<h2 id="architecture">Architecture and Workflow</h2>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-16-sql-failover-group/docs/blog/diagrams/week-16-architecture.svg" alt="Architecture diagram. On the left a client holds a single connection string naming a failover group listener rather than a server; the listener is a DNS CNAME with a 30 second time to live. On the right, two Azure regions. South Central US holds an Azure SQL logical server with Entra-only authentication and the orders database on the Hyperscale tier at 2 vCores, currently primary. Central US holds a second logical server configured identically and a geo-replica of the same database, currently secondary. The two databases replicate continuously. The listener resolves to South Central US now and to Central US after a customer-managed failover, with no change to the client's connection string." style="width:100%;max-width:900px" />
+  <figcaption><strong>The client names the group, not a server.</strong> That
+  one indirection is the entire mechanism.</figcaption>
+</figure>
+
+<ol>
+  <li>Terraform creates two logical servers, one per region, both Entra-only.</li>
+  <li>It creates the <code>orders</code> database on the primary only.</li>
+  <li>The failover group creates the geo-secondary itself, at the same tier and
+      size, and seeds it before replication starts.</li>
+  <li>A client connects to <code>&lt;group&gt;.database.windows.net</code> with
+      an Entra token and writes in a loop, recording which server accepted each row.</li>
+  <li>A customer-managed failover switches the roles.</li>
+  <li>The listener's DNS record is updated; the client reconnects and carries on
+      writing, to the other region, unchanged.</li>
+</ol>
+
+<p><strong>Three design decisions.</strong></p>
+
+<p><em>Zero high-availability replicas, deliberately.</em> Azure defaults
+Hyperscale to one, and a Hyperscale geo-secondary <strong>inherits its
+primary's high-availability setting</strong>. Leaving the default would have
+bought four compute replicas for a week that needs two. It is also the wrong
+choice in production, where that replica is what makes a <em>local</em>
+failover fast &mdash; this week protects against losing a region, nothing
+smaller.</p>
+
+<p><em>Customer-managed failover policy.</em> Microsoft-managed failover fires
+for every group in a region at once, cannot be triggered for a single group,
+and waits a grace period that cannot be set below one hour. That is unusable
+as a drill and unusable as a targeted recovery.</p>
+
+<p><em>No private endpoint.</em> Week 14 already showed a database with public
+access disabled behind a private endpoint. A failover group behind private
+endpoints needs private DNS resolving a listener CNAME in whichever region is
+currently primary, and that deserves its own week rather than a footnote in
+this one. Here the servers are reachable on the public endpoint with a firewall
+rule naming one address.</p>
+
+<h2 id="prerequisites">Prerequisites</h2>
+
+<ul>
+  <li>An Azure subscription where <code>Microsoft.Sql</code> is registered, and
+      <strong>two regions that will actually provision SQL for you</strong> &mdash;
+      see Troubleshooting, because this is not a given.</li>
+  <li>A Microsoft Entra identity to set as the server administrator on both servers.</li>
+  <li>Terraform 1.10+, <code>azurerm</code> ~&gt; 5.2, Azure CLI 2.86+.</li>
+  <li>A client with the ODBC Driver 17 or 18 for SQL Server, to connect with a token.</li>
+  <li><strong>Budget awareness</strong>: this costs roughly <strong>$0.88 per
+      hour</strong> while it runs. It is not a week to leave up overnight.</li>
+</ul>
+
+<h2 id="implementation">Implementation</h2>
+
+<h3>Step 1 &mdash; Price the week before building it</h3>
+
+<p><strong>Why.</strong> A failover group needs a second compute replica in a
+second region, and Hyperscale bills compute per replica. That is the whole cost
+story and it is knowable before anything exists.</p>
+
+<figure class="screenshot" data-prereq>
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-16-sql-failover-group/docs/blog/screenshots/01-price-check.png" alt="Terminal output from price_check.py listing flat recurring meters for Azure SQL Database in South Central US, with the vCore meter at 0.219192 per hour highlighted and a note that 380 flat meters are acknowledged in meters.json." style="width:100%;max-width:900px" />
+  <figcaption><strong>Every meter the week can bill, acknowledged before
+  deploying.</strong> This is the one figure that is a terminal capture: the
+  portal has no surface that enumerates the meters a service can charge &mdash;
+  the pricing calculator prices a configuration you describe to it, which is the
+  opposite question.</figcaption>
+</figure>
+
+<p><strong>Serverless is not the cheaper option here.</strong> Serverless
+Hyperscale Gen5 is $0.702 per vCore-hour against $0.219192 provisioned. It pays
+off on an idle database; this week drives a continuous write loop.</p>
+
+<h3>Step 2 &mdash; Make the password impossible, on both servers</h3>
+
+<p><strong>Why.</strong> A credential that has to exist in two regions is a
+credential that has to be kept in step in two regions. Removing it removes the
+problem rather than managing it.</p>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-16-sql-failover-group/docs/blog/screenshots/02-entra-only-auth.png" alt="Azure portal, the Microsoft Entra ID blade of the logical server sql-wk16-dev-scus-001. Callout 1 marks the Entra admin name, redacted. Callout 2 marks the ticked checkbox Support only Microsoft Entra authentication for this server. The page states that SQL authentication will be disabled, including SQL Server administrators and users." style="width:100%;max-width:900px" />
+  <figcaption><strong>1</strong> the Entra administrator, the only way in.
+  <strong>2</strong> SQL authentication disabled for the whole server. This is a
+  per-server setting and it has to be true on <em>both</em> &mdash; a promoted
+  secondary authenticates on its own terms.</figcaption>
+</figure>
+
+<p>In Terraform that is <code>administrator_login</code> omitted entirely and:</p>
+
+<pre><code>azuread_administrator {
+  login_username              = var.entra_admin_login
+  object_id                   = var.entra_admin_object_id
+  tenant_id                   = var.tenant_id
+  azuread_authentication_only = true
+}</code></pre>
+
+<h3>Step 3 &mdash; Choose the tier, which is choosing the bill</h3>
+
+<p><strong>Why.</strong> Four settings on one blade move the cost of this week,
+and one of them is a default that silently doubles the replica count.</p>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-16-sql-failover-group/docs/blog/screenshots/03-hyperscale-compute.png" alt="Azure portal, Compute + storage blade of the orders database. Callout 1 marks Service tier Hyperscale. Callout 2 marks the vCores slider at 2. Callout 3 marks High Availability Secondary Replicas at 0 Replicas. Callout 4 marks Locally-redundant backup storage selected. A cost summary panel on the right reads 160.01 per vCore per month, times 2 vCores, HA replicas times 0, estimated compute cost 320.02 USD per month." style="width:100%;max-width:900px" />
+  <figcaption><strong>1</strong> Hyperscale. <strong>2</strong> 2 vCores, the
+  Hyperscale minimum. <strong>3</strong> zero HA replicas &mdash; the
+  geo-secondary inherits this. <strong>4</strong> locally-redundant backups
+  rather than the geo-redundant default at twice the price. The portal's own
+  cost summary reads $320.02 a month for the primary alone, which is
+  $0.219192 per vCore-hour &times; 2 &times; 730.</figcaption>
+</figure>
+
+<h3>Step 4 &mdash; Create the group, and read the listener</h3>
+
+<p><strong>Why.</strong> Only the primary's database is declared in Terraform.
+The failover group creates the geo-secondary itself &mdash; which is also why
+the cost doubles rather than being a decision taken twice.</p>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-16-sql-failover-group/docs/blog/screenshots/04-failover-group.png" alt="Azure portal, the failover group configuration page before any failover. A map shows the two regions linked. Callout 1 marks the row for sql-wk16-dev-scus-001, South Central US, role Primary, read-write failover policy Customer managed. Callout 2 marks sql-wk16-dev-cus-001, Central US, role Secondary. Callout 3 marks the read-write listener endpoint, fog-orders-wk16-dev-scus-001.database.windows.net." style="width:100%;max-width:900px" />
+  <figcaption><strong>Before.</strong> <strong>1</strong> South Central US is
+  Primary. <strong>2</strong> Central US is Secondary. <strong>3</strong> the
+  read-write listener &mdash; the only host the application names. Remember this
+  string; it is half of the proof.</figcaption>
+</figure>
+
+<h2 id="validation">Validation and Evidence</h2>
+
+<p>Nineteen checks ran against Azure rather than against Terraform state. The
+ones that matter:</p>
+
+<table>
+<thead><tr><th>Test</th><th>Expected</th><th>Actual</th><th>Status</th></tr></thead>
+<tbody>
+<tr><td>Entra-only authentication, both servers</td><td>true</td><td><code>true</code>, both</td><td>&#9989;</td></tr>
+<tr><td>A password login is refused</td><td>refused</td><td>refused</td><td>&#9989;</td></tr>
+<tr><td>Tier and size</td><td>Hyperscale, 2 vCores</td><td><code>Hyperscale</code>, <code>2</code></td><td>&#9989;</td></tr>
+<tr><td>High-availability replicas</td><td>0</td><td><code>0</code></td><td>&#9989;</td></tr>
+<tr><td>Failover policy</td><td>customer managed</td><td><code>Manual</code></td><td>&#9989;</td></tr>
+<tr><td>Listener CNAME names the primary region</td><td>southcentralus</td><td><code>cr12.southcentralus1-a.control…</code></td><td>&#9989;</td></tr>
+<tr><td><strong>Guardrail refuses a 4-vCore database</strong></td><td>denied</td><td><strong>not denied</strong></td><td>&#10060;</td></tr>
+</tbody>
+</table>
+
+<p>That last row is the most useful thing in the week. The policy was fixed
+after teardown and both halves of it are measured below &mdash; but on the day,
+the guardrail did not stop what it claimed to stop, and that is how it is
+reported.</p>
+
+<h3>The failover, measured from the client</h3>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-16-sql-failover-group/docs/blog/screenshots/06-write-window.png" alt="Terminal output from the write loop across a failover. It reports 763 writes attempted, 728 committed, a failure window of 12.9 seconds, zero committed rows missing afterwards, and rows accepted by both sql-wk16-dev-scus-001 and sql-wk16-dev-cus-001 within the same run. The errors during the window are Failed to update database orders because the database is read-only." style="width:100%;max-width:900px" />
+  <figcaption><strong>What the application experienced</strong>, from the fail
+  back &mdash; the second of the two runs. This is a terminal capture because
+  the portal does not report client-observed downtime: it reports the group's
+  state, which is a different fact.</figcaption>
+</figure>
+
+<table>
+<thead><tr><th></th><th>Fail over</th><th>Fail back</th></tr></thead>
+<tbody>
+<tr><td>Writes attempted / committed</td><td>763 / 728</td><td>565 / 532</td></tr>
+<tr><td><strong>Window of failed writes</strong></td><td><strong>11.2s</strong></td><td><strong>12.9s</strong></td></tr>
+<tr><td>Committed rows lost</td><td><strong>0</strong></td><td><strong>0</strong></td></tr>
+<tr><td>Rows accepted by</td><td>both servers</td><td>both servers</td></tr>
+</tbody>
+</table>
+
+<p>The errors inside the window are worth reading: <code>Failed to update
+database "orders" because the database is read-only</code>. That is the client
+still reaching the <em>old</em> primary, which has already become a secondary
+&mdash; exactly what a 30-second DNS TTL buys you. The loop reconnects on every
+failure rather than reusing its handle, because a pooled connection holds the
+old primary's address and would measure its own cache instead of the
+failover.</p>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-16-sql-failover-group/docs/blog/screenshots/07-roles-swapped.png" alt="The same Azure portal failover group page after the failover. Callout 1 marks sql-wk16-dev-cus-001, Central US, now role Primary. Callout 2 marks sql-wk16-dev-scus-001, South Central US, now Secondary. Callout 3 marks the read-write listener endpoint, which still reads fog-orders-wk16-dev-scus-001.database.windows.net, unchanged." style="width:100%;max-width:900px" />
+  <figcaption><strong>After.</strong> The roles have swapped regions and
+  <strong>3</strong> is byte-identical to the same line in the previous figure.
+  Underneath, the CNAME moved from
+  <code>cr12.southcentralus1-a.control.database.windows.net</code> to
+  <code>cr14.centralus1-a…</code>. The application was never told.</figcaption>
+</figure>
+
+<p>Neither figure proves anything alone. A database serving traffic in Central
+US proves only that a database exists in Central US. The claim is the
+<em>identity</em> of the listener across the pair.</p>
+
+<h2 id="security-cost">Security and Cost</h2>
+
+<p><strong>No password exists in the design.</strong> Entra-only authentication
+on both servers, a firewall admitting exactly one address, and Azure's own
+<em>Allow Azure services</em> rule deliberately not created &mdash; it admits
+every tenant's resources, not just this subscription's. Backups are
+locally-redundant, which is the cheaper choice and the honest one: geo-restore
+is a different recovery mechanism from the one this week tests.</p>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-16-sql-failover-group/docs/blog/screenshots/09-cost.png" alt="Azure Cost Management, cost analysis grouped by resource group. Callout 1 marks the total, 3.09 US dollars, against a 100 dollar monthly budget. Callout 2 marks rg-sql-wk16-dev-cus-001 at 1.76 dollars. Callout 3 marks rg-sql-wk16-dev-scus-001 at 1.33 dollars." style="width:100%;max-width:900px" />
+  <figcaption><strong>Measured, not estimated.</strong> $3.09 total against
+  $2.41 predicted before deployment: 8 vCore-hours in Central US and 6 in South
+  Central US at $0.219192 each, plus $0.02 of storage.</figcaption>
+</figure>
+
+<p><strong>The secondary's region billed more vCore-hours than the primary's</strong>,
+despite existing for less wall-clock time. Hour-boundary rounding is the likely
+explanation and the billing rows do not prove it, so it goes down as unexplained
+rather than reasoned away.</p>
+
+<h2 id="troubleshooting">Troubleshooting and Lessons</h2>
+
+<p><strong>Problem: the paired region refused to provision.</strong> Microsoft
+recommends putting the secondary in the primary's paired region, which for South
+Central US is North Central US.<br>
+<strong>Root cause:</strong> <code>ProvisioningDisabled &mdash; Provisioning is
+restricted in this region</code>. The capability API agrees in a way worth
+knowing: <code>az sql db list-editions</code> reports Hyperscale as
+<code>Visible</code> there and <code>Available</code> in South Central US,
+Central US, West US 3 and West Central US. <em>Visible</em> means the tier
+exists and your subscription may not provision it.<br>
+<strong>Resolution:</strong> the secondary runs in Central US, which costs the
+same as the primary region, making the pair $0.876768/hour rather than
+$0.803704.<br>
+<strong>Lesson:</strong> check region capability before designing around a
+region pair, and treat <em>Visible</em> as a refusal rather than an
+availability.</p>
+
+<p><strong>Problem: the guardrail let a 4-vCore database through.</strong> A
+management-group policy denies any SQL database above 2 vCores &mdash; and
+<code>az sql db create --capacity 4</code> created one anyway, while the
+identical request sent as raw ARM was refused.<br>
+<strong>Root cause:</strong> the request body.</p>
+
+<pre><code>az rest PUT   {"sku":{"name":"HS_Gen5","family":"Gen5","capacity":4}}   DENIED
+az sql db create --capacity 4  ->  {"sku":{"name":"HS_Gen5_4"}}        ALLOWED</code></pre>
+
+<p>The CLI never sends <code>sku.capacity</code>. It sends the composite name
+and ARM expands it into name plus capacity <em>after</em> policy has evaluated
+the request, so a rule written against <code>sku.capacity</code> has nothing to
+read. Terraform's <code>azurerm</code> provider sends the same composite form
+&mdash; which means the guardrail would not have stopped an 8-vCore database
+created by the tool this lab deploys with.<br>
+<strong>Resolution:</strong> the rule now matches both spellings &mdash;
+<code>sku.capacity</code> above the maximum, <em>or</em> a <code>sku.name</code>
+outside an allowlist &mdash; and all three cases are measured: composite 4
+denied, explicit 4 denied, composite 2 created.<br>
+<strong>Lesson:</strong> <strong>a policy evaluates the request, not the stored
+resource, and for Azure SQL those have different shapes.</strong> Week 14 learned
+the mirror image of this on PostgreSQL, where an allowlist used the composite
+name while ARM stores the split form.</p>
+
+<p><strong>Problem: <code>terraform destroy</code> refused to delete the
+group.</strong> <code>FailoverGroupUpdateOrDeleteRequestOnSecondary</code>.<br>
+<strong>Root cause:</strong> the last failover had left Central US primary,
+while the Terraform resource is anchored to the South Central US server.<br>
+<strong>Resolution and lesson:</strong> fail back before destroying. A failover
+group's lifecycle operations belong to whichever server is currently primary,
+not to the one that declared it.</p>
+
+<p><strong>Problem: a test run reported 611 consecutive write failures that
+looked exactly like an outage.</strong><br>
+<strong>Root cause:</strong> the write loop keyed rows on a counter that
+restarted at 1 each run, so the second run collided with the first run's rows
+&mdash; error 3621, <em>the statement has been terminated</em>, which reads like
+a dead database and is a duplicate key.<br>
+<strong>Lesson:</strong> a measurement harness needs to be as falsifiable as the
+thing it measures. The run is keyed per-run now.</p>
+
+<h2 id="cleanup">Cleanup and Key Takeaways</h2>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-16-sql-failover-group/docs/blog/screenshots/08-teardown.png" alt="Azure portal resource groups list after teardown. Callout 1 marks the filters, both set to all subscriptions and all locations. Callout 2 marks the footer reading Showing 13 of 13 resource groups. Neither of week 16's resource groups appears in the list." style="width:100%;max-width:900px" />
+  <figcaption><strong>Teardown shown as the console finding nothing</strong>,
+  not as a destroy command claiming success. <strong>1</strong> both filters are
+  <em>all</em>, so nothing is hidden. <strong>2</strong> 13 of 13 groups, and not
+  one of them is this week's &mdash; in either region.</figcaption>
+</figure>
+
+<p>That second region is the point. A geo-secondary bills $0.438/hour in a
+region nothing else in the lab uses, and every teardown check written here
+before this week counted only the week's own region. <code>cleanup.sh</code>
+now counts both, and asks Azure rather than trusting an exit code.</p>
+
+<p><strong>Five takeaways:</strong></p>
+
+<ol>
+  <li><strong>The listener is the whole design.</strong> One indirection &mdash;
+      naming a group instead of a server &mdash; converts a config change under
+      pressure into a DNS update you do not have to think about.</li>
+  <li><strong>A planned failover costs about ten seconds of writes and no
+      data.</strong> Measured twice: 11.2s and 12.9s, zero rows lost. Budget for
+      the window; you do not have to budget for loss.</li>
+  <li><strong>Hyperscale bills compute per replica</strong>, and a Hyperscale
+      geo-secondary inherits the primary's HA setting. The default of one HA
+      replica would have bought four replicas rather than two.</li>
+  <li><strong>A policy matches the request, not the resource.</strong> The same
+      SKU has two spellings and clients do not agree on which to send.</li>
+  <li><strong>A deny needs a pair to be proven</strong> &mdash; something it
+      refuses and something it lets through. A guardrail tested one way is
+      indistinguishable from one that denies everything, or nothing.</li>
+</ol>
+
+<p><strong>Code:</strong>
+<a href="https://github.com/katta698/Azure-Platform-Engineering-Lab/tree/main/week-16-sql-failover-group">week-16-sql-failover-group</a>
+&mdash; Terraform, the write loop, and the validation script.</p>
+
+<p><strong>References</strong></p>
+<ul>
+  <li><a href="https://learn.microsoft.com/en-us/azure/azure-sql/database/failover-group-sql-db">Failover groups overview &amp; best practices &mdash; Azure SQL Database</a></li>
+  <li><a href="https://learn.microsoft.com/en-us/azure/azure-sql/database/service-tier-hyperscale">What is the Hyperscale service tier?</a></li>
+  <li><a href="https://learn.microsoft.com/en-us/azure/azure-sql/database/authentication-azure-ad-only-authentication">Microsoft Entra-only authentication</a></li>
+  <li><a href="https://learn.microsoft.com/en-us/azure/governance/policy/concepts/definition-structure">Azure Policy definition structure</a></li>
+</ul>
+
+</div>
