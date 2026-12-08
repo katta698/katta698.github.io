@@ -1,0 +1,512 @@
+---
+title: "AWS Architecture Series #137 — The group holds every type. Your launch picks one."
+date: '2026-12-08T09:00:00'
+slug: aws-architecture-capacity-reservation-resource-groups
+labels: [AWS, "AWS Architecture Series"]
+verified: '2026-12-08'
+problem: "A Capacity Reservation Resource Group is sold as one ARN that reaches many reservations, and it is genuinely that: it supports all reservation types, including On-Demand Capacity Reservations, interruptible Capacity Reservations, and Capacity Blocks for ML, and you can add any combination of reservation types to a single group. The catch is on the launch side. When you launch instances using the launch instance wizard or the RunInstances API, you can specify only one purchasing option per launch, so a group holding three types is three separate launches - and to use more than one type at once you need EC2 Fleet or an Auto Scaling group, which is what distribution segments from post #134 are for. The fallback behaviour also differs by type inside the same group: a miss on an ODCR launches On-Demand capacity unless you set capacity-reservations-only, while a miss on an interruptible reservation or a Capacity Block makes the instances fail to launch. And this page resolves the conflict post #136 could not: the group documentation lists interruptible reservations as supported members, and gives them their own launch procedure."
+builds: "A reading of the group as a launch-time matching pool rather than a container: what one ARN actually buys you and what it does not, why one purchasing option per launch is the constraint that explains distribution segments, the three different no-capacity behaviours inside one group, how instances migrate between members when a reservation is cancelled or reduced and how a reservation added later adopts running instances, why removing a reservation or deleting the group touches nothing that is running, and the two configuration types a group needs before it can be targeted at all."
+verified_claims:
+  - claim: "A Capacity Reservation Resource Group is a resource group that contains your Capacity Reservations and enables you to launch instances into multiple Capacity Reservations by specifying a single Capacity Reservation Resource Group ARN"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups.html
+  - claim: "When you specify a group to launch instances, Amazon EC2 matches the instances with any Capacity Reservation in the group that has matching attributes and available capacity"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups.html
+  - claim: "You can include Capacity Reservations that you own in your account, and Capacity Reservations that are shared with you by other AWS accounts in a single group"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups.html
+  - claim: "You can also include Capacity Reservations that have different attributes (instance type, platform, Availability Zone, tenancy, and placement group) in a single group"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups.html
+  - claim: "A group supports all reservation types, including On-Demand Capacity Reservations, interruptible Capacity Reservations, and Capacity Blocks for ML"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups.html
+  - claim: "You can add any combination of reservation types to a single group"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups.html
+  - claim: "Instances that target a group match with any Capacity Reservation in the group that has matching attributes (instance type, platform, Availability Zone, and tenancy) and available capacity"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-launch.html
+  - claim: "you can specify only one purchasing option (one reservation type) per launch"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-launch.html
+  - claim: "To launch into multiple reservation types in the group at once, use Amazon EC2 Fleet or Auto Scaling groups"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-launch.html
+  - claim: "Amazon EC2 launches instances into any matching On-Demand Capacity Reservation in the group. If no matching capacity is available, the instances launch using On-Demand capacity"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-launch.html
+  - claim: "With this setting, instances fail to launch if no matching On-Demand Capacity Reservation in the group has available capacity"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-launch.html
+  - claim: "Amazon EC2 places instances into any active interruptible Capacity Reservation in the group with matching attributes and available capacity. If no matching capacity is available, the instances fail to launch"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-launch.html
+  - claim: "Amazon EC2 places instances into any active Capacity Block in the group with matching attributes and available capacity. If no matching capacity is available, the instances fail to launch"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-launch.html
+  - claim: "you can also specify the placement group ID along with the Capacity Reservation Resource Group ARN to place all launched instances into that placement group"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-launch.html
+  - claim: "You can't specify a placement group when your request targets Capacity Blocks in a Capacity Reservation Resource Group"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-launch.html
+  - claim: "Ensures that the Capacity Reservation Resource Group can be targeted for instance launches"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-create.html
+  - claim: "Ensures that the Capacity Reservation Resource Group accepts Capacity Reservations only"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-create.html
+  - claim: "instances that target the group match with any other On-Demand Capacity Reservation in the group that has matching attributes (instance type, platform, Availability Zone, and tenancy) and available capacity"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-lifecycle.html
+  - claim: "If the group does not have an On-Demand Capacity Reservation with matching attributes and available capacity, the instances run using On-Demand capacity"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-lifecycle.html
+  - claim: "If you add a matching On-Demand Capacity Reservation to the group later, Amazon EC2 automatically moves the instances into its reserved capacity"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-lifecycle.html
+  - claim: "When the capacity of an interruptible Capacity Reservation is reclaimed, instances receive an interruption notice 2 minutes before termination"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-lifecycle.html
+  - claim: "Instances running in a Capacity Block in a Capacity Reservation Resource Group are terminated before the Capacity Block ends, the same as for a Capacity Block that you target directly"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-lifecycle.html
+  - claim: "Instances that target the group continue running in their current Capacity Reservation and are not affected by the removal"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-remove.html
+  - claim: "The Capacity Reservation restores the capacity only when you terminate the instances"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-remove.html
+  - claim: "If a Capacity Reservation that is shared with you is later unshared, Amazon EC2 automatically removes it from the group"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-remove.html
+  - claim: "When you delete a group with running instances and active Capacity Reservations, instances that target the group continue running in their current Capacity Reservation after the group deletion"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-delete.html
+  - claim: "Amazon EC2 restores the capacity to the Capacity Reservation when you terminate the instances"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-delete.html
+  - claim: "You can remove a Capacity Reservation from a group at any time"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-remove.html
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">AWS Architecture Series &middot; #137 &middot; Reliability</div>
+  <h1 class="post-title">The group holds every type. Your launch picks one.</h1>
+  <p class="post-subtitle">A Capacity Reservation Resource Group is one ARN that reaches a mixed pool of reservations — and a single RunInstances call can draw from exactly one reservation type in it, which is the whole reason distribution segments exist.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Dec 2026</span>
+    <span>AWS Well-Architected &middot; Reliability</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      Three posts have now pointed at this object without defining it. #134's distribution segments target a
+      Capacity Reservation Resource Group. #135's UltraServer Capacity Blocks are launched through one.
+      #136's interruptible reservations had a documentation conflict about whether they can be in one at all.
+      This post is the group.
+    </p>
+    <p>
+      What it is, stated plainly:
+      <em>&ldquo;A Capacity Reservation Resource Group is a resource group that contains your Capacity
+      Reservations and enables you to launch instances into multiple Capacity Reservations by specifying a
+      single Capacity Reservation Resource Group ARN.&rdquo;</em> It is not a new kind of reservation. It is
+      an indirection layer, and the interesting behaviour is all at the moment of a launch.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>One group, but one purchasing option per launch</strong></div>
+      <div class="challenge-body">
+        <p>
+          The group's range is real and broad:
+          <em>&ldquo;A group supports all reservation types, including On-Demand Capacity Reservations,
+          interruptible Capacity Reservations, and Capacity Blocks for ML&rdquo;</em>, and
+          <em>&ldquo;You can add any combination of reservation types to a single group.&rdquo;</em>
+        </p>
+        <p>
+          Then the constraint that shapes everything downstream:
+          <em>&ldquo;you can specify only one purchasing option (one reservation type) per launch&rdquo;</em>.
+          With the remedy named in the next sentence:
+          <em>&ldquo;To launch into multiple reservation types in the group at once, use Amazon EC2 Fleet or
+          Auto Scaling groups.&rdquo;</em>
+        </p>
+        <p>
+          So a group holding ODCRs, Capacity Blocks and interruptible reservations is not a pool you draw
+          from indiscriminately. Through <code>RunInstances</code> or the console wizard it is three
+          separate launches, each naming its type. The single ARN saves you from enumerating reservation
+          IDs; it does not blend the types. That is exactly the gap distribution segments fill, and reading
+          this page makes #134's feature look less like a convenience and more like what a mixed group
+          needs in order to be used as one &mdash; with EC2 Fleet as the other documented route.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>Three types in one group, three different behaviours on a miss</strong></div>
+      <div class="challenge-body">
+        <p>
+          When the group has no matching capacity, what happens depends on which type you asked for, and the
+          three answers are not the same.
+        </p>
+        <p>
+          For ODCRs, the default is to spend money rather than fail:
+          <em>&ldquo;Amazon EC2 launches instances into any matching On-Demand Capacity Reservation in the
+          group. If no matching capacity is available, the instances launch using On-Demand
+          capacity&rdquo;</em>. Setting <code>capacity-reservations-only</code> inverts it &mdash;
+          <em>&ldquo;With this setting, instances fail to launch if no matching On-Demand Capacity
+          Reservation in the group has available capacity.&rdquo;</em>
+        </p>
+        <p>
+          For the other two there is no such choice. Interruptible:
+          <em>&ldquo;Amazon EC2 places instances into any active interruptible Capacity Reservation in the
+          group with matching attributes and available capacity. If no matching capacity is available, the
+          instances fail to launch&rdquo;</em>. And Capacity Blocks, in the same words:
+          <em>&ldquo;Amazon EC2 places instances into any active Capacity Block in the group with matching
+          attributes and available capacity. If no matching capacity is available, the instances fail to
+          launch&rdquo;</em>.
+        </p>
+        <p>
+          One group, one ARN, and a launch that silently costs more in one case and hard-fails in the other
+          two. If you are writing the retry logic, the type is the variable that decides whether a miss is a
+          bill or an error.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>Matching ignores the placement group you put in the group</strong></div>
+      <div class="challenge-body">
+        <p>
+          The membership rules and the matching rules list different attributes, and the difference is easy
+          to miss because both sentences read like completeness.
+        </p>
+        <p>
+          Membership:
+          <em>&ldquo;You can also include Capacity Reservations that have different attributes (instance
+          type, platform, Availability Zone, tenancy, and placement group) in a single group.&rdquo;</em>
+          Five attributes. Matching:
+          <em>&ldquo;Instances that target a group match with any Capacity Reservation in the group that has
+          matching attributes (instance type, platform, Availability Zone, and tenancy) and available
+          capacity&rdquo;</em>. Four.
+        </p>
+        <p>
+          Placement group is in the first list and not the second, which is why it gets its own opt-in at
+          launch time:
+          <em>&ldquo;you can also specify the placement group ID along with the Capacity Reservation
+          Resource Group ARN to place all launched instances into that placement group&rdquo;</em>. And
+          carrying #135's restriction forward:
+          <em>&ldquo;You can't specify a placement group when your request targets Capacity Blocks in a
+          Capacity Reservation Resource Group.&rdquo;</em>
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <img src="/blog/assets/diagrams/arch-137-capacity-reservation-groups.svg" alt="Diagram: what an Amazon EC2 Capacity Reservation Resource Group does at launch time and across the lifecycle of its members. A Capacity Reservation Resource Group is a resource group that contains your Capacity Reservations and enables you to launch instances into multiple Capacity Reservations by specifying a single Capacity Reservation Resource Group ARN. A group supports all reservation types, including On-Demand Capacity Reservations, interruptible Capacity Reservations, and Capacity Blocks for ML, and you can add any combination of reservation types to a single group. You can include Capacity Reservations that you own in your account, and Capacity Reservations that are shared with you by other AWS accounts in a single group, and you can also include Capacity Reservations that have different attributes, namely instance type, platform, Availability Zone, tenancy, and placement group, in a single group. Creating the group needs two configuration types: AWS::EC2::CapacityReservationPool, which ensures that the Capacity Reservation Resource Group can be targeted for instance launches, and AWS::ResourceGroups::Generic with allowed-resource-types set to AWS::EC2::CapacityReservation, which ensures that the Capacity Reservation Resource Group accepts Capacity Reservations only. At launch, instances that target a group match with any Capacity Reservation in the group that has matching attributes, namely instance type, platform, Availability Zone, and tenancy, and available capacity. Note that placement group is a membership attribute but not a matching attribute, so you can also specify the placement group ID along with the Capacity Reservation Resource Group ARN to place all launched instances into that placement group, except that you cannot specify a placement group when your request targets Capacity Blocks in a Capacity Reservation Resource Group. The central constraint is that when you launch instances using the launch instance wizard or the RunInstances API, you can specify only one purchasing option, meaning one reservation type, per launch, and to launch into multiple reservation types in the group at once you use Amazon EC2 Fleet or Auto Scaling groups, which is what distribution segments from post 134 provide. The behaviour on a miss differs by type within the same group. For On-Demand Capacity Reservations, Amazon EC2 launches instances into any matching On-Demand Capacity Reservation in the group, and if no matching capacity is available the instances launch using On-Demand capacity, unless the capacity reservation preference is set to capacity-reservations-only, with which setting instances fail to launch if no matching On-Demand Capacity Reservation in the group has available capacity. For interruptible Capacity Reservations, Amazon EC2 places instances into any active interruptible Capacity Reservation in the group with matching attributes and available capacity, and if no matching capacity is available the instances fail to launch. For Capacity Blocks the wording is the same: Amazon EC2 places instances into any active Capacity Block in the group with matching attributes and available capacity, and if no matching capacity is available the instances fail to launch. Across the lifecycle, when an On-Demand Capacity Reservation in a group is canceled, expires, or has its capacity reduced, instances that target the group match with any other On-Demand Capacity Reservation in the group that has matching attributes and available capacity, and if the group does not have an On-Demand Capacity Reservation with matching attributes and available capacity, the instances run using On-Demand capacity; and if you add a matching On-Demand Capacity Reservation to the group later, Amazon EC2 automatically moves the instances into its reserved capacity. When the capacity of an interruptible Capacity Reservation is reclaimed, instances receive an interruption notice 2 minutes before termination. Instances running in a Capacity Block in a Capacity Reservation Resource Group are terminated before the Capacity Block ends, the same as for a Capacity Block that you target directly. Group membership changes are safe for running work: you can remove a Capacity Reservation from a group at any time, instances that target the group continue running in their current Capacity Reservation and are not affected by the removal, and the Capacity Reservation restores the capacity only when you terminate the instances. If a Capacity Reservation that is shared with you is later unshared, Amazon EC2 automatically removes it from the group. Likewise, when you delete a group with running instances and active Capacity Reservations, instances that target the group continue running in their current Capacity Reservation after the group deletion, and Amazon EC2 restores the capacity to the Capacity Reservation when you terminate the instances.">
+
+    <h3>A group needs two configuration types, and one of them is the targetable part</h3>
+    <p>
+      This is a resource group, created through AWS Resource Groups rather than EC2, and it takes two
+      configuration entries that do different jobs.
+      <code>AWS::EC2::CapacityReservationPool</code>
+      <em>&ldquo;Ensures that the Capacity Reservation Resource Group can be targeted for instance
+      launches&rdquo;</em>, and <code>AWS::ResourceGroups::Generic</code> with
+      <code>allowed-resource-types</code> set to <code>AWS::EC2::CapacityReservation</code>
+      <em>&ldquo;Ensures that the Capacity Reservation Resource Group accepts Capacity Reservations
+      only.&rdquo;</em>
+    </p>
+    <p>
+      The second is a guard rail; the first is what the documentation ties to targetability. A resource
+      group full of Capacity Reservations created without the pool configuration is still a perfectly valid
+      resource group, and nothing about it looks wrong in the Resource Groups console &mdash; so if a launch
+      will not resolve your group ARN, that configuration entry is the first thing to compare against a
+      group you know works.
+    </p>
+
+    <h3>Instances migrate between members, in both directions</h3>
+    <p>
+      The group is re-evaluated as its membership changes, and the ODCR behaviour here is the most generous
+      thing in the whole capacity family. When a member is cancelled, expires or shrinks,
+      <em>&ldquo;instances that target the group match with any other On-Demand Capacity Reservation in the
+      group that has matching attributes (instance type, platform, Availability Zone, and tenancy) and
+      available capacity&rdquo;</em>, falling back if there is nothing &mdash;
+      <em>&ldquo;If the group does not have an On-Demand Capacity Reservation with matching attributes and
+      available capacity, the instances run using On-Demand capacity.&rdquo;</em>
+    </p>
+    <p>
+      And then the direction nobody expects:
+      <em>&ldquo;If you add a matching On-Demand Capacity Reservation to the group later, Amazon EC2
+      automatically moves the instances into its reserved capacity.&rdquo;</em>
+    </p>
+    <p>
+      That is a running instance being adopted into a reservation it did not launch into. It makes the group
+      a genuine abstraction rather than a launch-time convenience: you can buy capacity after the fact and
+      have existing instances absorb it, which is the opposite of #134's targeted ODCR, where a stopped
+      instance cannot even restart into a reservation without its targeting preference being removed.
+    </p>
+    <p>
+      The other two types do not migrate. Interruptible reservations behave as #136 described &mdash;
+      <em>&ldquo;When the capacity of an interruptible Capacity Reservation is reclaimed, instances receive
+      an interruption notice 2 minutes before termination&rdquo;</em> &mdash; and Capacity Blocks keep #135's
+      clock:
+      <em>&ldquo;Instances running in a Capacity Block in a Capacity Reservation Resource Group are
+      terminated before the Capacity Block ends, the same as for a Capacity Block that you target
+      directly.&rdquo;</em> Being in a group changes nothing about either ending.
+    </p>
+
+    <h3>Removing from the group, or deleting it, touches nothing that is running</h3>
+    <p>
+      After #134, where editing a distribution segment's capacity type list reorders the termination queue,
+      this is a relief. Removal:
+      <em>&ldquo;You can remove a Capacity Reservation from a group at any time&rdquo;</em>, and
+      <em>&ldquo;Instances that target the group continue running in their current Capacity Reservation and
+      are not affected by the removal&rdquo;</em>, with
+      <em>&ldquo;The Capacity Reservation restores the capacity only when you terminate the
+      instances.&rdquo;</em>
+    </p>
+    <p>
+      Deleting the whole group is the same:
+      <em>&ldquo;When you delete a group with running instances and active Capacity Reservations, instances
+      that target the group continue running in their current Capacity Reservation after the group
+      deletion&rdquo;</em>, and
+      <em>&ldquo;Amazon EC2 restores the capacity to the Capacity Reservation when you terminate the
+      instances.&rdquo;</em>
+    </p>
+    <p>
+      So the group is bookkeeping, not a binding. An instance's membership of a reservation is settled at
+      launch; the group only decided which reservation that was. The practical consequence is that you can
+      restructure groups freely during an incident, and that deleting a group does not free any capacity
+      &mdash; the reservations and their occupancy are untouched.
+    </p>
+
+    <h3>Cross-account membership, and one way it ends</h3>
+    <p>
+      <em>&ldquo;You can include Capacity Reservations that you own in your account, and Capacity
+      Reservations that are shared with you by other AWS accounts in a single group&rdquo;</em> &mdash; which
+      is what makes a group useful in an organisation with a central capacity-owning account.
+    </p>
+    <p>
+      It has a tidy failure mode:
+      <em>&ldquo;If a Capacity Reservation that is shared with you is later unshared, Amazon EC2
+      automatically removes it from the group.&rdquo;</em> Read alongside #136, that completes a picture:
+      unsharing removes the reservation from your group quietly, and for an interruptible reservation whose
+      consumer account has left the organisation, the instances running in it are eventually terminated. The
+      group membership disappearing is the early, silent half of that.
+    </p>
+
+    <h3>This page settles the question #136 left open</h3>
+    <p>
+      Post #136 reported a conflict and declined to resolve it: the interruptible reservations considerations
+      list says they cannot be added to capacity reservation groups, while the distribution segments
+      documentation has you target exactly those types through a resource group. I said I could not tell
+      which was current.
+    </p>
+    <p>
+      The group documentation takes a clear side.
+      <em>&ldquo;A group supports all reservation types, including On-Demand Capacity Reservations,
+      interruptible Capacity Reservations, and Capacity Blocks for ML&rdquo;</em>, and the launch page gives
+      interruptible reservations their own named procedure inside a group, with their own console purchasing
+      option and CLI example. That is three pages describing group membership for interruptible reservations
+      as a supported, documented path, against one bullet in a considerations list saying it is not possible.
+    </p>
+    <p>
+      I still have not tested it, so the conclusion I will draw is the narrow one: the weight of the
+      documentation is on the side of interruptible reservations working in a group, and the considerations
+      bullet looks like the stale sentence. If a workload depends on it, verify in your own account &mdash;
+      but I would no longer design around the bullet.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+
+    <h3>One purchasing option per launch is a property of the launch, not a limitation of the group</h3>
+    <p>
+      It reads as an arbitrary restriction until you notice that the purchasing option is an argument to
+      <code>RunInstances</code>, not a property of the group. A single call describes one kind of purchase;
+      asking it to describe three would mean inventing a priority order, a fallback policy and a
+      distribution rule inside a single API call. Those are exactly the things a distribution segment
+      expresses, and that is where they belong &mdash; in a scaling construct that already has the concepts.
+    </p>
+    <p>
+      So the layering is right. The group answers "which reservations may I use", the purchasing option
+      answers "what kind of purchase is this", and the Auto Scaling group or Fleet answers "in what order
+      and with what fallback".
+    </p>
+
+    <h3>Different no-capacity behaviour per type is the honest default in each case</h3>
+    <p>
+      The asymmetry in challenge 2 looks inconsistent and is not. An ODCR is capacity you are already paying
+      for at the On-Demand rate, so falling back to On-Demand costs you nothing you were not already
+      spending &mdash; defaulting to a successful launch is free. A Capacity Block is a window you pre-paid
+      for that may not have started yet, and an interruptible reservation may have been reclaimed; in both
+      cases there is no equivalent capacity to silently substitute, and a launch that quietly became
+      ordinary On-Demand would be a surprise invoice for a workload chosen specifically for its price.
+    </p>
+    <p>
+      Failing is the right answer where there is nothing comparable to fall back to, and succeeding is the
+      right answer where the fallback is what you were paying for anyway.
+    </p>
+
+    <h3>Making the group inert for running instances is what makes it safe to manage</h3>
+    <p>
+      If removing a reservation from a group had moved or terminated instances, groups would have become
+      objects nobody edits &mdash; the same fate as a security group rule nobody dares clean up. Because the
+      binding happens at launch and is then independent, the group stays a cheap, editable piece of
+      bookkeeping. The ODCR re-matching is the one thing that does move instances, and it moves them for a
+      reason: a member going away forces a decision, so EC2 makes the best one available &mdash; another
+      matching reservation if the group has one, On-Demand capacity if it does not.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+
+    <h3>What the group does per type</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Behaviour</th><th>ODCR</th><th>Interruptible</th><th>Capacity Block</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Member of a group</td>
+            <td>Yes</td>
+            <td>Yes, per this page</td>
+            <td>Yes</td>
+          </tr>
+          <tr>
+            <td>No matching capacity</td>
+            <td>Launches as On-Demand</td>
+            <td>Fails to launch</td>
+            <td>Fails to launch</td>
+          </tr>
+          <tr>
+            <td>Can force a hard fail</td>
+            <td>Yes &mdash; <code>capacity-reservations-only</code></td>
+            <td>Already the behaviour</td>
+            <td>Already the behaviour</td>
+          </tr>
+          <tr>
+            <td>Member cancelled or reduced</td>
+            <td>Re-matches in the group, else On-Demand</td>
+            <td>2-minute notice, then terminated</td>
+            <td>Terminated before the block ends</td>
+          </tr>
+          <tr>
+            <td>Adopted by a reservation added later</td>
+            <td>Yes, automatically</td>
+            <td>No</td>
+            <td>No</td>
+          </tr>
+          <tr>
+            <td>Placement group at launch</td>
+            <td>Optional, by ID</td>
+            <td>Not mentioned</td>
+            <td>Not permitted</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Mixing types in one group</td>
+            <td>Fine, but plan the consumer</td>
+            <td>Only Fleet or an Auto Scaling group can use more than one type at once</td>
+          </tr>
+          <tr>
+            <td>Launching from a mixed group by hand</td>
+            <td>One launch per type</td>
+            <td>One purchasing option per <code>RunInstances</code> call</td>
+          </tr>
+          <tr>
+            <td>ODCR group for a serving tier</td>
+            <td>Leave the On-Demand fallback on</td>
+            <td>The fallback costs the rate you were already paying</td>
+          </tr>
+          <tr>
+            <td>ODCR group as a cost ceiling</td>
+            <td><code>capacity-reservations-only</code></td>
+            <td>Otherwise a miss quietly becomes On-Demand</td>
+          </tr>
+          <tr>
+            <td>Creating groups as code</td>
+            <td>Assert both configuration types</td>
+            <td>The pool type is what the docs tie to being targetable for launches</td>
+          </tr>
+          <tr>
+            <td>Needing a placement group</td>
+            <td>Pass the placement group ID at launch</td>
+            <td>Placement group is a membership attribute, not a matching one</td>
+          </tr>
+          <tr>
+            <td>Restructuring groups during an incident</td>
+            <td>Safe</td>
+            <td>Removal and deletion do not affect running instances</td>
+          </tr>
+          <tr>
+            <td>Buying capacity for instances already running</td>
+            <td>Add a matching ODCR to the group</td>
+            <td>EC2 moves them into it automatically</td>
+          </tr>
+          <tr>
+            <td>Central capacity account</td>
+            <td>Share in, group locally</td>
+            <td>Owned and shared reservations can sit in one group</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running</h3>
+    <ul>
+      <li>
+        Every Capacity Reservation Resource Group, for the <code>AWS::EC2::CapacityReservationPool</code>
+        configuration. A group without it is invisible to launches and gives no obvious reason why.
+      </li>
+      <li>
+        Any ODCR group reached without <code>capacity-reservations-only</code> where the intent was a cost
+        ceiling. The default is a successful, more expensive launch.
+      </li>
+      <li>
+        Groups containing shared reservations, against the sharing that still exists. Unsharing removes
+        members silently.
+      </li>
+      <li>
+        Whether anything launches into a mixed group through <code>RunInstances</code> and assumes it will
+        reach more than one type. It will not.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Four posts on reserved capacity, and the group is the one that explains the other three. #134's
+      distribution segments exist because a launch can name only one purchasing option. #135's blocks and
+      #136's interruptible reservations keep their own endings whether they sit in a group or not, because
+      the group never owned the instances &mdash; it only decided, once, which reservation they went into.
+    </p>
+    <p>
+      The property I would carry forward is the adoption one. Everything else in this family is about
+      holding capacity you might need; this is the single place where EC2 looks at instances already running
+      at the On-Demand rate and quietly moves them into reserved capacity that showed up afterwards. Across
+      these four posts it is the one behaviour that improves a running fleet's position without a relaunch,
+      and it is a single line in a lifecycle page.
+    </p>
+    <p>
+      The finding I would act on is smaller and duller: check the pool configuration type on every group you
+      created as code. It is the difference between a group that works and a group that exists.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Reliability &mdash; EC2 Fleet and Spot Fleet against an Auto Scaling group: what a fleet request does that a scaling group cannot, why only the fleet and the scaling group can draw from several reservation types at once, and when a fleet is the wrong tool for a long-lived workload.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups.html" target="_blank" rel="noopener">Capacity Reservation Resource Groups &#8212; that a group is a resource group enabling launches into multiple Capacity Reservations through a single group ARN, that EC2 matches instances with any reservation in the group having matching attributes and available capacity, that owned and shared reservations can sit in one group, that members may differ in instance type, platform, Availability Zone, tenancy and placement group, and that a group supports all reservation types including On-Demand Capacity Reservations, interruptible Capacity Reservations and Capacity Blocks for ML in any combination</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-launch.html" target="_blank" rel="noopener">Launch instances into Capacity Reservations in a group &#8212; the four matching attributes, that only one purchasing option may be specified per launch and that EC2 Fleet or Auto Scaling groups are needed to use several reservation types at once, the On-Demand fallback for ODCRs and the capacity-reservations-only setting that replaces it with a launch failure, that interruptible reservations and Capacity Blocks both fail to launch when no matching capacity is available, the optional placement group ID alongside the group ARN, and that a placement group cannot be specified when targeting Capacity Blocks in a group</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-create.html" target="_blank" rel="noopener">Create a group &#8212; that AWS::EC2::CapacityReservationPool is what makes the group targetable for instance launches, and that AWS::ResourceGroups::Generic with allowed-resource-types restricts the group to Capacity Reservations</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-lifecycle.html" target="_blank" rel="noopener">Instance lifecycle in a group &#8212; that instances re-match against other ODCRs in the group when a member is cancelled, expires or is reduced and otherwise run as On-Demand, that an ODCR added to the group later automatically adopts matching running instances, that interruptible reservations give a 2-minute interruption notice on reclamation, and that Capacity Blocks in a group terminate before the block ends exactly as when targeted directly</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-remove.html" target="_blank" rel="noopener">Remove Capacity Reservations from a group &#8212; that a reservation can be removed at any time, that instances targeting the group continue running unaffected and the capacity is restored only on termination, and that a shared reservation which is later unshared is automatically removed from the group</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-delete.html" target="_blank" rel="noopener">Delete a group &#8212; that deleting a group with running instances and active reservations leaves those instances running in their current reservation, with capacity restored when the instances are terminated</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-add.html" target="_blank" rel="noopener">Add Capacity Reservations to a group &#8212; further reading, the group-resources call that adds reservations by ARN; no claims in this post are drawn from it</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/use-distribution-segments.html" target="_blank" rel="noopener">Use Distribution Segments to target multiple Capacity Reservation types &#8212; further reading, the Auto Scaling mechanism this page points to for using several reservation types at once, covered in post #134; no claims in this post are drawn from it</a></li>
+    </ul>
+  </div>
+
+</div>

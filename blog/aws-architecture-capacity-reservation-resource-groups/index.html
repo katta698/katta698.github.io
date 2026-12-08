@@ -1,0 +1,815 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>AWS Architecture Series #137 — The group holds every type. Your launch picks one. | Jayanth Katta Blog</title>
+<meta name="description" content="A Capacity Reservation Resource Group is sold as one ARN that reaches many reservations, and it is genuinely that: it supports all reservation types, including On-Demand Capacity Reservations, interruptible Capacity Reservations, and Capacity Blocks for ML, and you can add any combination of reservation types to a single group. The catch is on the launch side. When you launch instances using the launch instance wizard or the RunInstances API, you can specify only one purchasing option per launch, so a group holding three types is three separate launches - and to use more than one type at once you need EC2 Fleet or an Auto Scaling group, which is what distribution segments from post #134 are for. The fallback behaviour also differs by type inside the same group: a miss on an ODCR launches On-Demand capacity unless you set capacity-reservations-only, while a miss on an interruptible reservation or a Capacity Block makes the instances fail to launch. And this page resolves the conflict post #136 could not: the group documentation lists interruptible reservations as supported members, and gives them their own launch procedure."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="The group holds every type. Your launch picks one."/>
+<meta property="og:description" content="A Capacity Reservation Resource Group is sold as one ARN that reaches many reservations, and it is genuinely that: it supports all reservation types, including On-Demand Capacity Reservations, interruptible Capacity Reservations, and Capacity Blocks for ML, and you can add any combination of reservation types to a single group. The catch is on the launch side. When you launch instances using the launch instance wizard or the RunInstances API, you can specify only one purchasing option per launch, so a group holding three types is three separate launches - and to use more than one type at once you need EC2 Fleet or an Auto Scaling group, which is what distribution segments from post #134 are for. The fallback behaviour also differs by type inside the same group: a miss on an ODCR launches On-Demand capacity unless you set capacity-reservations-only, while a miss on an interruptible reservation or a Capacity Block makes the instances fail to launch. And this page resolves the conflict post #136 could not: the group documentation lists interruptible reservations as supported members, and gives them their own launch procedure."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/aws-architecture-capacity-reservation-resource-groups/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="The group holds every type. Your launch picks one."/>
+<meta name="twitter:description" content="A Capacity Reservation Resource Group is sold as one ARN that reaches many reservations, and it is genuinely that: it supports all reservation types, including On-Demand Capacity Reservations, interruptible Capacity Reservations, and Capacity Blocks for ML, and you can add any combination of reservation types to a single group. The catch is on the launch side. When you launch instances using the launch instance wizard or the RunInstances API, you can specify only one purchasing option per launch, so a group holding three types is three separate launches - and to use more than one type at once you need EC2 Fleet or an Auto Scaling group, which is what distribution segments from post #134 are for. The fallback behaviour also differs by type inside the same group: a miss on an ODCR launches On-Demand capacity unless you set capacity-reservations-only, while a miss on an interruptible reservation or a Capacity Block makes the instances fail to launch. And this page resolves the conflict post #136 could not: the group documentation lists interruptible reservations as supported members, and gives them their own launch procedure."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/aws-architecture-capacity-reservation-resource-groups/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/favicon-transparent.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=526b0a4a"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=514a9365" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=514a9365">
+<script src="/blog/assets/site-footer.js?v=514a9365" data-site-footer defer></script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>AWS Architecture Series #137 — The group holds every type. Your launch picks one.…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span></div>
+      <h1>AWS Architecture Series #137 — The group holds every type. Your launch picks one.</h1>
+      <p class="post-description">A Capacity Reservation Resource Group is sold as one ARN that reaches many reservations, and it is genuinely that: it supports all reservation types, including On-Demand Capacity Reservations, interruptible Capacity Reservations, and Capacity Blocks for ML, and you can add any combination of reservation types to a single group. The catch is on the launch side. When you launch instances using the launch instance wizard or the RunInstances API, you can specify only one purchasing option per launch, so a group holding three types is three separate launches - and to use more than one type at once you need EC2 Fleet or an Auto Scaling group, which is what distribution segments from post #134 are for. The fallback behaviour also differs by type inside the same group: a miss on an ODCR launches On-Demand capacity unless you set capacity-reservations-only, while a miss on an interruptible reservation or a Capacity Block makes the instances fail to launch. And this page resolves the conflict post #136 could not: the group documentation lists interruptible reservations as supported members, and gives them their own launch procedure.</p>
+      <div class="post-info">
+        <span>Dec 8, 2026</span>
+        <span class="post-info-dot"></span>
+        <span>16 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 8 December 2026.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="aws-architecture-capacity-reservation-resource-groups" data-topics="AWS,Architecture,AWS Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official AWS Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      Three posts have now pointed at this object without defining it. #134's distribution segments target a
+      Capacity Reservation Resource Group. #135's UltraServer Capacity Blocks are launched through one.
+      #136's interruptible reservations had a documentation conflict about whether they can be in one at all.
+      This post is the group.
+    </p>
+    <p>
+      What it is, stated plainly:
+      <em>&ldquo;A Capacity Reservation Resource Group is a resource group that contains your Capacity
+      Reservations and enables you to launch instances into multiple Capacity Reservations by specifying a
+      single Capacity Reservation Resource Group ARN.&rdquo;</em> It is not a new kind of reservation. It is
+      an indirection layer, and the interesting behaviour is all at the moment of a launch.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>One group, but one purchasing option per launch</strong></div>
+      <div class="challenge-body">
+        <p>
+          The group's range is real and broad:
+          <em>&ldquo;A group supports all reservation types, including On-Demand Capacity Reservations,
+          interruptible Capacity Reservations, and Capacity Blocks for ML&rdquo;</em>, and
+          <em>&ldquo;You can add any combination of reservation types to a single group.&rdquo;</em>
+        </p>
+        <p>
+          Then the constraint that shapes everything downstream:
+          <em>&ldquo;you can specify only one purchasing option (one reservation type) per launch&rdquo;</em>.
+          With the remedy named in the next sentence:
+          <em>&ldquo;To launch into multiple reservation types in the group at once, use Amazon EC2 Fleet or
+          Auto Scaling groups.&rdquo;</em>
+        </p>
+        <p>
+          So a group holding ODCRs, Capacity Blocks and interruptible reservations is not a pool you draw
+          from indiscriminately. Through <code>RunInstances</code> or the console wizard it is three
+          separate launches, each naming its type. The single ARN saves you from enumerating reservation
+          IDs; it does not blend the types. That is exactly the gap distribution segments fill, and reading
+          this page makes #134's feature look less like a convenience and more like what a mixed group
+          needs in order to be used as one &mdash; with EC2 Fleet as the other documented route.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>Three types in one group, three different behaviours on a miss</strong></div>
+      <div class="challenge-body">
+        <p>
+          When the group has no matching capacity, what happens depends on which type you asked for, and the
+          three answers are not the same.
+        </p>
+        <p>
+          For ODCRs, the default is to spend money rather than fail:
+          <em>&ldquo;Amazon EC2 launches instances into any matching On-Demand Capacity Reservation in the
+          group. If no matching capacity is available, the instances launch using On-Demand
+          capacity&rdquo;</em>. Setting <code>capacity-reservations-only</code> inverts it &mdash;
+          <em>&ldquo;With this setting, instances fail to launch if no matching On-Demand Capacity
+          Reservation in the group has available capacity.&rdquo;</em>
+        </p>
+        <p>
+          For the other two there is no such choice. Interruptible:
+          <em>&ldquo;Amazon EC2 places instances into any active interruptible Capacity Reservation in the
+          group with matching attributes and available capacity. If no matching capacity is available, the
+          instances fail to launch&rdquo;</em>. And Capacity Blocks, in the same words:
+          <em>&ldquo;Amazon EC2 places instances into any active Capacity Block in the group with matching
+          attributes and available capacity. If no matching capacity is available, the instances fail to
+          launch&rdquo;</em>.
+        </p>
+        <p>
+          One group, one ARN, and a launch that silently costs more in one case and hard-fails in the other
+          two. If you are writing the retry logic, the type is the variable that decides whether a miss is a
+          bill or an error.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>Matching ignores the placement group you put in the group</strong></div>
+      <div class="challenge-body">
+        <p>
+          The membership rules and the matching rules list different attributes, and the difference is easy
+          to miss because both sentences read like completeness.
+        </p>
+        <p>
+          Membership:
+          <em>&ldquo;You can also include Capacity Reservations that have different attributes (instance
+          type, platform, Availability Zone, tenancy, and placement group) in a single group.&rdquo;</em>
+          Five attributes. Matching:
+          <em>&ldquo;Instances that target a group match with any Capacity Reservation in the group that has
+          matching attributes (instance type, platform, Availability Zone, and tenancy) and available
+          capacity&rdquo;</em>. Four.
+        </p>
+        <p>
+          Placement group is in the first list and not the second, which is why it gets its own opt-in at
+          launch time:
+          <em>&ldquo;you can also specify the placement group ID along with the Capacity Reservation
+          Resource Group ARN to place all launched instances into that placement group&rdquo;</em>. And
+          carrying #135's restriction forward:
+          <em>&ldquo;You can't specify a placement group when your request targets Capacity Blocks in a
+          Capacity Reservation Resource Group.&rdquo;</em>
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <img src="/blog/assets/diagrams/arch-137-capacity-reservation-groups.svg" alt="Diagram: what an Amazon EC2 Capacity Reservation Resource Group does at launch time and across the lifecycle of its members. A Capacity Reservation Resource Group is a resource group that contains your Capacity Reservations and enables you to launch instances into multiple Capacity Reservations by specifying a single Capacity Reservation Resource Group ARN. A group supports all reservation types, including On-Demand Capacity Reservations, interruptible Capacity Reservations, and Capacity Blocks for ML, and you can add any combination of reservation types to a single group. You can include Capacity Reservations that you own in your account, and Capacity Reservations that are shared with you by other AWS accounts in a single group, and you can also include Capacity Reservations that have different attributes, namely instance type, platform, Availability Zone, tenancy, and placement group, in a single group. Creating the group needs two configuration types: AWS::EC2::CapacityReservationPool, which ensures that the Capacity Reservation Resource Group can be targeted for instance launches, and AWS::ResourceGroups::Generic with allowed-resource-types set to AWS::EC2::CapacityReservation, which ensures that the Capacity Reservation Resource Group accepts Capacity Reservations only. At launch, instances that target a group match with any Capacity Reservation in the group that has matching attributes, namely instance type, platform, Availability Zone, and tenancy, and available capacity. Note that placement group is a membership attribute but not a matching attribute, so you can also specify the placement group ID along with the Capacity Reservation Resource Group ARN to place all launched instances into that placement group, except that you cannot specify a placement group when your request targets Capacity Blocks in a Capacity Reservation Resource Group. The central constraint is that when you launch instances using the launch instance wizard or the RunInstances API, you can specify only one purchasing option, meaning one reservation type, per launch, and to launch into multiple reservation types in the group at once you use Amazon EC2 Fleet or Auto Scaling groups, which is what distribution segments from post 134 provide. The behaviour on a miss differs by type within the same group. For On-Demand Capacity Reservations, Amazon EC2 launches instances into any matching On-Demand Capacity Reservation in the group, and if no matching capacity is available the instances launch using On-Demand capacity, unless the capacity reservation preference is set to capacity-reservations-only, with which setting instances fail to launch if no matching On-Demand Capacity Reservation in the group has available capacity. For interruptible Capacity Reservations, Amazon EC2 places instances into any active interruptible Capacity Reservation in the group with matching attributes and available capacity, and if no matching capacity is available the instances fail to launch. For Capacity Blocks the wording is the same: Amazon EC2 places instances into any active Capacity Block in the group with matching attributes and available capacity, and if no matching capacity is available the instances fail to launch. Across the lifecycle, when an On-Demand Capacity Reservation in a group is canceled, expires, or has its capacity reduced, instances that target the group match with any other On-Demand Capacity Reservation in the group that has matching attributes and available capacity, and if the group does not have an On-Demand Capacity Reservation with matching attributes and available capacity, the instances run using On-Demand capacity; and if you add a matching On-Demand Capacity Reservation to the group later, Amazon EC2 automatically moves the instances into its reserved capacity. When the capacity of an interruptible Capacity Reservation is reclaimed, instances receive an interruption notice 2 minutes before termination. Instances running in a Capacity Block in a Capacity Reservation Resource Group are terminated before the Capacity Block ends, the same as for a Capacity Block that you target directly. Group membership changes are safe for running work: you can remove a Capacity Reservation from a group at any time, instances that target the group continue running in their current Capacity Reservation and are not affected by the removal, and the Capacity Reservation restores the capacity only when you terminate the instances. If a Capacity Reservation that is shared with you is later unshared, Amazon EC2 automatically removes it from the group. Likewise, when you delete a group with running instances and active Capacity Reservations, instances that target the group continue running in their current Capacity Reservation after the group deletion, and Amazon EC2 restores the capacity to the Capacity Reservation when you terminate the instances.">
+
+    <h3>A group needs two configuration types, and one of them is the targetable part</h3>
+    <p>
+      This is a resource group, created through AWS Resource Groups rather than EC2, and it takes two
+      configuration entries that do different jobs.
+      <code>AWS::EC2::CapacityReservationPool</code>
+      <em>&ldquo;Ensures that the Capacity Reservation Resource Group can be targeted for instance
+      launches&rdquo;</em>, and <code>AWS::ResourceGroups::Generic</code> with
+      <code>allowed-resource-types</code> set to <code>AWS::EC2::CapacityReservation</code>
+      <em>&ldquo;Ensures that the Capacity Reservation Resource Group accepts Capacity Reservations
+      only.&rdquo;</em>
+    </p>
+    <p>
+      The second is a guard rail; the first is what the documentation ties to targetability. A resource
+      group full of Capacity Reservations created without the pool configuration is still a perfectly valid
+      resource group, and nothing about it looks wrong in the Resource Groups console &mdash; so if a launch
+      will not resolve your group ARN, that configuration entry is the first thing to compare against a
+      group you know works.
+    </p>
+
+    <h3>Instances migrate between members, in both directions</h3>
+    <p>
+      The group is re-evaluated as its membership changes, and the ODCR behaviour here is the most generous
+      thing in the whole capacity family. When a member is cancelled, expires or shrinks,
+      <em>&ldquo;instances that target the group match with any other On-Demand Capacity Reservation in the
+      group that has matching attributes (instance type, platform, Availability Zone, and tenancy) and
+      available capacity&rdquo;</em>, falling back if there is nothing &mdash;
+      <em>&ldquo;If the group does not have an On-Demand Capacity Reservation with matching attributes and
+      available capacity, the instances run using On-Demand capacity.&rdquo;</em>
+    </p>
+    <p>
+      And then the direction nobody expects:
+      <em>&ldquo;If you add a matching On-Demand Capacity Reservation to the group later, Amazon EC2
+      automatically moves the instances into its reserved capacity.&rdquo;</em>
+    </p>
+    <p>
+      That is a running instance being adopted into a reservation it did not launch into. It makes the group
+      a genuine abstraction rather than a launch-time convenience: you can buy capacity after the fact and
+      have existing instances absorb it, which is the opposite of #134's targeted ODCR, where a stopped
+      instance cannot even restart into a reservation without its targeting preference being removed.
+    </p>
+    <p>
+      The other two types do not migrate. Interruptible reservations behave as #136 described &mdash;
+      <em>&ldquo;When the capacity of an interruptible Capacity Reservation is reclaimed, instances receive
+      an interruption notice 2 minutes before termination&rdquo;</em> &mdash; and Capacity Blocks keep #135's
+      clock:
+      <em>&ldquo;Instances running in a Capacity Block in a Capacity Reservation Resource Group are
+      terminated before the Capacity Block ends, the same as for a Capacity Block that you target
+      directly.&rdquo;</em> Being in a group changes nothing about either ending.
+    </p>
+
+    <h3>Removing from the group, or deleting it, touches nothing that is running</h3>
+    <p>
+      After #134, where editing a distribution segment's capacity type list reorders the termination queue,
+      this is a relief. Removal:
+      <em>&ldquo;You can remove a Capacity Reservation from a group at any time&rdquo;</em>, and
+      <em>&ldquo;Instances that target the group continue running in their current Capacity Reservation and
+      are not affected by the removal&rdquo;</em>, with
+      <em>&ldquo;The Capacity Reservation restores the capacity only when you terminate the
+      instances.&rdquo;</em>
+    </p>
+    <p>
+      Deleting the whole group is the same:
+      <em>&ldquo;When you delete a group with running instances and active Capacity Reservations, instances
+      that target the group continue running in their current Capacity Reservation after the group
+      deletion&rdquo;</em>, and
+      <em>&ldquo;Amazon EC2 restores the capacity to the Capacity Reservation when you terminate the
+      instances.&rdquo;</em>
+    </p>
+    <p>
+      So the group is bookkeeping, not a binding. An instance's membership of a reservation is settled at
+      launch; the group only decided which reservation that was. The practical consequence is that you can
+      restructure groups freely during an incident, and that deleting a group does not free any capacity
+      &mdash; the reservations and their occupancy are untouched.
+    </p>
+
+    <h3>Cross-account membership, and one way it ends</h3>
+    <p>
+      <em>&ldquo;You can include Capacity Reservations that you own in your account, and Capacity
+      Reservations that are shared with you by other AWS accounts in a single group&rdquo;</em> &mdash; which
+      is what makes a group useful in an organisation with a central capacity-owning account.
+    </p>
+    <p>
+      It has a tidy failure mode:
+      <em>&ldquo;If a Capacity Reservation that is shared with you is later unshared, Amazon EC2
+      automatically removes it from the group.&rdquo;</em> Read alongside #136, that completes a picture:
+      unsharing removes the reservation from your group quietly, and for an interruptible reservation whose
+      consumer account has left the organisation, the instances running in it are eventually terminated. The
+      group membership disappearing is the early, silent half of that.
+    </p>
+
+    <h3>This page settles the question #136 left open</h3>
+    <p>
+      Post #136 reported a conflict and declined to resolve it: the interruptible reservations considerations
+      list says they cannot be added to capacity reservation groups, while the distribution segments
+      documentation has you target exactly those types through a resource group. I said I could not tell
+      which was current.
+    </p>
+    <p>
+      The group documentation takes a clear side.
+      <em>&ldquo;A group supports all reservation types, including On-Demand Capacity Reservations,
+      interruptible Capacity Reservations, and Capacity Blocks for ML&rdquo;</em>, and the launch page gives
+      interruptible reservations their own named procedure inside a group, with their own console purchasing
+      option and CLI example. That is three pages describing group membership for interruptible reservations
+      as a supported, documented path, against one bullet in a considerations list saying it is not possible.
+    </p>
+    <p>
+      I still have not tested it, so the conclusion I will draw is the narrow one: the weight of the
+      documentation is on the side of interruptible reservations working in a group, and the considerations
+      bullet looks like the stale sentence. If a workload depends on it, verify in your own account &mdash;
+      but I would no longer design around the bullet.
+    </p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <h3>One purchasing option per launch is a property of the launch, not a limitation of the group</h3>
+    <p>
+      It reads as an arbitrary restriction until you notice that the purchasing option is an argument to
+      <code>RunInstances</code>, not a property of the group. A single call describes one kind of purchase;
+      asking it to describe three would mean inventing a priority order, a fallback policy and a
+      distribution rule inside a single API call. Those are exactly the things a distribution segment
+      expresses, and that is where they belong &mdash; in a scaling construct that already has the concepts.
+    </p>
+    <p>
+      So the layering is right. The group answers "which reservations may I use", the purchasing option
+      answers "what kind of purchase is this", and the Auto Scaling group or Fleet answers "in what order
+      and with what fallback".
+    </p>
+
+    <h3>Different no-capacity behaviour per type is the honest default in each case</h3>
+    <p>
+      The asymmetry in challenge 2 looks inconsistent and is not. An ODCR is capacity you are already paying
+      for at the On-Demand rate, so falling back to On-Demand costs you nothing you were not already
+      spending &mdash; defaulting to a successful launch is free. A Capacity Block is a window you pre-paid
+      for that may not have started yet, and an interruptible reservation may have been reclaimed; in both
+      cases there is no equivalent capacity to silently substitute, and a launch that quietly became
+      ordinary On-Demand would be a surprise invoice for a workload chosen specifically for its price.
+    </p>
+    <p>
+      Failing is the right answer where there is nothing comparable to fall back to, and succeeding is the
+      right answer where the fallback is what you were paying for anyway.
+    </p>
+
+    <h3>Making the group inert for running instances is what makes it safe to manage</h3>
+    <p>
+      If removing a reservation from a group had moved or terminated instances, groups would have become
+      objects nobody edits &mdash; the same fate as a security group rule nobody dares clean up. Because the
+      binding happens at launch and is then independent, the group stays a cheap, editable piece of
+      bookkeeping. The ODCR re-matching is the one thing that does move instances, and it moves them for a
+      reason: a member going away forces a decision, so EC2 makes the best one available &mdash; another
+      matching reservation if the group has one, On-Demand capacity if it does not.
+    </p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <h3>What the group does per type</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Behaviour</th><th>ODCR</th><th>Interruptible</th><th>Capacity Block</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Member of a group</td>
+            <td>Yes</td>
+            <td>Yes, per this page</td>
+            <td>Yes</td>
+          </tr>
+          <tr>
+            <td>No matching capacity</td>
+            <td>Launches as On-Demand</td>
+            <td>Fails to launch</td>
+            <td>Fails to launch</td>
+          </tr>
+          <tr>
+            <td>Can force a hard fail</td>
+            <td>Yes &mdash; <code>capacity-reservations-only</code></td>
+            <td>Already the behaviour</td>
+            <td>Already the behaviour</td>
+          </tr>
+          <tr>
+            <td>Member cancelled or reduced</td>
+            <td>Re-matches in the group, else On-Demand</td>
+            <td>2-minute notice, then terminated</td>
+            <td>Terminated before the block ends</td>
+          </tr>
+          <tr>
+            <td>Adopted by a reservation added later</td>
+            <td>Yes, automatically</td>
+            <td>No</td>
+            <td>No</td>
+          </tr>
+          <tr>
+            <td>Placement group at launch</td>
+            <td>Optional, by ID</td>
+            <td>Not mentioned</td>
+            <td>Not permitted</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Mixing types in one group</td>
+            <td>Fine, but plan the consumer</td>
+            <td>Only Fleet or an Auto Scaling group can use more than one type at once</td>
+          </tr>
+          <tr>
+            <td>Launching from a mixed group by hand</td>
+            <td>One launch per type</td>
+            <td>One purchasing option per <code>RunInstances</code> call</td>
+          </tr>
+          <tr>
+            <td>ODCR group for a serving tier</td>
+            <td>Leave the On-Demand fallback on</td>
+            <td>The fallback costs the rate you were already paying</td>
+          </tr>
+          <tr>
+            <td>ODCR group as a cost ceiling</td>
+            <td><code>capacity-reservations-only</code></td>
+            <td>Otherwise a miss quietly becomes On-Demand</td>
+          </tr>
+          <tr>
+            <td>Creating groups as code</td>
+            <td>Assert both configuration types</td>
+            <td>The pool type is what the docs tie to being targetable for launches</td>
+          </tr>
+          <tr>
+            <td>Needing a placement group</td>
+            <td>Pass the placement group ID at launch</td>
+            <td>Placement group is a membership attribute, not a matching one</td>
+          </tr>
+          <tr>
+            <td>Restructuring groups during an incident</td>
+            <td>Safe</td>
+            <td>Removal and deletion do not affect running instances</td>
+          </tr>
+          <tr>
+            <td>Buying capacity for instances already running</td>
+            <td>Add a matching ODCR to the group</td>
+            <td>EC2 moves them into it automatically</td>
+          </tr>
+          <tr>
+            <td>Central capacity account</td>
+            <td>Share in, group locally</td>
+            <td>Owned and shared reservations can sit in one group</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running</h3>
+    <ul>
+      <li>
+        Every Capacity Reservation Resource Group, for the <code>AWS::EC2::CapacityReservationPool</code>
+        configuration. A group without it is invisible to launches and gives no obvious reason why.
+      </li>
+      <li>
+        Any ODCR group reached without <code>capacity-reservations-only</code> where the intent was a cost
+        ceiling. The default is a successful, more expensive launch.
+      </li>
+      <li>
+        Groups containing shared reservations, against the sharing that still exists. Unsharing removes
+        members silently.
+      </li>
+      <li>
+        Whether anything launches into a mixed group through <code>RunInstances</code> and assumes it will
+        reach more than one type. It will not.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Four posts on reserved capacity, and the group is the one that explains the other three. #134's
+      distribution segments exist because a launch can name only one purchasing option. #135's blocks and
+      #136's interruptible reservations keep their own endings whether they sit in a group or not, because
+      the group never owned the instances &mdash; it only decided, once, which reservation they went into.
+    </p>
+    <p>
+      The property I would carry forward is the adoption one. Everything else in this family is about
+      holding capacity you might need; this is the single place where EC2 looks at instances already running
+      at the On-Demand rate and quietly moves them into reserved capacity that showed up afterwards. Across
+      these four posts it is the one behaviour that improves a running fleet's position without a relaunch,
+      and it is a single line in a lifecycle page.
+    </p>
+    <p>
+      The finding I would act on is smaller and duller: check the pool configuration type on every group you
+      created as code. It is the difference between a group that works and a group that exists.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Reliability &mdash; EC2 Fleet and Spot Fleet against an Auto Scaling group: what a fleet request does that a scaling group cannot, why only the fleet and the scaling group can draw from several reservation types at once, and when a fleet is the wrong tool for a long-lived workload.</p>
+    </div>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official AWS Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups.html" target="_blank" rel="noopener">Capacity Reservation Resource Groups &#8212; that a group is a resource group enabling launches into multiple Capacity Reservations through a single group ARN, that EC2 matches instances with any reservation in the group having matching attributes and available capacity, that owned and shared reservations can sit in one group, that members may differ in instance type, platform, Availability Zone, tenancy and placement group, and that a group supports all reservation types including On-Demand Capacity Reservations, interruptible Capacity Reservations and Capacity Blocks for ML in any combination</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-launch.html" target="_blank" rel="noopener">Launch instances into Capacity Reservations in a group &#8212; the four matching attributes, that only one purchasing option may be specified per launch and that EC2 Fleet or Auto Scaling groups are needed to use several reservation types at once, the On-Demand fallback for ODCRs and the capacity-reservations-only setting that replaces it with a launch failure, that interruptible reservations and Capacity Blocks both fail to launch when no matching capacity is available, the optional placement group ID alongside the group ARN, and that a placement group cannot be specified when targeting Capacity Blocks in a group</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-create.html" target="_blank" rel="noopener">Create a group &#8212; that AWS::EC2::CapacityReservationPool is what makes the group targetable for instance launches, and that AWS::ResourceGroups::Generic with allowed-resource-types restricts the group to Capacity Reservations</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-lifecycle.html" target="_blank" rel="noopener">Instance lifecycle in a group &#8212; that instances re-match against other ODCRs in the group when a member is cancelled, expires or is reduced and otherwise run as On-Demand, that an ODCR added to the group later automatically adopts matching running instances, that interruptible reservations give a 2-minute interruption notice on reclamation, and that Capacity Blocks in a group terminate before the block ends exactly as when targeted directly</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-remove.html" target="_blank" rel="noopener">Remove Capacity Reservations from a group &#8212; that a reservation can be removed at any time, that instances targeting the group continue running unaffected and the capacity is restored only on termination, and that a shared reservation which is later unshared is automatically removed from the group</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-delete.html" target="_blank" rel="noopener">Delete a group &#8212; that deleting a group with running instances and active reservations leaves those instances running in their current reservation, with capacity restored when the instances are terminated</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-add.html" target="_blank" rel="noopener">Add Capacity Reservations to a group &#8212; further reading, the group-resources call that adds reservations by ARN; no claims in this post are drawn from it</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/use-distribution-segments.html" target="_blank" rel="noopener">Use Distribution Segments to target multiple Capacity Reservation types &#8212; further reading, the Auto Scaling mechanism this page points to for using several reservation types at once, covered in post #134; no claims in this post are drawn from it</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/week-16-sql-failover-group/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">Week 16 — One Connection String, Two Regions: A Geo-Failover Measured at 11.2 Seconds</span></a><a href="/blog/aws-daily-intelligence-quick-usage-datasets/" class="post-nav-link next"><span class="post-nav-dir">Next →</span><span class="post-nav-title">AWS Daily Intelligence #98 - The dashboard that names everybody</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/aws-architecture-capacity-reservation-resource-groups/';
+      this.page.identifier = 'aws-architecture-capacity-reservation-resource-groups';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=514a9365"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>
