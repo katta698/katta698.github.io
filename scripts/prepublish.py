@@ -210,6 +210,16 @@ CHECKS = [
     # means a post cannot drift back later without a red run.
     ("check_figure_order.py",    True,  False, False, False),
 
+    # A "Step N" in prose must point at the step it names, and a sentence that
+    # says the deploy happens at Step N must land on a step that is one. GCP
+    # Week 16 renumbered its figures at publication, which moved the HCP apply
+    # from Step 4 to Step 5, and left behind "the apply at Step 4 is what
+    # actually created everything". A reader asked whether the first four steps
+    # were done by hand -- which is what the stale sentence says. Every other
+    # check passed: the figures ascended, each had a note, the deploy step
+    # existed. None compared the numbers in the prose against the headings.
+    ("check_step_refs.py",       True,  False, False, False),
+
     # A section heading that names a form is a promise. "Architecture -- How It
     # Fits Together" with only an ASCII <pre> under it, and "What You Need to
     # Know -- Skills & Tools" with no list of either, both shipped in the GCP
