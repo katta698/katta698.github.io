@@ -1005,6 +1005,60 @@ var more = false, MORE = null, moreLoading = false;
    announcements plus 12,143 CVE notices plus blogs, and there was no way
    to see blogs on their own. */
 var kind = 'news';
+/* The AWS blog archive, 2004 onward, one file per year.
+
+   What's New is built from RSS, and a feed only carries its recent window --
+   so blogs here reached 2026 and 14 posts of 2025, while 38,000 older posts
+   existed in the repository and could not be seen from this page. They are
+   fetched a year at a time, because the whole set is 18.6 MB and a reader
+   asking for "blogs this month" must not pay for 2004. */
+var ARCH = {}, archLoading = 0, ARCHYEARS = null;
+
+var ARCH_FIRST = 2004;            // the archive's first year
+
+function archWanted(){
+  // Only the views that show blogs, and only when the date range reaches
+  // back past what the feeds themselves carry.
+  if(kind !== 'blog' && kind !== 'all') return [];
+  var lo = cutoff(), hi = new Date().getFullYear(), from;
+  if(lo === '0000-00-00'){
+    // "All time". cutoff() spells it '0000-00-00', which parseInt turns into
+    // 0 -- and 0 is falsy, so the first version of this fell through to "this
+    // year" and fetched 2026 alone. All time asked for everything and got
+    // 5,986 of 39,559 posts, with nothing to say it had.
+    from = ARCH_FIRST;
+  } else {
+    from = parseInt(lo.slice(0, 4), 10) || hi;
+  }
+  if(from < ARCH_FIRST) from = ARCH_FIRST;
+  var out = [];
+  for(var y = from; y <= hi; y++) out.push(String(y));
+  return out;
+}
+
+function ensureArch(then){
+  var want = archWanted().filter(function(y){ return !(y in ARCH); });
+  if(!want.length) return then && then();
+  archLoading += want.length; buildPills();
+  var left = want.length;
+  want.forEach(function(y){
+    ARCH[y] = [];                       // claim it, so it is asked for once
+    fetch('/intelligence/blogs/' + y + '.json')
+      .then(function(r){ return r.ok ? r.json() : {items:[]}; })
+      .then(function(d){ ARCH[y] = d.items || []; })
+      .catch(function(){ ARCH[y] = []; })
+      .then(function(){
+        archLoading--; if(--left === 0){ buildPills(); then && then(); }
+      });
+  });
+}
+
+function archRows(){
+  if(kind !== 'blog' && kind !== 'all') return [];
+  var out = [];
+  for(var y in ARCH) if(ARCH.hasOwnProperty(y)) out = out.concat(ARCH[y]);
+  return out;
+}
 var NAMES = {aws:'AWS', azure:'Azure', gcp:'Google Cloud'};
 // Short form for the per-row chip only. "GOOGLE CLOUD" spelled out is
 // ~180px of a 390px phone screen on EVERY row, forcing the headline to
@@ -1041,7 +1095,11 @@ function hasWord(hay, w){
 
 function qWords(q){ return q.split(/\s+/).filter(Boolean); }
 
-function pool(){ return (kind !== 'news' && MORE) ? DATA.concat(MORE) : DATA; }
+function pool(){
+  var base = (kind !== 'news' && MORE) ? DATA.concat(MORE) : DATA;
+  var a = archRows();
+  return a.length ? base.concat(a) : base;
+}
 
 function filtered(){
   var lo = cutoff(), q = document.getElementById('q').value.trim().toLowerCase();
@@ -1411,7 +1469,8 @@ function buildPills(){
    + [['news','Announcements'],['blog','Blogs'],
        ['sec','Bulletins'],['all','Everything']].map(function(k){
       return '<button class="pill' + (k[0]===kind?' on':'') + '" data-kind="' + k[0] + '">'
-        + (moreLoading && k[0]===kind ? 'loading…' : k[1]) + '</button>';}).join('');
+        + ((moreLoading || archLoading) && k[0]===kind ? 'loading…' : k[1])
+        + '</button>';}).join('');
 
   var counts = {};
   filtered().forEach(function(r){ r.s.forEach(function(s){ counts[s]=(counts[s]||0)+1; }); });
@@ -1515,6 +1574,7 @@ document.addEventListener('click', function(e){
       return;
     }
     kind = k; shown = 60; buildPills(); render(); toUrl();
+    ensureArch(function(){ shown = 60; render(); });
     return;
   }
   if(b.dataset.more !== undefined){
@@ -1528,6 +1588,9 @@ document.addEventListener('click', function(e){
   else if(b.dataset.days !== undefined) days = parseInt(b.dataset.days, 10);
   else if(b.dataset.svc !== undefined) svc = b.dataset.svc;
   shown = 60; buildPills(); render(); toUrl();
+  // Widening the date range is what reaches past the feed window, so the
+  // archive has to be consulted here as well as on the kind pills.
+  ensureArch(function(){ shown = 60; render(); });
 });
 document.getElementById('q').addEventListener('input', function(){
   shown = 60; buildPills(); render(); toUrl(); });
@@ -1603,6 +1666,15 @@ def last_fetch():
 def build():
     rows = collect(KEEP_CLASSES)
     more = collect(MORE_CLASSES)
+    # AWS blog posts are served from intelligence/blogs/, which carries the
+    # whole run from 2004 rather than the few months the RSS window reaches.
+    # Keeping them here too put the same 1,298 posts in two files with two
+    # refresh paths and nothing reconciling them, which is a drift waiting to
+    # be discovered by a reader rather than by us.
+    before = len(more)
+    more = [r for r in more if not (r["c"] == "aws" and r["k"] == "blog")]
+    print("  %d AWS blog record(s) left to intelligence/blogs/, not duplicated here"
+          % (before - len(more)))
     per = collections.Counter(r["c"] for r in rows)
     earliest = {c: min((r["d"] for r in rows if r["c"] == c), default="-")
                 for c in store.CLOUDS}
