@@ -33,7 +33,7 @@ from aws_arch import Diagram, MUTED, RED, GREEN  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 POST = os.path.join(ROOT, "posts",
                     "obs-002-ops-agent-directed-remediation.html")
-OUT = os.path.join(ROOT, "_assets", "diagrams")
+OUT = os.path.join(ROOT, "blog", "assets", "diagrams")
 
 
 # ---------------------------------------------------------------- A
@@ -210,19 +210,51 @@ def main():
         print("  wrote %s.svg" % name)
 
     if "--post" in sys.argv:
+        # The series standard is a standalone SVG referenced with <img>, not
+        # inline <svg>. Inlining passed every other diagram check and still
+        # failed the one that asks whether a diagram exists at all.
+        #
+        # The style attribute below survives in posts/ and is stripped by
+        # sync_blog.py when the page is rebuilt, so validate_arch_post still
+        # warns that the diagram "should use style=width:100%". Architecture
+        # posts keep theirs only because that series is externally_built and
+        # never re-rendered. Leaving the attribute in: it is correct at source,
+        # and the warning is about the pipeline rather than the post.
+        alts = {
+            "obs02-conceptual":
+                "Diagram: a disk fills and raises an alarm, an agent "
+                "investigates with no human involved, proposes a repair, a "
+                "human approves each stage, and the repair runs.",
+            "obs02-technical":
+                "Diagram: an alarm in the workload account is forwarded to the "
+                "monitoring account's event bus, where a bridge Lambda signs it "
+                "and posts it to the agent space webhook. The agent assumes a "
+                "role back into the workload account to resize the tagged "
+                "volume and extend its filesystem over SSM.",
+            "obs02-authorisation":
+                "Diagram: an organization service control policy is evaluated "
+                "above the tag-gated identity policy. The identity policy "
+                "allows the volume resize and the service control policy denies "
+                "it. Three permissions were missing when the repair first ran.",
+        }
+        widths = {"obs02-conceptual": 1020, "obs02-technical": 1020,
+                  "obs02-authorisation": 1020}
         with open(POST, encoding="utf-8") as fh:
             html = fh.read()
-        for name, svg in built.items():
+        for name in built:
             marker = "<!-- %s -->" % name
             pat = re.compile(re.escape(marker) + r".*?" + re.escape(marker),
                              re.S)
             if not pat.search(html):
                 print("  WARN no marker for %s in the post" % name)
                 continue
-            html = pat.sub(marker + "\n" + svg + "\n" + marker, html)
+            tag = ('<img src="/blog/assets/diagrams/%s.svg" alt="%s" '
+                   'style="width:100%%;max-width:%dpx">'
+                   % (name, alts[name], widths[name]))
+            html = pat.sub(marker + chr(10) + tag + chr(10) + marker, html)
         with open(POST, "w", encoding="utf-8") as fh:
             fh.write(html)
-        print("  post updated")
+        print("  post updated with <img> references")
 
 
 if __name__ == "__main__":
