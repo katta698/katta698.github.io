@@ -811,6 +811,13 @@ var kind = 'news';
 var ARCH = {}, archLoading = 0, ARCHYEARS = null;
 
 var ARCH_FIRST = 2004;            // the archive's first year
+/* Newest first unless asked otherwise, plus an explicit year and month.
+
+   The list never sorted: DATA arrives from the builder already in date order,
+   so for years nothing here had to. Appending the 2004 archive broke that
+   silently -- "Blogs, all time" opened on 2004 and a reader looking for this
+   week's posts met twenty-year-old ones, with no control to say otherwise. */
+var order = 'new', year = '', month = '';
 
 function archWanted(){
   // Only the views that show blogs, and only when the date range reaches
@@ -849,10 +856,27 @@ function ensureArch(then){
   });
 }
 
+function yearsAvailable(){
+  var seen = {};
+  pool().forEach(function(r){ if(r.d) seen[r.d.slice(0,4)] = 1; });
+  return Object.keys(seen).sort().reverse();
+}
+
+function ensureArchYear(y, then){
+  if(!y || (kind !== 'blog' && kind !== 'all')) return then && then();
+  if(ARCH[y] && ARCH[y].length) return then && then();
+  archLoading++; buildPills();
+  fetch('/intelligence/blogs/' + y + '.json')
+    .then(function(r){ return r.ok ? r.json() : {items:[]}; })
+    .then(function(d){ ARCH[y] = d.items || []; })
+    .catch(function(){ ARCH[y] = []; })
+    .then(function(){ archLoading--; buildPills(); then && then(); });
+}
+
 function archRows(){
   if(kind !== 'blog' && kind !== 'all') return [];
   var out = [];
-  for(var y in ARCH) if(ARCH.hasOwnProperty(y)) out = out.concat(ARCH[y]);
+  for(var y in ARCH) if(ARCH.hasOwnProperty(y) && ARCH[y]) out = out.concat(ARCH[y]);
   return out;
 }
 var NAMES = {aws:'AWS', azure:'Azure', gcp:'Google Cloud'};
@@ -901,6 +925,8 @@ function filtered(){
   var lo = cutoff(), q = document.getElementById('q').value.trim().toLowerCase();
   return pool().filter(function(r){
     if(r.d < lo) return false;
+    if(year && r.d.slice(0,4) !== year) return false;
+    if(month && r.d.slice(5,7) !== month) return false;
     if(kind === 'news'  && r.k !== 'announcement' && r.k !== 'release') return false;
     if(kind === 'blog'  && r.k !== 'blog') return false;
     if(kind === 'sec'   && r.k !== 'security') return false;
@@ -916,6 +942,10 @@ function filtered(){
       if(!qWords(q).every(function(w){ return hasWord(hay, w); })) return false;
     }
     return true;
+  }).sort(function(a, b){
+    // Explicit, because the pool is no longer one pre-sorted list.
+    if(a.d === b.d) return 0;
+    return (a.d < b.d) === (order === 'new') ? 1 : -1;
   });
 }
 
@@ -1266,7 +1296,24 @@ function buildPills(){
        ['sec','Bulletins'],['all','Everything']].map(function(k){
       return '<button class="pill' + (k[0]===kind?' on':'') + '" data-kind="' + k[0] + '">'
         + ((moreLoading || archLoading) && k[0]===kind ? 'loading…' : k[1])
-        + '</button>';}).join('');
+        + '</button>';}).join('')
+   + '<span style="width:.6rem"></span>'
+   + '<button class="pill' + (order==='new'?' on':'') + '" data-order="new">Newest</button>'
+   + '<button class="pill' + (order==='old'?' on':'') + '" data-order="old">Oldest</button>'
+   /* Year and month, because a 22-year list is not browsable by scrolling.
+      The years offered are the ones the pool can actually answer for, so
+      picking one never lands on an empty page. */
+   + '<span style="width:.6rem"></span>'
+   + '<select class="pill" id="yearsel" aria-label="Year"><option value="">Any year</option>'
+   + yearsAvailable().map(function(y){
+       return '<option value="' + y + '"' + (y===year?' selected':'') + '>' + y + '</option>';
+     }).join('') + '</select>'
+   + '<select class="pill" id="monthsel" aria-label="Month"><option value="">Any month</option>'
+   + ['01','02','03','04','05','06','07','08','09','10','11','12'].map(function(m,i){
+       return '<option value="' + m + '"' + (m===month?' selected':'') + '>'
+         + ['January','February','March','April','May','June','July','August',
+            'September','October','November','December'][i] + '</option>';
+     }).join('') + '</select>';
 
   var counts = {};
   filtered().forEach(function(r){ r.s.forEach(function(s){ counts[s]=(counts[s]||0)+1; }); });
@@ -1380,6 +1427,10 @@ document.addEventListener('click', function(e){
     buildPills();
     return;
   }
+  if(b.dataset.order !== undefined){
+    order = b.dataset.order; shown = 60; buildPills(); render(); toUrl();
+    return;
+  }
   if(b.dataset.cloud) { cloud = b.dataset.cloud; svc = ''; allSvcs = false; }
   else if(b.dataset.days !== undefined) days = parseInt(b.dataset.days, 10);
   else if(b.dataset.svc !== undefined) svc = b.dataset.svc;
@@ -1388,6 +1439,21 @@ document.addEventListener('click', function(e){
   // archive has to be consulted here as well as on the kind pills.
   ensureArch(function(){ shown = 60; render(); });
 });
+document.addEventListener('change', function(e){
+  if(e.target.id === 'yearsel'){
+    year = e.target.value;
+    // Picking a year has to reach for that year's file; without this the
+    // selection narrowed the rows already in memory and showed nothing.
+    if(year){ var y = parseInt(year,10); if(y >= ARCH_FIRST) ARCH[year] = ARCH[year] || null; }
+    shown = 60; buildPills(); render(); toUrl();
+    ensureArchYear(year, function(){ shown = 60; render(); });
+    return;
+  }
+  if(e.target.id === 'monthsel'){
+    month = e.target.value; shown = 60; buildPills(); render(); toUrl();
+  }
+});
+
 document.getElementById('q').addEventListener('input', function(){
   shown = 60; buildPills(); render(); toUrl(); });
 document.getElementById('more').addEventListener('click', function(){
