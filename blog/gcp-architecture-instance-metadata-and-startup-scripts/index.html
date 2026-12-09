@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>GCP Architecture Series #117 — Instance Metadata and Startup Scripts | Jayanth Katta Blog</title>
+<meta name="description" content="Five posts have shaped the hardware and chosen the image. This is the layer that turns a generic image into your instance at boot, and it is the one every previous post has quietly depended on. Its security model is a single flat boundary: inside the VM there is no authorization at all, so any process that can reach the metadata URL can read everything in it, private keys included."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="Instance Metadata and Startup Scripts"/>
+<meta property="og:description" content="Five posts have shaped the hardware and chosen the image. This is the layer that turns a generic image into your instance at boot, and it is the one every previous post has quietly depended on. Its security model is a single flat boundary: inside the VM there is no authorization at all, so any process that can reach the metadata URL can read everything in it, private keys included."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/gcp-architecture-instance-metadata-and-startup-scripts/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="Instance Metadata and Startup Scripts"/>
+<meta name="twitter:description" content="Five posts have shaped the hardware and chosen the image. This is the layer that turns a generic image into your instance at boot, and it is the one every previous post has quietly depended on. Its security model is a single flat boundary: inside the VM there is no authorization at all, so any process that can reach the metadata URL can read everything in it, private keys included."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/gcp-architecture-instance-metadata-and-startup-scripts/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/favicon-transparent.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=526b0a4a"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=514a9365" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=514a9365">
+<script src="/blog/assets/site-footer.js?v=514a9365" data-site-footer defer></script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>GCP Architecture Series #117 — Instance Metadata and Startup Scripts…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">GCP</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">GCP Architecture Series</span></div>
+      <h1>GCP Architecture Series #117 — Instance Metadata and Startup Scripts</h1>
+      <p class="post-description">Five posts have shaped the hardware and chosen the image. This is the layer that turns a generic image into your instance at boot, and it is the one every previous post has quietly depended on. Its security model is a single flat boundary: inside the VM there is no authorization at all, so any process that can reach the metadata URL can read everything in it, private keys included.</p>
+      <div class="post-info">
+        <span>Dec 8, 2026</span>
+        <span class="post-info-dot"></span>
+        <span>15 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 8 December 2026.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="gcp-architecture-instance-metadata-and-startup-scripts" data-topics="GCP,Architecture,GCP Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official Google Cloud Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      #111 to #114 shaped the hardware; #115 and #116 chose what boots on it. This post is the layer in between, and it is the one everything so far has quietly relied on. <em>Every Compute Engine instance stores its metadata on a metadata server. This metadata is crucial for the configuration and management of your compute instances.</em>
+    </p>
+    <p>
+      Its defining property is convenience: <em>your compute instances automatically access the metadata server API without additional authorization.</em> That sentence is the whole design and the whole risk. No credential to manage is also no credential to check.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">1</div>
+        <strong>"We put a config secret in custom metadata because only our app reads it"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>
+          Nothing enforces that. <em>Any process that can query the metadata URL, has access to all values in the metadata server. This includes any custom metadata values, client certificates, and private keys that you write to the server.</em>
+        </p>
+        <p>
+          There is no per-process or per-user scoping to configure, which is why the guidance is about isolation rather than permissions: <em>Google recommends that you exercise caution when writing sensitive values to the metadata server or when running third-party processes. You must sandbox any process that shouldn't be able to access the metadata server.</em>
+        </p>
+        <span class="fix-label">Correct approach</span>
+        <p>
+          Treat metadata as readable by everything on the instance, because it is. Secrets belong in Secret Manager, fetched with the instance's own identity, so that access is mediated by IAM rather than by who happens to be running on the box. The one genuine comfort is locality: <em>when you make a request to get information from the metadata server, your request and the subsequent metadata response never leave the physical host that is running the VM.</em>
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">2</div>
+        <strong>"We can no longer add SSH keys and nothing about SSH changed"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>
+          Something else in metadata grew. There is one shared budget: <em>Compute Engine enforces a combined total limit of 512 KB for all metadata entries</em>, with <em>each metadata key has a maximum limit of 128 bytes. Each metadata value has a maximum limit of 256 KB.</em>
+        </p>
+        <p>
+          SSH keys live in that budget &mdash; <em>SSH keys are stored as custom metadata under the ssh-keys key. If your metadata content or value for this key exceeds the 256 KB limit, you won't be able to add more SSH keys</em> &mdash; and so do pasted scripts: <em>if you provide the startup or shutdown script contents directly, then the contents of these startup and shutdown script contents might also be stored as custom metadata and count</em> toward the same limits.
+        </p>
+        <span class="fix-label">Correct approach</span>
+        <p>
+          Keep large scripts out of metadata entirely and reference them from Cloud Storage, which is what the second metadata key exists for. That leaves the budget for the things that have nowhere else to live, SSH keys among them.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">3</div>
+        <strong>"Our startup script does not run on instances built from our own image"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>
+          The mechanism is not part of the platform; it is a program inside the guest. <em>To run scripts stored in metadata on a VM instance, the guest environment must be installed and running.</em>
+        </p>
+        <p>
+          Which is fine until you build your own image: <em>all public Compute Engine images come with the guest environment preinstalled. If you create a custom image, you must manually install the Google Guest Environment to ensure scripts from metadata and other Google Cloud features function properly.</em>
+        </p>
+        <span class="fix-label">Correct approach</span>
+        <p>
+          Add a guest-environment check to whatever builds your custom images, because the failure is silent and it is not limited to startup scripts &mdash; the same agent underpins "other Google Cloud features". This is the operational cost of #115's custom-image path, and it is worth knowing before the first instance comes up unconfigured.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <p>
+      One server, three addresses, one mandatory header, and one budget.
+    </p>
+
+    <figure class="screenshot">
+      <img src="/blog/assets/diagrams/gcp-117-instance-metadata-and-startup-scripts.svg" alt="Diagram: instance metadata and startup scripts in Compute Engine; every instance stores metadata on a metadata server reached without additional authorization at metadata.google.internal, 169.254.169.254 or an IPv6 address, with a mandatory Metadata-Flavor Google header without which the request is denied; the central catch is that the trust boundary sits at the edge of the VM rather than inside it, because any process able to query the metadata URL has access to all values including custom metadata, client certificates and private keys, so Google's instruction is to sandbox any process that should not reach it; the metadata server is free and quota-free from inside the VM, consuming no egress charges, no Compute Engine API rate limits and no IAM quota, though management from outside the VM still counts against project quotas; a single 512 kilobyte budget covers all metadata entries with 128 bytes per key and 256 kilobytes per value, and SSH keys plus directly-pasted startup scripts all draw on that same budget, so a large script can prevent adding more SSH keys; startup scripts run as root when the VM boots, VM-level metadata overrides project-level, scripts only run once a network is available, locally stored scripts execute before Cloud Storage ones, and the whole mechanism depends on the guest environment which public images include but custom images must have installed manually; wait-for-change turns polling into long polling, with last_etag closing an inherent race between an update and the request, timeout_sec always returning after its integer number of seconds whether or not anything changed, and service account token URLs rejecting the pattern with a 400 error; and guest attributes are the write-back channel, disabled by default, while HTTPS metadata endpoints exist only on Shielded VMs where a root certificate lasts fifty years and a client certificate seven days" />
+      <figcaption>One trust boundary, one size budget, and the guest agent everything depends on.</figcaption>
+    </figure>
+
+    <h3>Reaching the server, and the header that gates it</h3>
+    <p>
+      The data is a tree: <em>Compute Engine organizes these metadata keys and values for your compute instances and projects in a hierarchical directory structure, storing entries as key-value pairs.</em> Three addresses reach it, and Google ranks them &mdash; <em>DNS Name (Recommended): http://metadata.google.internal/computeMetadata/v1</em>, <em>IPv4 address: http://169.254.169.254/computeMetadata/v1</em>, and <em>IPv6 address (only for IPv6-only VMs): http://[fd20:ce::254]/computeMetadata/v1.</em>
+    </p>
+    <p>
+      One header is mandatory, and it is doing security work rather than content negotiation: <em>if you don't provide this header, the metadata server denies your request.</em> Requiring a non-standard header means a browser or a naive proxy cannot be tricked into fetching metadata on an attacker's behalf, because neither will add it. The older spelling is gone: <em>the legacy X-Google-Metadata-Request header is deprecated. All new and existing applications must use the Metadata-Flavor: Google header instead.</em>
+    </p>
+    <p>
+      Reading is cheap enough to do in a loop. <em>Interacting with the metadata server, from within a VM, does not incur costs or impact your Compute Engine API quotas. This applies to both querying metadata entries and writing guest attributes.</em> Broken out: <em>costs: calls to the metadata server, including those using the DNS name (metadata.google.internal) or IP addresses (169.254.169.254 or fd20:ce::254), don't incur egress or service charges</em>; <em>Compute Engine API quota: calls to the metadata server don't consume compute.googleapis.com API rate limits or regional quotas</em>; and <em>throttling: the metadata server has internal limits, but standard polling patterns shouldn't cause throttling.</em>
+    </p>
+    <p>
+      From outside the instance it is an ordinary API: <em>managing metadata by using the gcloud CLI or the Compute Engine API from outside the VM is still subject to standard API quotas for your project.</em> So an agent polling from inside is free, and a control plane writing from outside is metered &mdash; which is the right way round for the usual patterns.
+    </p>
+
+    <h3>Why the predefined keys matter more than they look</h3>
+    <p>
+      The value of a fixed schema is portability, and Google makes the argument explicitly: <em>because the Compute Engine predefined metadata keys are the same on every VM, you can reuse your script without having to update it for each VM. This helps you create less brittle code for your applications.</em>
+    </p>
+    <p>
+      One predefined directory is worth calling out because it connects to #107's health-checking and to maintenance generally: <em>the metadata server provides information about a VM's scheduling option in the scheduling/ metadata directory by using the maintenance-event key.</em> An instance can therefore learn that it is about to be migrated, from inside itself, with no API call and no credentials.
+    </p>
+
+    <h3>Startup scripts: root, precedence, order</h3>
+    <p>
+      <em>A startup script is a file that performs tasks during the startup process of a virtual machine (VM) instance. Startup scripts can apply to all VMs in a project or to a single VM.</em> What Compute Engine actually does is three steps: it <em>copies the startup script to the VM, sets run permissions on the startup script, runs the startup script as the root user when the VM boots.</em>
+    </p>
+    <p>
+      Root, every boot. Which is why the warning #115 and #116 both carried in passing matters here: a script that is not idempotent will drift the machine on every restart, and it has the privileges to do real damage while doing so.
+    </p>
+    <p>
+      Precedence is specific and worth memorising: <em>startup scripts specified by VM-level metadata override startup scripts specified by project-level metadata, and startup scripts only run when a network is available.</em> That second clause is a scheduling guarantee you can rely on &mdash; the script will not run before the network, so a script that fetches something will not race the interface coming up.
+    </p>
+    <p>
+      Where the script lives decides which key you use and when it runs. The direct key is for <em>passing a bash or non-bash startup script that is stored locally or added directly and that is up to 256 KB in size</em>; the URL key is for <em>passing a bash or non-bash startup script that is stored in Cloud Storage and that is greater than 256 KB in size.</em> And they are ordered: <em>startup scripts stored locally or added directly execute before startup scripts that are stored in Cloud Storage.</em>
+    </p>
+    <p>
+      Two small details that cost debugging time. Non-bash works, with a shebang: <em>to use a non-bash file, designate the interpreter by adding a #! to the top of the file.</em> And the URL is handled literally: <em>the string you enter here is used as-is to run gcloud storage. If your startup-script-url contains space characters, then don't replace the spaces with %20 or add double quotes</em> &mdash; the usual URL-encoding instinct is wrong here.
+    </p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <p>
+      Metadata can be changed while an instance runs, which makes it a configuration channel rather than just a boot-time one. Rather than forcing a poll loop, the server supports a blocking read: append the wait-for-change parameter and the request waits until the value moves.
+    </p>
+    <p>
+      Google then documents the flaw in the obvious implementation: <em>there is an inherent race condition between a metadata update and a wait-for-change request being issued, so it's useful to have a reliable way to know you are getting the latest metadata value.</em> If the value changes between your read and your next wait, a naive loop blocks waiting for a change that has already happened.
+    </p>
+    <p>
+      The fix is an ETag handshake. <em>You can use the last_etag query parameter, which compares the ETag value you provide with the ETag value saved on the metadata server. If the ETag values match, then the wait-for-change request is accepted.</em> And when they do not: <em>if the ETag values don't match, this indicates that the contents of the metadata has changed since the last time you retrieved the ETag value, and the metadata server returns immediately with this latest value.</em> A missed update becomes an immediate return instead of a hang.
+    </p>
+    <p>
+      There is a timeout, and its semantics are worth reading twice: <em>when you set the timeout_sec parameter, the request always returns after the specified number of seconds, whether or not the metadata value has actually changed. It is only possible to set an integer value for your timeout.</em> So a return is not evidence of a change &mdash; compare values or ETags, never assume.
+    </p>
+    <p>
+      One endpoint refuses the pattern outright: <em>if you try to make a wait-for-change request to the service account token URL, the request fails immediately and returns a 400 Invalid Request error.</em> Tokens are not something to wait on; you re-read them when you need one.
+    </p>
+    <p>
+      For bulk reads there is a recursive mode, with a format default worth knowing: <em>by default, recursive contents are returned in JSON format. If you want to return these contents in text format, append the alt=text query parameter.</em>
+    </p>
+
+    <h3>Guest attributes: the channel that writes back</h3>
+    <p>
+      Everything above is read-only from the instance's point of view. Guest attributes invert that: <em>guest attributes are a type of custom metadata that applications running on your Compute Engine instances use to read and write small amounts of data</em>, providing <em>a mechanism for applications to signal status, publish configuration, or report inventory information.</em>
+    </p>
+    <p>
+      Two constraints keep it honest. It is opt-in &mdash; <em>by default, guest attributes are disabled. To enable guest attributes, set the necessary metadata values on either your individual VMs or in project-wide metadata</em> &mdash; and it is explicitly not a datastore: <em>use guest attributes only for use cases that require small amounts of data that don't change frequently.</em>
+    </p>
+    <p>
+      The opt-in default is the right one given the security model above. A write channel into instance metadata, readable by every process on the instance and by anything with project-level read access, is not something you want on by accident.
+    </p>
+
+    <h3>The HTTPS endpoint, and what #118 will pick up</h3>
+    <p>
+      There is a hardened path, and it is gated on a feature this series has not covered yet. <em>HTTP endpoints are accessible from all compute instance types, including Shielded VMs</em>, but <em>HTTPS metadata server endpoints provide added security for transmission of information between the metadata server and the VM. These endpoints are only available for Shielded VMs.</em>
+    </p>
+    <p>
+      What it defends against is named: <em>spoofing or impersonating the metadata server to gain access to a VM, viewing or tampering with sensitive metadata before it reaches the VM.</em> Given that metadata carries service account tokens, an impersonated metadata server is close to a worst case.
+    </p>
+    <p>
+      The certificate lifetimes are a nice piece of engineering to notice. <em>A self-signed root certificate: a unique certificate Compute Engine generates for the VM. Compute Engine generates this certificate only on the first boot of the VM, and it is valid for 50 years.</em> Against that, the client certificate is deliberately short-lived and uncached: <em>the metadata server does not cache this certificate. The guest environment receives a new certificate from the metadata server on each call to the client certificate endpoint. This certificate is valid for 7 days. The guest environment must call the endpoint at least every 7 days to get a new certificate and maintain a valid one.</em>
+    </p>
+    <p>
+      Fifty years for the root that never leaves the VM; seven days for the credential that moves. And the thing responsible for renewing it is the guest environment again &mdash; the same component whose absence breaks startup scripts on a hand-built image.
+    </p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>Situation</th>
+            <th>Decision</th>
+            <th>Because</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Anything secret</strong></td>
+            <td><strong>Secret Manager, not custom metadata</strong></td>
+            <td><strong>Any process on the VM can read every metadata value.</strong></td>
+          </tr>
+          <tr>
+            <td>Running third-party code on an instance</td>
+            <td>Sandbox it from the metadata URL</td>
+            <td>That is Google's own stated instruction.</td>
+          </tr>
+          <tr>
+            <td>A startup script over 256 KB</td>
+            <td>Cloud Storage and the URL key</td>
+            <td>The direct key is documented up to 256 KB.</td>
+          </tr>
+          <tr>
+            <td>Any sizeable script at all</td>
+            <td>Still prefer the URL key</td>
+            <td>Pasted contents count against the 512 KB total.</td>
+          </tr>
+          <tr>
+            <td>Unable to add more SSH keys</td>
+            <td>Audit total metadata size first</td>
+            <td>SSH keys share the same budget as everything else.</td>
+          </tr>
+          <tr>
+            <td>Building a custom image</td>
+            <td>Install and verify the guest environment</td>
+            <td>Without it, metadata scripts silently never run.</td>
+          </tr>
+          <tr>
+            <td>Writing any startup script</td>
+            <td>Make it idempotent</td>
+            <td>It runs as root on every boot, not only the first.</td>
+          </tr>
+          <tr>
+            <td>Needing a per-VM override</td>
+            <td>Set it in VM-level metadata</td>
+            <td>VM-level overrides project-level for startup scripts.</td>
+          </tr>
+          <tr>
+            <td>Script that fetches from the network</td>
+            <td>Rely on the ordering guarantee</td>
+            <td>Startup scripts only run once a network is available.</td>
+          </tr>
+          <tr>
+            <td>Watching a metadata key for changes</td>
+            <td>wait-for-change plus <code>last_etag</code></td>
+            <td>Without the ETag there is a documented race.</td>
+          </tr>
+          <tr>
+            <td>Using <code>timeout_sec</code></td>
+            <td>Compare values after it returns</td>
+            <td>It returns on time whether or not anything changed.</td>
+          </tr>
+          <tr>
+            <td>Polling for a service account token</td>
+            <td>Just read it when needed</td>
+            <td>wait-for-change there fails with a 400 error.</td>
+          </tr>
+          <tr>
+            <td>Reporting status out of a VM</td>
+            <td>Guest attributes, enabled explicitly</td>
+            <td>They are disabled by default and meant for small data.</td>
+          </tr>
+          <tr>
+            <td>Metadata interception is a real concern</td>
+            <td>Shielded VM and the HTTPS endpoint</td>
+            <td>HTTPS metadata endpoints exist only on Shielded VMs.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The one to look at today</h3>
+    <p>
+      Dump the custom metadata on a representative instance and read it as an attacker would, because that is the access level every process on the box already has. Anything that looks like a credential, a private key or a connection string needs to move to Secret Manager. Then check the total size against the 512 KB ceiling &mdash; if a startup script was pasted in directly, move it to Cloud Storage and reclaim the space before it blocks an SSH key you need during an incident. Finally, if you build custom images, add an assertion that the guest environment is present and running, since that single component is what makes startup scripts and the HTTPS certificate rotation work at all.
+    </p>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      The metadata server is the most convenient thing in Compute Engine. No credentials, no cost, no quota, the same key names on every instance, reachable from a one-line curl. Every one of those properties is the absence of a control, and the absence is deliberate &mdash; it is what makes a generic image able to configure itself into your instance.
+    </p>
+    <p>
+      Which puts the security model exactly where Google puts it: at the edge of the VM, enforced by what you allow to run inside. The previous six posts chose hardware and an image. This one is the reminder that the boundary those choices sit inside is the instance itself, and that everything sharing the instance shares its privileges.
+    </p>
+
+    <div class="callout">
+      <strong>Next in this series</strong>
+      <p>#118 takes Shielded VM and integrity monitoring &mdash; the feature that gated the HTTPS metadata endpoint above, and the measurements that let you tell whether a running instance still resembles the one you booted.</p>
+    </div>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official Google Cloud Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official Google Cloud Reference</h2>
+    <ul>
+      <li><a href="https://docs.cloud.google.com/compute/docs/metadata/overview" target="_blank" rel="noopener">About VM metadata</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/metadata/querying-metadata" target="_blank" rel="noopener">Query VM metadata</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/metadata/predefined-metadata-keys" target="_blank" rel="noopener">Predefined metadata keys</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/metadata/setting-custom-metadata" target="_blank" rel="noopener">Set and remove custom metadata</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/metadata/manage-guest-attributes" target="_blank" rel="noopener">Setting and querying guest attributes</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instances/startup-scripts" target="_blank" rel="noopener">Startup scripts overview</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instances/startup-scripts/linux" target="_blank" rel="noopener">Use startup scripts on Linux VMs</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instances/startup-scripts/windows" target="_blank" rel="noopener">Use startup scripts on Windows VMs</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/shutdownscript" target="_blank" rel="noopener">Running shutdown scripts</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/metadata/getting-live-migration-notice" target="_blank" rel="noopener">Get live migration notices</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/troubleshooting/troubleshoot-metadata-server" target="_blank" rel="noopener">Troubleshoot the metadata server</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/images/guest-environment" target="_blank" rel="noopener">About the guest environment</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">GCP</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">GCP Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/azure-architecture-azure-compute-gallery-and-image-versioning/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">Azure Architecture Series #117 — Azure Compute Gallery and Image Versioning</span></a><a href="/blog/aws-daily-intelligence-quick-usage-datasets/" class="post-nav-link next"><span class="post-nav-dir">Next →</span><span class="post-nav-title">AWS Daily Intelligence #98 - The dashboard that names everybody</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/gcp-architecture-instance-metadata-and-startup-scripts/';
+      this.page.identifier = 'gcp-architecture-instance-metadata-and-startup-scripts';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=514a9365"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>
