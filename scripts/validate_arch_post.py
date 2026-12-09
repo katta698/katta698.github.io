@@ -529,7 +529,11 @@ def series_for_slug(slug):
         key = lab_series_for_slug(slug)
         return (key, SERIES[key]) if key else (None, None)
     for key, spec in SERIES.items():
-        if spec.get('series_label'):
+        # Skip only the series that genuinely share the 'week-*' glob and are
+        # resolved by label above. Testing series_label alone also skipped the
+        # Observability Series, which sets one without sharing that glob, so
+        # its posts resolved to no series and were never checked.
+        if spec['slug_glob'] == 'week-*' and spec.get('series_label'):
             continue
         if slug.startswith(spec['slug_glob'].rstrip('*')):
             return key, spec
@@ -1328,7 +1332,14 @@ def main():
             # The three lab series share the glob 'week-*', so each would
             # enumerate all 17 lab posts and every one would be checked three
             # times. Keep only the ones this series actually owns.
-            if spec.get('series_label'):
+            #
+            # Gated on the glob, not on series_label alone. The Observability
+            # Series also carries a series_label but does not share 'week-*',
+            # so the unguarded test sent its slugs through lab_series_for_slug,
+            # which only looks at posts/week-*.html, and silently discarded
+            # every one. The series reported a clean run while checking nothing
+            # -- the exact failure this gate exists to prevent.
+            if spec['slug_glob'] == 'week-*' and spec.get('series_label'):
                 found = [s for s in found if lab_series_for_slug(s) == key]
             slugs += found
     if not slugs:
