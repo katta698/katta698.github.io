@@ -91,10 +91,11 @@ migrated your back catalogue.
   what changed, and stops before committing. Everything below about ordering is
   what it already does — read it to understand *why*, not to do it by hand.
 - Always `git pull --rebase` before any edits. Three other worktrees publish to this same branch, so `origin/main` moves without you.
-- **Commit as soon as `publish.py` reports every check green. Never push.**
-  Jayanth pushes himself, and that is the part that matters — a push is public
-  and irreversible, a local commit is neither. Commit, print the SHA, stop.
-  See "Commit without asking, push only when told" below.
+- **Commit as soon as `publish.py` reports every check green, then push.**
+  Standing instruction from Jayanth, 2026-12-08: *"Always push and don't wait
+  for me."* It replaces the previous rule, which held every green post until he
+  said so. A failed check is still a full stop — see "Commit and push without
+  asking" below.
 - **End every turn that touched a post by naming where it is.** One line, from:
   *source written · diagram · page built · checks green · committed · pushed*.
   Set 2026-08-24, after a turn ended having written only the `posts/` file and
@@ -1630,9 +1631,26 @@ is for finding posts by content.
    file means step 2 was too narrow.
 4. Commit. Do not ask first, and do not push — see below.
 
-## Commit without asking, push only when told
+## Commit and push without asking
 
-**When `publish.py` prints "Ready", commit. Then stop and say the SHA.**
+**When `publish.py` prints "Ready", commit and push. Do not wait to be told.**
+
+Set 2026-12-08, when Jayanth said *"Always push and don't wait for me."* The
+rule before it held pushing back for his word, and the paragraphs below record
+why that rule existed and why waiting for a word cost him time even then. The
+instruction is now the other way round: a green check run **is** the authority
+to publish.
+
+What has not changed is what makes a push legitimate. The checks still decide,
+and they decide on the tree that is actually going out — so the sequence is
+rebase, regenerate, verify, push, in one go, because three other windows publish
+to this branch and `origin/main` moves inside the gap. If `prepublish.py` reports
+anything but green, or `check_index_complete.py` finds a post missing from the
+index, that is a full stop exactly as before: fix it or report it, never
+`--no-verify`.
+
+The history below is kept because the reasoning still applies to the commit half
+and to reading an instruction the way a person would.
 
 Set 2026-08-24. The rule used to gate committing and pushing together, and the
 cost was measured that morning: arch-031 passed every check at 08:52 and was
@@ -1647,12 +1665,13 @@ The two halves are not the same risk and should not share a rule:
 | **Commit** | Local, reversible, invisible to every reader. Nothing is claimed by making one. |
 | **Push** | Public, near-irreversible, triggers the Pages deploy and the RAG re-index. |
 
-So committing is now the last step of writing a post, not a separate permission.
-Pushing stays Jayanth's decision: **never push on your own initiative.** A green
-check run is not an instruction to push.
+So committing is the last step of writing a post, not a separate permission.
+Pushing was Jayanth's decision until 2026-12-08 and is now automatic: a green
+check run **is** the instruction to push. Superseded as of that date; what
+follows is the reasoning that produced the old rule.
 
-**But when he asks, push — and read the ask the way a person would.** The
-trigger is intent, not a magic word. All of these mean go live:
+**He no longer has to ask, but still read an ask the way a person would** — he
+may say it anyway, and these all mean go live:
 
 > push · publish · ship it · make it live · go · send it · "pushed?" · "did you push?"
 

@@ -4,7 +4,7 @@ date: '2026-12-08T09:00:00'
 slug: aws-architecture-capacity-reservation-resource-groups
 labels: [AWS, "AWS Architecture Series"]
 verified: '2026-12-08'
-problem: "A Capacity Reservation Resource Group is sold as one ARN that reaches many reservations, and it is genuinely that: it supports all reservation types, including On-Demand Capacity Reservations, interruptible Capacity Reservations, and Capacity Blocks for ML, and you can add any combination of reservation types to a single group. The catch is on the launch side. When you launch instances using the launch instance wizard or the RunInstances API, you can specify only one purchasing option per launch, so a group holding three types is three separate launches - and to use more than one type at once you need EC2 Fleet or an Auto Scaling group, which is what distribution segments from post #134 are for. The fallback behaviour also differs by type inside the same group: a miss on an ODCR launches On-Demand capacity unless you set capacity-reservations-only, while a miss on an interruptible reservation or a Capacity Block makes the instances fail to launch. And this page resolves the conflict post #136 could not: the group documentation lists interruptible reservations as supported members, and gives them their own launch procedure."
+problem: "A Capacity Reservation Resource Group is sold as one ARN that reaches many reservations, and it is genuinely that: it supports all reservation types, including On-Demand Capacity Reservations, interruptible Capacity Reservations, and Capacity Blocks for ML, and you can add any combination of reservation types to a single group. The catch is on the launch side. When you launch instances using the launch instance wizard or the RunInstances API, you can specify only one purchasing option per launch, so a group holding three types is three separate launches - and to use more than one type at once you need EC2 Fleet or an Auto Scaling group, which is what distribution segments from post #134 are for. The fallback behaviour also differs by type inside the same group: a miss on an ODCR launches On-Demand capacity unless you set capacity-reservations-only, while a miss on an interruptible reservation or a Capacity Block makes the instances fail to launch. That fallback is charged at the equivalent On-Demand rate, which is not the same as being cost-neutral - the instance launches alongside the reservation rather than in it, so an unmatched reservation left active is billed too. And this page resolves the conflict post #136 could not: the group documentation lists interruptible reservations as supported members, and gives them their own launch procedure."
 builds: "A reading of the group as a launch-time matching pool rather than a container: what one ARN actually buys you and what it does not, why one purchasing option per launch is the constraint that explains distribution segments, the three different no-capacity behaviours inside one group, how instances migrate between members when a reservation is cancelled or reduced and how a reservation added later adopts running instances, why removing a reservation or deleting the group touches nothing that is running, and the two configuration types a group needs before it can be targeted at all."
 verified_claims:
   - claim: "A Capacity Reservation Resource Group is a resource group that contains your Capacity Reservations and enables you to launch instances into multiple Capacity Reservations by specifying a single Capacity Reservation Resource Group ARN"
@@ -63,6 +63,10 @@ verified_claims:
     source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-delete.html
   - claim: "You can remove a Capacity Reservation from a group at any time"
     source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-remove.html
+  - claim: "Capacity Reservations are charged at the equivalent On-Demand rate whether you run instances in reserved capacity or not"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-reservations-pricing-billing.html
+  - claim: "if you create a Capacity Reservation for 20 m4.large Linux instances and run 15 m4.large Linux instances in the same Availability Zone, you will be charged for 15 active instances and for 5 unused instances in the reservation"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-reservations-pricing-billing.html
 ---
 
 <div class="post-header">
@@ -319,16 +323,31 @@ verified_claims:
 
     <h3>Different no-capacity behaviour per type is the honest default in each case</h3>
     <p>
-      The asymmetry in challenge 2 looks inconsistent and is not. An ODCR is capacity you are already paying
-      for at the On-Demand rate, so falling back to On-Demand costs you nothing you were not already
-      spending &mdash; defaulting to a successful launch is free. A Capacity Block is a window you pre-paid
-      for that may not have started yet, and an interruptible reservation may have been reclaimed; in both
-      cases there is no equivalent capacity to silently substitute, and a launch that quietly became
-      ordinary On-Demand would be a surprise invoice for a workload chosen specifically for its price.
+      The asymmetry in challenge 2 looks inconsistent and is not. An ODCR is already billed
+      <em>&ldquo;at the equivalent On-Demand rate whether you run instances in reserved capacity or
+      not&rdquo;</em>, so a fallback instance is charged at a rate you were already prepared to pay for that
+      shape &mdash; which is why defaulting to a successful launch is defensible. A Capacity Block is a
+      window you pre-paid for that may not have started yet, and an interruptible reservation may have been
+      reclaimed; in both cases there is no equivalent capacity to silently substitute, and a launch that
+      quietly became ordinary On-Demand would be a surprise invoice for a workload chosen specifically for
+      its price.
+    </p>
+    <p>
+      The equivalent rate is not the same thing as a neutral bill, and this is worth separating. The
+      fallback does not consume reserved capacity &mdash; it launches alongside it. Where the reservation
+      that failed to match stays active and unused, you are charged for both, which is the shape of AWS's
+      own example:
+      <em>&ldquo;if you create a Capacity Reservation for 20 m4.large Linux instances and run 15 m4.large
+      Linux instances in the same Availability Zone, you will be charged for 15 active instances and for 5
+      unused instances in the reservation&rdquo;</em>. A group whose reservations do not match what you are
+      launching is a group that bills you twice over &mdash; once for the idle slots, once for the
+      instances that went elsewhere.
     </p>
     <p>
       Failing is the right answer where there is nothing comparable to fall back to, and succeeding is the
-      right answer where the fallback is what you were paying for anyway.
+      right answer where the per-instance rate is one you had already accepted. What neither answer does is
+      protect your total: that depends on whether the reservations in the group match the shapes you
+      actually launch.
     </p>
 
     <h3>Making the group inert for running instances is what makes it safe to manage</h3>
@@ -411,8 +430,8 @@ verified_claims:
           </tr>
           <tr>
             <td>ODCR group for a serving tier</td>
-            <td>Leave the On-Demand fallback on</td>
-            <td>The fallback costs the rate you were already paying</td>
+            <td>Leave the On-Demand fallback on, and watch for unused reservations</td>
+            <td>The fallback instance is charged at the equivalent On-Demand rate, but it runs alongside the reservation rather than in it &mdash; an unmatched reservation left active is billed as well</td>
           </tr>
           <tr>
             <td>ODCR group as a cost ceiling</td>
@@ -504,6 +523,7 @@ verified_claims:
       <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-lifecycle.html" target="_blank" rel="noopener">Instance lifecycle in a group &#8212; that instances re-match against other ODCRs in the group when a member is cancelled, expires or is reduced and otherwise run as On-Demand, that an ODCR added to the group later automatically adopts matching running instances, that interruptible reservations give a 2-minute interruption notice on reclamation, and that Capacity Blocks in a group terminate before the block ends exactly as when targeted directly</a></li>
       <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-remove.html" target="_blank" rel="noopener">Remove Capacity Reservations from a group &#8212; that a reservation can be removed at any time, that instances targeting the group continue running unaffected and the capacity is restored only on termination, and that a shared reservation which is later unshared is automatically removed from the group</a></li>
       <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-delete.html" target="_blank" rel="noopener">Delete a group &#8212; that deleting a group with running instances and active reservations leaves those instances running in their current reservation, with capacity restored when the instances are terminated</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-reservations-pricing-billing.html" target="_blank" rel="noopener">Capacity Reservation pricing and billing &#8212; that Capacity Reservations are charged at the equivalent On-Demand rate whether or not instances run in them, and the worked example in which a 20-instance reservation running 15 matching instances is billed for 15 active instances and 5 unused ones, which is what an On-Demand fallback leaves behind when the reservation does not match</a></li>
       <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-add.html" target="_blank" rel="noopener">Add Capacity Reservations to a group &#8212; further reading, the group-resources call that adds reservations by ARN; no claims in this post are drawn from it</a></li>
       <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/use-distribution-segments.html" target="_blank" rel="noopener">Use Distribution Segments to target multiple Capacity Reservation types &#8212; further reading, the Auto Scaling mechanism this page points to for using several reservation types at once, covered in post #134; no claims in this post are drawn from it</a></li>
     </ul>
