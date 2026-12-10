@@ -1,0 +1,777 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>AWS Architecture Series #138 — Maintain is not a health check | Jayanth Katta Blog</title>
+<meta name="description" content="Post #137 ended on the two constructs that can draw from several Capacity Reservation types at once: EC2 Fleet and an Auto Scaling group. Reading the fleet documentation, the striking thing is how hard AWS steers you away from it. As a general best practice, AWS recommends launching fleets of Spot and On-Demand Instances with Amazon EC2 Auto Scaling, and a fleet is what you consider if you can't use Amazon EC2 Auto Scaling. The feature AWS names first among what the scaling group adds is automatic health check replacements for both Spot and On-Demand Instances - and the fleet request type called maintain only replenishes interrupted Spot Instances, which is a narrower promise than its name suggests. Two more things invert expectations. Spot Fleet is the only fleet with console support and AWS strongly discourages using it because it uses a legacy API with no planned investment, while EC2 Fleet, the one to use, is only available using a command line. And the Spot allocation strategy defaults to lowest-price per unit, which AWS recommends changing to price-capacity-optimized."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="Maintain is not a health check"/>
+<meta property="og:description" content="Post #137 ended on the two constructs that can draw from several Capacity Reservation types at once: EC2 Fleet and an Auto Scaling group. Reading the fleet documentation, the striking thing is how hard AWS steers you away from it. As a general best practice, AWS recommends launching fleets of Spot and On-Demand Instances with Amazon EC2 Auto Scaling, and a fleet is what you consider if you can't use Amazon EC2 Auto Scaling. The feature AWS names first among what the scaling group adds is automatic health check replacements for both Spot and On-Demand Instances - and the fleet request type called maintain only replenishes interrupted Spot Instances, which is a narrower promise than its name suggests. Two more things invert expectations. Spot Fleet is the only fleet with console support and AWS strongly discourages using it because it uses a legacy API with no planned investment, while EC2 Fleet, the one to use, is only available using a command line. And the Spot allocation strategy defaults to lowest-price per unit, which AWS recommends changing to price-capacity-optimized."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/aws-architecture-ec2-fleet-versus-auto-scaling-group/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="Maintain is not a health check"/>
+<meta name="twitter:description" content="Post #137 ended on the two constructs that can draw from several Capacity Reservation types at once: EC2 Fleet and an Auto Scaling group. Reading the fleet documentation, the striking thing is how hard AWS steers you away from it. As a general best practice, AWS recommends launching fleets of Spot and On-Demand Instances with Amazon EC2 Auto Scaling, and a fleet is what you consider if you can't use Amazon EC2 Auto Scaling. The feature AWS names first among what the scaling group adds is automatic health check replacements for both Spot and On-Demand Instances - and the fleet request type called maintain only replenishes interrupted Spot Instances, which is a narrower promise than its name suggests. Two more things invert expectations. Spot Fleet is the only fleet with console support and AWS strongly discourages using it because it uses a legacy API with no planned investment, while EC2 Fleet, the one to use, is only available using a command line. And the Spot allocation strategy defaults to lowest-price per unit, which AWS recommends changing to price-capacity-optimized."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/aws-architecture-ec2-fleet-versus-auto-scaling-group/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/favicon-transparent.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=526b0a4a"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=514a9365" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=514a9365">
+<script src="/blog/assets/site-footer.js?v=514a9365" data-site-footer defer></script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>AWS Architecture Series #138 — Maintain is not a health check…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span></div>
+      <h1>AWS Architecture Series #138 — Maintain is not a health check</h1>
+      <p class="post-description">Post #137 ended on the two constructs that can draw from several Capacity Reservation types at once: EC2 Fleet and an Auto Scaling group. Reading the fleet documentation, the striking thing is how hard AWS steers you away from it. As a general best practice, AWS recommends launching fleets of Spot and On-Demand Instances with Amazon EC2 Auto Scaling, and a fleet is what you consider if you can't use Amazon EC2 Auto Scaling. The feature AWS names first among what the scaling group adds is automatic health check replacements for both Spot and On-Demand Instances - and the fleet request type called maintain only replenishes interrupted Spot Instances, which is a narrower promise than its name suggests. Two more things invert expectations. Spot Fleet is the only fleet with console support and AWS strongly discourages using it because it uses a legacy API with no planned investment, while EC2 Fleet, the one to use, is only available using a command line. And the Spot allocation strategy defaults to lowest-price per unit, which AWS recommends changing to price-capacity-optimized.</p>
+      <div class="post-info">
+        <span>Dec 9, 2026</span>
+        <span class="post-info-dot"></span>
+        <span>14 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 9 December 2026.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="aws-architecture-ec2-fleet-versus-auto-scaling-group" data-topics="AWS,Architecture,AWS Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official AWS Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      Post #137 ended on a constraint: a launch can name one purchasing option, so only two constructs can
+      draw from several Capacity Reservation types at once &mdash; EC2 Fleet and an Auto Scaling group. That
+      framing makes the fleet sound like the more capable of the two. The documentation says the opposite,
+      in its first sentence.
+    </p>
+    <p>
+      <em>&ldquo;As a general best practice, we recommend launching fleets of Spot and On-Demand Instances
+      with Amazon EC2 Auto Scaling because it provides additional features you can use to manage your
+      fleet&rdquo;</em>, and then the conditional that sets the whole relationship:
+      <em>&ldquo;If you can't use Amazon EC2 Auto Scaling, then you might consider using EC2 Fleet or Spot
+      Fleet.&rdquo;</em>
+    </p>
+    <p>
+      A fleet is the option for when a scaling group will not do. Worth knowing before you reach for one on
+      the assumption that it is the lower-level, more powerful thing.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>What <code>maintain</code> actually maintains</strong></div>
+      <div class="challenge-body">
+        <p>
+          The request type decides the shape of the whole fleet:
+          <em>&ldquo;The request type for an EC2 Fleet or Spot Fleet determines whether the request is
+          synchronous or asynchronous, and whether it is a one-time request for the desired target capacity
+          or an ongoing effort to maintain the capacity over time.&rdquo;</em>
+        </p>
+        <p>
+          <code>maintain</code> is the default and the only one that keeps working after the launch:
+          <em>&ldquo;the fleet places an asynchronous request for your desired capacity, and maintains it by
+          automatically replenishing any interrupted Spot Instances&rdquo;</em>.
+        </p>
+        <p>
+          Read that against what AWS lists as the scaling group's additional features:
+          <em>&ldquo;The list of additional features includes automatic health check replacements for both
+          Spot and On-Demand Instances, application-based health checks, and an integration with Elastic
+          Load Balancing to ensure an even distribution of application traffic to your healthy
+          instances.&rdquo;</em> Health-check replacement for <em>both</em> purchase types is named as
+          something the scaling group adds, and what <code>maintain</code> is documented to replenish is
+          interrupted Spot capacity.
+        </p>
+        <p>
+          So the word promises less than it sounds like. A fleet set to <code>maintain</code> is maintaining
+          a target against Spot interruption, not against an instance that has stopped answering. For a
+          long-lived workload, that is the gap, and it is why the recommendation reads the way it does.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>The only fleet with a console is the one you are told not to use</strong></div>
+      <div class="challenge-body">
+        <p>
+          <em>&ldquo;EC2 Fleet and Spot Fleet offer the same core functionality&rdquo;</em>, and then they
+          diverge on exactly the axis that decides which one a team picks:
+          <em>&ldquo;EC2 Fleet is only available using a command line and does not provide console
+          support&rdquo;</em>, while
+          <em>&ldquo;Spot Fleet provides console support, but uses a legacy API with no planned
+          investment.&rdquo;</em>
+        </p>
+        <p>
+          The guidance on the second is unusually blunt for AWS documentation:
+          <em>&ldquo;We strongly discourage using Spot Fleet because it uses a legacy API with no planned
+          investment&rdquo;</em>, repeated on the request-types page as
+          <em>&ldquo;Spot Fleet uses a legacy API with no planned investment. We recommend using EC2 Fleet
+          or an Auto Scaling group instead&rdquo;</em>.
+        </p>
+        <p>
+          It leaves one legitimate reason to use it, and the sentence is almost apologetic:
+          <em>&ldquo;Use Spot Fleet only if you need console support for a use case for when you would use
+          EC2 Fleet.&rdquo;</em> Anyone who discovered fleets by clicking through the EC2 console has
+          discovered the deprecated one, because it is the only one that appears there.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>A default AWS tells you to change</strong></div>
+      <div class="challenge-body">
+        <p>
+          In the same table that recommends an <code>instant</code> fleet when you do not need auto scaling:
+          <em>&ldquo;The Spot Instance allocation strategy defaults to&rdquo;</em> <code>lowest-price</code>
+          per unit, <em>&ldquo;but we recommend changing it to&rdquo;</em>
+          <code>price-capacity-optimized</code>.
+        </p>
+        <p>
+          Cheapest-first is the strategy most likely to put your capacity in the pool closest to
+          reclamation, so the default optimises the number you can see at the cost of the one you cannot.
+          AWS says to change it, in the same breath as telling you the default &mdash; which means a fleet
+          built from the documentation's own example, unmodified, is built on a setting its author advises
+          against.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <img src="/blog/assets/diagrams/arch-138-ec2-fleet-versus-auto-scaling.svg" alt="Diagram: how EC2 Fleet, Spot Fleet and an Amazon EC2 Auto Scaling group compare, and what each fleet request type promises. EC2 Fleet and Spot Fleet are designed to be a useful way to launch a fleet of tens, hundreds, or thousands of Amazon EC2 instances in a single operation. As a general best practice, AWS recommends launching fleets of Spot and On-Demand Instances with Amazon EC2 Auto Scaling because it provides additional features you can use to manage your fleet, and the list of additional features includes automatic health check replacements for both Spot and On-Demand Instances, application-based health checks, and an integration with Elastic Load Balancing to ensure an even distribution of application traffic to your healthy instances. If you cannot use Amazon EC2 Auto Scaling, then you might consider using EC2 Fleet or Spot Fleet. An Auto Scaling group manages the lifecycle of your instances while maintaining the desired number of instances, whereas choosing EC2 Fleet means you want to self-manage your instance lifecycle. EC2 Fleet and Spot Fleet offer the same core functionality, but EC2 Fleet is only available using a command line and does not provide console support, while Spot Fleet provides console support but uses a legacy API with no planned investment. AWS strongly discourages using Spot Fleet because it uses a legacy API with no planned investment, recommends using EC2 Fleet or an Auto Scaling group instead, and says to use Spot Fleet only if you need console support for a use case for when you would use EC2 Fleet. There are three request types. The request type determines whether the request is synchronous or asynchronous, and whether it is a one-time request for the desired target capacity or an ongoing effort to maintain the capacity over time. Both EC2 Fleet and Spot Fleet offer two request types, request and maintain, and EC2 Fleet offers a third called instant. With instant, EC2 Fleet places a synchronous one-time request for your desired capacity, and in the API response it returns the instances that launched and provides errors for those instances that could not be launched; after you make the API call, you cannot modify it, and you can terminate the instances at any time. With request, the fleet places an asynchronous one-time request for your desired capacity, and if capacity diminishes due to Spot interruptions the fleet does not attempt to replenish Spot Instances, nor does it submit requests in alternative Spot capacity pools if capacity is unavailable. With maintain, which is the default, the fleet places an asynchronous request for your desired capacity and maintains it by automatically replenishing any interrupted Spot Instances. The central finding is that this is a narrower promise than the word maintain suggests: what it replenishes is interrupted Spot Instances, while health check replacement for both Spot and On-Demand Instances is listed among the features an Auto Scaling group adds over a fleet. Deleting an instant fleet is destructive: a deleted instant fleet with running instances is not supported, and when you delete an instant fleet Amazon EC2 automatically terminates all its instances; for fleets with more than 1000 instances the deletion request might fail, and if your fleet has more than 1000 instances you first terminate most of the instances manually, leaving 1000 or fewer. A fleet can launch multiple instance types, ensuring it is not dependent on the availability of any single instance type, and through Capacity Rebalancing a fleet can also monitor and proactively replace your Spot Instances that are at an elevated risk of interruption. A fleet can use an On-Demand Capacity Reservation to reserve On-Demand capacity, and a fleet can also include Capacity Blocks for ML, allowing you to reserve GPU instances on a future date to support short duration machine learning workloads, which is the capability post 137 pointed at. The Spot Instance allocation strategy defaults to lowest-price per unit, but AWS recommends changing it to price-capacity-optimized.">
+
+    <h3>The three request types, and which of them is a running system</h3>
+    <p>
+      <em>&ldquo;Both EC2 Fleet and Spot Fleet offer two request types&rdquo;</em> &mdash;
+      <code>request</code> and <code>maintain</code> &mdash; and EC2 Fleet adds <code>instant</code>. They
+      are not three settings on one thing; they are three different lifecycles.
+    </p>
+    <p>
+      <code>request</code> is the one most likely to be chosen by mistake:
+      <em>&ldquo;the fleet places an asynchronous one-time request for your desired capacity. If capacity
+      diminishes due to Spot interruptions, the fleet does not attempt to replenish Spot Instances, nor does
+      it submit requests in alternative Spot capacity pools if capacity is unavailable&rdquo;</em>. It fires
+      once and then watches. A fleet of this type whose Spot capacity is reclaimed simply gets smaller, with
+      nothing in the fleet to notice.
+    </p>
+    <p>
+      <code>instant</code> is the honest one, and the only one that behaves like an API call rather than a
+      standing object:
+      <em>&ldquo;EC2 Fleet places a synchronous one-time request for your desired capacity. In the API
+      response, it returns the instances that launched and provides errors for those instances that could
+      not be launched&rdquo;</em>. You find out what you got while you are still holding the response, which
+      is the one thing in this whole comparison that a scaling group genuinely cannot do.
+    </p>
+
+    <h3>What an <code>instant</code> fleet is actually for</h3>
+    <p>
+      The recommendation pairs it with the absence of scaling: if you do not need auto scaling, AWS
+      recommends an <code>instant</code> type EC2 Fleet, because choosing a fleet at all means
+      <em>&ldquo;You want to self-manage your instance lifecycle&rdquo;</em> &mdash; against the scaling
+      group's offer to
+      <em>&ldquo;Create an Auto Scaling group that manages the lifecycle of your instances while maintaining
+      the desired number of instances&rdquo;</em>.
+    </p>
+    <p>
+      It is immutable once submitted:
+      <em>&ldquo;Note that after you make the API call, you can't modify it&rdquo;</em>, and
+      <em>&ldquo;You can terminate the instances at any time.&rdquo;</em> That combination &mdash; bulk
+      acquisition, synchronous errors, no ongoing management &mdash; is a batch primitive. It is the right
+      tool for "give me 400 instances now and tell me which ones failed", and the wrong one for anything
+      that has to still be running tomorrow.
+    </p>
+
+    <h3>Deleting an <code>instant</code> fleet terminates everything, and the 1000-instance catch</h3>
+    <p>
+      The deletion semantics are the sharpest operational edge here.
+      <em>&ldquo;Note that a deleted&rdquo;</em> <code>instant</code> fleet with running instances is not
+      supported, and
+      <em>&ldquo;When you delete an&rdquo;</em> <code>instant</code> fleet, Amazon EC2 automatically
+      terminates all its instances.
+    </p>
+    <p>
+      So the fleet request and the instances are not separable the way an Auto Scaling group and its
+      instances are &mdash; tidying up the request destroys the capacity. And at scale the cleanup itself
+      has a limit:
+      <em>&ldquo;For fleets with more than 1000 instances, the deletion request might fail. If your fleet
+      has more than 1000 instances, first terminate most of the instances manually, leaving 1000 or
+      fewer.&rdquo;</em> A documented procedure for working around a documented failure, which is worth
+      having in the runbook before the first large fleet rather than after.
+    </p>
+
+    <h3>What the fleet does bring, including the thing #137 pointed at</h3>
+    <p>
+      The capabilities are real, and two of them are why this post exists.
+      <em>&ldquo;A fleet can launch multiple instance types, ensuring it isn't dependent on the availability
+      of any single instance type&rdquo;</em>, and on the Spot side,
+      <em>&ldquo;Through Capacity Rebalancing, a fleet can also monitor and proactively replace your Spot
+      Instances that are at an elevated risk of interruption&rdquo;</em> &mdash; which is a stronger
+      behaviour than <code>maintain</code> alone and has to be enabled rather than assumed.
+    </p>
+    <p>
+      And the reservation story from #137:
+      <em>&ldquo;A fleet can use an On-Demand Capacity Reservation to reserve On-Demand capacity&rdquo;</em>,
+      plus
+      <em>&ldquo;A fleet can also include Capacity Blocks for ML, allowing you to reserve GPU instances on a
+      future date to support short duration machine learning (ML) workloads.&rdquo;</em> That pairing
+      &mdash; bulk synchronous acquisition and Capacity Blocks &mdash; is the combination that makes a
+      fleet genuinely the right answer for a training run, where the workload is short-lived by design and
+      nobody needs a health check to outlive the block.
+    </p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <h3>Recommending the higher-level tool first is the unusual and correct choice</h3>
+    <p>
+      Most AWS documentation describes what a service does and leaves the choice to you. This page opens by
+      telling you to use something else, and lists specifically what you lose by not doing so. That is worth
+      noticing because the fleet APIs are older and lower-level, and the instinct with a lower-level API is
+      to assume it is the one with the real power.
+    </p>
+    <p>
+      Here it is not. The scaling group is the one with health checks, load balancer integration and the
+      ECS, EKS and VPC Lattice integrations. The fleet's advantage is a single synchronous bulk request, and
+      that advantage is narrow enough that AWS is comfortable naming it as the exception rather than the
+      rule.
+    </p>
+
+    <h3><code>maintain</code> being Spot-only is consistent with what a fleet is</h3>
+    <p>
+      A fleet does not own your application's notion of health, because it has no health checks to own. What
+      it can see is the thing EC2 told it &mdash; a Spot interruption &mdash; so replenishing against that
+      and nothing else is the honest scope for a construct whose stated premise is that you
+      <em>&ldquo;want to self-manage your instance lifecycle&rdquo;</em>.
+    </p>
+    <p>
+      The failure is not in the design; it is in the name. <code>maintain</code> invites you to read it as
+      "keeps my fleet at target capacity whatever happens", and the documentation's own wording is narrower
+      and specific. Reading the sentence rather than the identifier is the whole lesson.
+    </p>
+
+    <h3>Keeping the legacy API consoled and the current one not is backwards, and survivable</h3>
+    <p>
+      It would be better if the discouraged API were the one without a console. The reason it is not is
+      ordinary: Spot Fleet shipped with console support, the console was built against it, and building a
+      new console surface for EC2 Fleet would be investment in a path AWS would rather you left for an Auto
+      Scaling group anyway.
+    </p>
+    <p>
+      That is defensible and it has one real cost: discoverability runs backwards. A team exploring the
+      console finds Spot Fleet and no warning until they read the user guide. The documentation compensates
+      by putting the discouragement in three places, including a note at the top of the request-types page.
+    </p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <h3>The three request types against each other</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Property</th><th><code>instant</code></th><th><code>request</code></th><th><code>maintain</code> (default)</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Available on</td>
+            <td>EC2 Fleet only</td>
+            <td>Both fleet APIs</td>
+            <td>Both fleet APIs</td>
+          </tr>
+          <tr>
+            <td>Synchronous</td>
+            <td>Yes</td>
+            <td>No</td>
+            <td>No</td>
+          </tr>
+          <tr>
+            <td>Errors visible</td>
+            <td>In the API response</td>
+            <td>Via describe and history</td>
+            <td>Via describe and history</td>
+          </tr>
+          <tr>
+            <td>Replenishes interrupted Spot</td>
+            <td>No</td>
+            <td>No &mdash; stated explicitly</td>
+            <td>Yes</td>
+          </tr>
+          <tr>
+            <td>Tries alternative Spot pools</td>
+            <td>n/a</td>
+            <td>No &mdash; stated explicitly</td>
+            <td>Documented as replenishing interruptions</td>
+          </tr>
+          <tr>
+            <td>Modifiable after submission</td>
+            <td>No</td>
+            <td>Yes</td>
+            <td>Yes</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Default choice for a mixed Spot and On-Demand fleet</td>
+            <td>Auto Scaling group</td>
+            <td>AWS's own general best practice, for the health checks and ELB integration</td>
+          </tr>
+          <tr>
+            <td>Long-lived service on a fleet</td>
+            <td>Reconsider</td>
+            <td><code>maintain</code> replenishes interrupted Spot, not unhealthy instances</td>
+          </tr>
+          <tr>
+            <td>Bulk acquisition with inline errors</td>
+            <td><code>instant</code> EC2 Fleet</td>
+            <td>The one thing a scaling group cannot do synchronously</td>
+          </tr>
+          <tr>
+            <td>Choosing <code>request</code></td>
+            <td>Almost never</td>
+            <td>Asynchronous and does not replenish &mdash; the weaknesses of both others</td>
+          </tr>
+          <tr>
+            <td>Spot Fleet</td>
+            <td>Only for console support you cannot do without</td>
+            <td>Legacy API with no planned investment</td>
+          </tr>
+          <tr>
+            <td>Spot allocation strategy</td>
+            <td>Set <code>price-capacity-optimized</code></td>
+            <td>The default is cheapest-first and AWS advises changing it</td>
+          </tr>
+          <tr>
+            <td>Spot interruption risk</td>
+            <td>Enable Capacity Rebalancing</td>
+            <td>Proactive replacement ahead of interruption, rather than after</td>
+          </tr>
+          <tr>
+            <td>Training run on Capacity Blocks</td>
+            <td>A fleet is a fair answer here</td>
+            <td>Short-lived by design, and a fleet can include Capacity Blocks</td>
+          </tr>
+          <tr>
+            <td>Deleting a large <code>instant</code> fleet</td>
+            <td>Terminate down to 1000 first</td>
+            <td>The deletion request might otherwise fail</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running</h3>
+    <ul>
+      <li>
+        Any Spot Fleet in the account. Each one is on an API with no planned investment, and the migration
+        target is EC2 Fleet or a scaling group.
+      </li>
+      <li>
+        Every fleet's request type, against how long its workload is meant to live. A <code>maintain</code>
+        fleet behind a long-lived service is relying on a promise about Spot interruption, not about health.
+      </li>
+      <li>
+        Spot allocation strategy on every fleet and mixed instances policy, for the <code>lowest-price</code>
+        default.
+      </li>
+      <li>
+        Whether anything deletes fleet requests as cleanup. On an <code>instant</code> fleet that
+        terminates the instances.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Five posts into reserved and bulk capacity, this is the one where the documentation argues against its
+      own subject, and it is the most useful page of the five. AWS recommends the scaling group, names what
+      the fleet lacks, discourages one of the two fleet APIs outright, and tells you to change a default in
+      the same sentence that introduces it.
+    </p>
+    <p>
+      The thing I would carry forward is the reading habit rather than the conclusion.
+      <code>maintain</code> is a word that sounds like a guarantee and resolves, on the page, to
+      replenishing interrupted Spot Instances. The gap between those two readings is where a long-lived
+      workload would have been left without replacement, and nothing about the identifier would have warned
+      anyone. Capacity Rebalancing is the same shape in reverse: a stronger behaviour than the default
+      implies, which you only get by turning it on.
+    </p>
+    <p>
+      The finding I would act on is the inventory one: list the Spot Fleets. Every one is on a legacy API
+      AWS has said it is not investing in, and that is a migration you would rather schedule than discover.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Reliability &mdash; Capacity Rebalancing: what an elevated interruption risk signal actually is, how the replacement strategies differ, and why a proactive replacement can cost you capacity you still had.</p>
+    </div>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official AWS Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/which-fleet-method-to-use.html" target="_blank" rel="noopener">Which is the best fleet method to use? &#8212; that AWS recommends launching fleets of Spot and On-Demand Instances with EC2 Auto Scaling as a general best practice and lists health check replacement for both purchase types, application-based health checks and ELB integration among what it adds, that a fleet is what to consider if you cannot use Auto Scaling, that the two fleet APIs offer the same core functionality while EC2 Fleet is command line only and Spot Fleet is consoled but legacy, that Spot Fleet is strongly discouraged and should be used only for console support, that choosing a fleet means self-managing the instance lifecycle, and that the Spot allocation strategy defaults to lowest-price with a recommendation to change it to price-capacity-optimized</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-request-type.html" target="_blank" rel="noopener">EC2 Fleet and Spot Fleet request types &#8212; that the request type determines synchronous or asynchronous and one-time or ongoing, the two types common to both APIs and the third that EC2 Fleet adds, that instant is a synchronous one-time request returning launched instances and errors inline, that request neither replenishes interrupted Spot Instances nor submits requests in alternative pools, that maintain is the default and maintains capacity by replenishing interrupted Spot Instances, and the note recommending EC2 Fleet or an Auto Scaling group over the legacy Spot Fleet API</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instant-fleet.html" target="_blank" rel="noopener">Configure an EC2 Fleet of type instant &#8212; that the API response lists launched instances along with errors, that the request cannot be modified after the call, that instances can be terminated at any time, that a deleted instant fleet with running instances is unsupported and deletion terminates all its instances, and that deletion might fail above 1000 instances with the documented workaround of terminating down to 1000 or fewer first</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Fleets.html" target="_blank" rel="noopener">EC2 Fleet and Spot Fleet &#8212; that fleets launch tens, hundreds or thousands of instances in a single operation, that a fleet can launch multiple instance types so it is not dependent on any single one, that Capacity Rebalancing lets a fleet monitor and proactively replace Spot Instances at elevated risk of interruption, and that a fleet can use an On-Demand Capacity Reservation and can include Capacity Blocks for ML to reserve GPU instances on a future date</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/cr-groups-launch.html" target="_blank" rel="noopener">Launch instances into Capacity Reservations in a group &#8212; further reading, the one-purchasing-option-per-launch constraint that makes a fleet or a scaling group necessary for a mixed group, covered in post #137; no claims in this post are drawn from it</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/use-distribution-segments.html" target="_blank" rel="noopener">Use Distribution Segments to target multiple Capacity Reservation types &#8212; further reading, the Auto Scaling side of the same capability, covered in post #134; no claims in this post are drawn from it</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/week-16-cloud-nat-egress-control/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">Week 16 — A NAT Gateway Is Not an Egress Control</span></a><a href="/blog/aws-daily-intelligence-s3-tables-table-quota/" class="post-nav-link next"><span class="post-nav-dir">Next →</span><span class="post-nav-title">AWS Daily Intelligence #99 - Ten times the tables, the same namespaces</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/aws-architecture-ec2-fleet-versus-auto-scaling-group/';
+      this.page.identifier = 'aws-architecture-ec2-fleet-versus-auto-scaling-group';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=514a9365"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>

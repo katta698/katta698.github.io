@@ -1903,6 +1903,35 @@ December news window: 61 announcements, nine dailies (#89-#97) drawn from it.
 The What's New feed held exactly 100 items reaching back only to 29 November,
 a one-day margin on the window, with no truncation warning.
 
+## 9 December 2026 - S3 Tables table quota, covered by post #99
+
+Picked from the 8 December feed on Jay's instruction. A quota increase is
+normally a one-line item; this one earns a post because of what the quota page
+shows beside it.
+
+Tables per table bucket went 10,000 to 100,000, free and by default, in every
+Region S3 Tables supports. Namespaces per table bucket did not move: still
+10,000. The announcement names the design the increase is for - a table per
+tenant, application or data source - and a namespace-per-tenant layout now binds
+at 10,000 tenants rather than 100,000 tables. The constraint moved rather than
+disappeared.
+
+Two smaller readings. The 10 million figure is 100 buckets times 100,000 tables,
+two adjustable defaults rather than a ceiling, and reaching it means running the
+100 buckets the increase exists to let you avoid. And the benefit the
+announcement states almost in passing is the real one: related tables can stay
+in one bucket with one set of bucket-level settings, instead of being split
+across buckets to satisfy a number. That is governance consolidation, not
+capacity.
+
+Worth knowing before a consolidation: PutRows quotas are per table, so density
+does not contend, but migration concurrency is 10 per account and 1 per
+destination table.
+
+| Item | Service | Status | Importance | Link |
+| --- | --- | --- | --- | --- |
+| Up to 100,000 tables per table bucket, from 10,000 - free, by default, all Regions | S3 Tables | #99 | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/s3-tables-100k-per-bucket/) |
+
 ## Standing candidates
 
 Items held here deliberately, independent of the daily cycle. Useful when a
