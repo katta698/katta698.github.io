@@ -75,9 +75,15 @@ def convert(rows, tagger):
             "t": t,
             "u": u,
             "s": services(t, tagger),
-            # Trimmed: the whole point of chunking is that a reader downloads
-            # one year, not an encyclopaedia. Full prose stays at the vendor.
-            "st": (r.get("summary") or "").strip()[:240],
+            # NOT trimmed. It was cut to 240 characters, which looked like
+            # prudence and was a search bug: 94% of summaries are longer than
+            # that (median 365), so any word past the cut became unfindable.
+            # Measured against the page this replaces: "graviton" returned 97
+            # here against 187 there, and nothing said half the matches were
+            # missing. The vendor caps these at 420 characters, so keeping
+            # them whole costs 4.6 MB across 23 files and buys back the
+            # searchability that is the entire point of the archive.
+            "st": (r.get("summary") or "").strip(),
             "k": "blog",
         })
     return out
