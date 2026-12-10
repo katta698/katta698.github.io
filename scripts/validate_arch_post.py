@@ -114,16 +114,23 @@ SERIES = {
         'vendor': 'AWS',
         'doc_hosts': ('docs.aws.amazon.com', 'aws.amazon.com'),
         'shell_hosts': ('docs.aws.amazon.com',),
-        'headings': [
-            ('the problem',      r'problem this is trying to solve$'),
-            ('Architecture',     r'^Architecture$'),
-            ('the walkthrough',  r'incident, end to end$'),
-            ('security',         r'approvals and attribution$'),
-            ('results',          r'^What was proven'),
-            ('Cost',             r'^Cost,'),
-            ('takeaways',        r'^What you should take away$'),
-            ('references',       r'^Repository and references$'),
-        ],
+          # Reshaped to match how AWS's own Cloud Operations posts are
+          # built. The previous set was report-shaped -- "what was proven",
+          # "what you should take away" -- and every heading described
+          # something the author did rather than something the reader does.
+          # Two comparable AWS posts measure 2,755 and 3,145 words against
+          # this series' 2,723, so length was never the problem. Theirs carry
+          # Prerequisites and Clean up because the reader is expected to build
+          # the thing.
+          'headings': [
+              ('solution overview', r'^Solution overview$'),
+              ('prerequisites',     r'^Prerequisites$'),
+              ('the walkthrough',   r'^Walkthrough$'),
+              ('troubleshooting',   r'^Operate and troubleshoot$'),
+              ('cleanup',           r'^Clean up$'),
+              ('conclusion',        r'^Conclusion$'),
+              ('references',        r'^Repository and references$'),
+          ],
     },
     'arch': {
         'label': 'Architecture Series',

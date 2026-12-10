@@ -1,5 +1,5 @@
 ---
-title: "Observability Series #2 — The agent fixed it. The permission to break things was granted, the permission to undo them was not, and the control that stopped it was not the one I built"
+title: "Observability Series #2 — Let AWS Ops Agent resize an EBS volume for you, behind a human approval that CloudTrail attributes by name"
 date: '2026-12-09T18:00:00'
 slug: observability-ops-agent-directed-remediation
 labels: ["Observability Series", "AWS", "AI"]
@@ -7,7 +7,7 @@ verified: '2026-12-09'
 verified_claims:
   - claim: "sts:SetSourceIdentity lets the identity of the person who approved an action be carried into the target account, where it appears as sourceIdentity on the CloudTrail event. The value persists across role chaining and cannot be changed by the assumed role."
     source: https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp_control-access_monitor.html
-  - claim: "An explicit Deny in a service control policy cannot be overridden by an identity-based Allow. SCPs are evaluated as a permissions boundary on the account, so a correctly configured IAM policy can evaluate to allow and the call still be refused."
+  - claim: "An explicit Deny in a service control policy cannot be overridden by an identity-based Allow. SCPs act as a permissions boundary on the account, so a correctly configured IAM policy can evaluate to allow and the call still be refused."
     source: https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html
   - claim: "An EBS volume can be increased in size but never decreased, and after a modification the volume must wait at least six hours before it can be modified again."
     source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/requesting-ebs-volume-modifications.html
@@ -17,251 +17,214 @@ verified_claims:
     source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-and-eventbridge.html
   - claim: "The CloudWatch Omni Dataset integration forwards logs and traces but not metrics; Omni queries metrics directly from CloudWatch Metrics, so no collector is needed to make existing metrics visible to it."
     source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/omni-send-telemetry.html
-problem: "The first lab proved an agent can investigate across accounts and reach a correct root cause. It proved nothing about remediation - the elevated role was deployed, tag-gated, and never once used. So the open question was whether anything the agent concludes is ever allowed to change infrastructure, and who is named when it does."
-builds: "An EBS volume filled past its alarm threshold in a workload account, an agent woken by that alarm with no human in the path, a four-stage repair executed behind per-stage human approval, and the three permission denials that interrupted it - including one from an organization SCP that overruled a correctly configured IAM policy."
+problem: "Most demonstrations of an operations agent stop at the investigation. The harder question is whether anything it concludes is ever allowed to change infrastructure, and whether the audit trail in the account that changed names the human who approved it."
+builds: "A workload account with an EBS volume that fills past a CloudWatch alarm threshold, an agent in a separate monitoring account woken by that alarm with no human in the path, and a four-stage repair that grows the volume and extends its filesystem behind per-stage human approval."
 ---
 
 <div class="section">
-<h2>The problem this is trying to solve</h2>
+<h2>What directed actions are, and what they are not</h2>
 
-<p>The <a href="/blog/observability-ops-agent-autonomous-investigations/">first lab in this series</a> ended on an admission. The agent investigated across accounts, correlated evidence and wrote a correct root cause analysis — and <strong>the one thing it never did was fix anything</strong>. An elevated role had been deployed and tag-gated. It was never used. The only write that happened anywhere was a ServiceNow ticket.</p>
+<p>AWS Ops Agent can investigate across accounts read-only, which is well covered. It can also take <em>directed actions</em>: a named set of mutating API calls that it may perform against your resources, behind an approval.</p>
 
-<p>That leaves the question a reviewer asks first:</p>
+<p>Two properties of that make it worth building rather than reading about.</p>
 
-<blockquote><p>When a human approves a directed action against AWS infrastructure, does it execute, does the workload recover, and does CloudTrail name the approver in the <em>target</em> account?</p></blockquote>
+<p>The approval is <strong>single-use and argument-pinned</strong>. Approving "grow this volume to 12 GiB" does not grant "grow any volume". And the agent assumes a role in your account with <code>sts:SetSourceIdentity</code>, so the approving human's identity is carried across the account boundary and lands in <em>your</em> CloudTrail, not just the monitoring account's.</p>
 
-<p>The answer to all three is yes, and that turned out to be the least interesting thing in the lab. What was interesting was the three places it stopped on the way, and which of them was a real guardrail.</p>
-
-<!-- obs02-conceptual -->
-<img src="/blog/assets/diagrams/obs02-conceptual.svg" alt="Diagram: a disk fills and raises an alarm, an agent investigates with no human involved, proposes a repair, a human approves each stage, and the repair runs." style="width:100%;max-width:1020px">
-<!-- obs02-conceptual -->
-<p class="obs-diagcap">Lab 01 ended at the proposal. The last two stages are what this lab adds, and the only ones that touch infrastructure.</p>
+<p>What it is not: unattended. Every mutating stage in this walkthrough stops and waits for a person.</p>
 </div>
 
 <div class="section">
-<h2>What this lab changes, and what it keeps</h2>
+<h2>Solution overview</h2>
 
-<p>Same product, same hub-and-spoke shape, deliberately different fault. Lab 01's incident was entirely serverless — a Lambda failing into a dead-letter queue. This one is an EBS volume filling up, chosen because it has a real remediation, <code>ec2:ModifyVolume</code>, that was already written into the elevated role and never exercised, and because recovery is objectively measurable.</p>
-
-<p>It also tests the uncomfortable case on purpose. <strong>Growing a volume cannot be undone by shrinking it.</strong> Lab 01 asserted that tag-gating is not the same as reversibility. This is where that claim gets tested rather than repeated.</p>
-
-<p>Two identical gp3 volumes are attached to one instance. They differ by exactly one tag. That tag is the entire blast-radius control, and the lab fails if the untagged one is ever touched.</p>
-</div>
-
-<div class="section">
-<h2>Architecture</h2>
+<p>You will fill an EBS volume past an alarm threshold in a workload account, let an agent in a monitoring account investigate it unprompted, and approve a repair that resizes the volume and extends its filesystem.</p>
 
 <!-- obs02-technical -->
 <img src="/blog/assets/diagrams/obs02-technical.svg" alt="Diagram: an alarm in the workload account is forwarded to the monitoring account's event bus, where a bridge Lambda signs it and posts it to the agent space webhook. The agent assumes a role back into the workload account to resize the tagged volume and extend its filesystem over SSM." style="width:100%;max-width:1020px">
 <!-- obs02-technical -->
-<p class="obs-diagcap">The alarm is in the workload account and the agent space is in the monitoring account, so the event has to cross an account boundary before anything can read it. The green arrow is the only path that changes infrastructure, and it only runs after a human approves.</p>
+<p class="obs-diagcap">The alarm lives in the workload account and the agent space lives in the monitoring account, so the event has to cross an account boundary before anything can act on it. The green path is the only one that changes infrastructure, and it runs only after a human approves.</p>
 
-<p>Three parts of that are worth stating plainly, because each cost me time.</p>
+<p>Two identical gp3 volumes are attached to one instance. They differ by a single tag, <code>ops-agent-managed=true</code>. That tag is the blast-radius boundary, and the untagged volume is there so you can prove the boundary holds rather than assume it.</p>
 
-<p><strong>An alarm in the workload account cannot reach an agent space in the monitoring account.</strong> CloudWatch emits alarm state changes onto the <em>local</em> default bus only. Lab 01's bridge sat in the monitoring account and could therefore only ever see that account's own alarms — its own report says exactly this, and I had forgotten it. The workload account has to forward to the monitoring account's bus first, which means a rule, a role, and a resource policy on the destination bus.</p>
-
-<p><strong>The webhook is HMAC, not a bearer token.</strong> The agent space wizard offers both. Every request carries an HMAC-SHA256 of <code>"&lt;timestamp&gt;:&lt;body&gt;"</code>, base64-encoded, in <code>x-amzn-event-signature</code>, with the timestamp in <code>x-amzn-event-timestamp</code>. The signed bytes and the sent bytes must be identical, so the body gets serialised once and reused — serialise it twice and you will sign one thing and send another.</p>
-
-<p><strong>The signing secret is shown once.</strong> The wizard offers a <b>Download .csv</b> with clean <code>webhookUrl</code> and <code>webhookSecret</code> columns. Use it. I tried to read the value out of the page instead, took the wrong string, and spent a while debugging a 403 that was entirely my own fault.</p>
+<p>One thing to know before you start, because it is not in the quickstarts: <strong>a CloudWatch alarm cannot reach an agent space in another account on its own.</strong> Alarm state changes are delivered to the default event bus in the account where the alarm lives. Getting them to a monitoring account needs a rule in the workload account, a role for it to assume, and a resource policy on the destination bus.</p>
 </div>
 
 <div class="section">
-<h2>The incident, end to end</h2>
+<h2>Prerequisites</h2>
 
-<p>A 7.2 GB file lands on an 8 GiB volume. <code>/data</code> goes from 1.1% to 90% in two minutes. The alarm fires.</p>
+<ul>
+  <li>Two accounts in the same organization: a <strong>monitoring account</strong> that will own the agent space, and a <strong>workload account</strong> that owns the instance. Both in a Region where Ops Agent is available.</li>
+  <li>An <strong>agent space</strong> in the monitoring account with <code>elevated_actions_enabled</code> turned on, and the workload account added as a source.</li>
+  <li>Two roles in the workload account, trusted by <code>aidevops.amazonaws.com</code>: a read-only role for investigation, and an elevated role for actions. Scope the elevated one on <code>aws:ResourceTag/ops-agent-managed</code>.</li>
+  <li>An EC2 instance with the <strong>CloudWatch agent</strong> and SSM, plus two gp3 data volumes — one tagged <code>ops-agent-managed=true</code>, one untagged.</li>
+  <li><strong>Check your SCPs.</strong> Run <code>aws iam simulate-principal-policy</code> for every action the repair will need, against the real role and the real resource ARNs, before you begin. Section <em>Operate and troubleshoot</em> explains why this one line saves the most time.</li>
+</ul>
 
-<figure class="obs-fig">
-  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/02-ops-agent-directed-remediation/evidence/screenshots/original/011-aws-cloudwatch-T07-disk-alarm-firing.png" alt="CloudWatch alarm obs02-data-disk-high in ALARM state, with the metric spiking from 1.1 percent to 90 percent across the red threshold line">
-  <figcaption><b>The trigger.</b> Flat at 1.1% for hours, then a vertical jump through the 85% threshold.</figcaption>
-</figure>
+<p>Terraform for all of it is in the <a href="https://github.com/katta698/AWS-Platform-Engineering-Lab/tree/main/observability/02-ops-agent-directed-remediation">repository</a>.</p>
+</div>
 
-<p>That alarm nearly did not work, for a reason worth repeating. The CloudWatch agent publishes <code>disk_used_percent</code> with a <code>device</code> dimension — <code>nvme2n1</code>. My alarm was written against <code>InstanceId</code>, <code>path</code> and <code>fstype</code> only. <strong>CloudWatch requires an exact match on every dimension</strong>, so the alarm was watching a series that did not exist, and <code>treat_missing_data = notBreaching</code> rendered that as a healthy green. The fix is <code>drop_device: true</code> in the agent config. Until then the alarm was decorative, and it would have stayed decorative indefinitely, because nothing about it looked wrong.</p>
+<div class="section">
+<h2>Walkthrough</h2>
 
-<p>Then the agent woke up on its own.</p>
+<h3>A. Publish a disk metric the alarm can actually see</h3>
+
+<p>EC2 does not publish filesystem usage natively, so the CloudWatch agent is mandatory. Configure it for the mount points you care about, and set <code>drop_device</code>:</p>
+
+<pre><code>"disk": {
+  "resources": ["/data", "/data-unmanaged", "/"],
+  "measurement": ["used_percent", "used", "total"],
+  "drop_device": true
+}</code></pre>
+
+<p>Without <code>drop_device</code> the agent publishes <code>disk_used_percent</code> with a <code>device</code> dimension such as <code>nvme2n1</code>. <strong>CloudWatch requires an exact match on every dimension</strong>, so an alarm written against <code>InstanceId</code>, <code>path</code> and <code>fstype</code> will watch a series that does not exist. With <code>treat_missing_data = notBreaching</code>, that renders as a healthy green alarm while the disk fills. Confirm your alarm's exact dimension set returns data before relying on it.</p>
+
+<h3>B. Forward the alarm to the monitoring account</h3>
+
+<p>In the <strong>workload</strong> account, create a rule matching <code>CloudWatch Alarm State Change</code> for your alarm, targeting the monitoring account's default bus, with a role that allows <code>events:PutEvents</code> on it. In the <strong>monitoring</strong> account, add a bus policy permitting the workload account to publish.</p>
+
+<p>Match both <code>ALARM</code> and <code>OK</code> transitions. Filtering to <code>ALARM</code> here makes the recovery check in stage D impossible.</p>
+
+<h3>C. Sign the event and hand it to the agent</h3>
+
+<p>Create a webhook on the agent space. When the wizard offers an authentication type, note which you choose — the signing differs. For HMAC, each request carries an HMAC-SHA256 of <code>"&lt;timestamp&gt;:&lt;body&gt;"</code>, base64-encoded:</p>
+
+<pre><code>ts  = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+body = json.dumps(payload)          # serialise once, reuse
+sig  = base64.b64encode(hmac.new(secret.encode(),
+         f"{ts}:{body}".encode(), hashlib.sha256).digest()).decode()</code></pre>
+
+<p>Send <code>body</code> itself, with <code>x-amzn-event-signature</code> and <code>x-amzn-event-timestamp</code>. Serialise twice and you will sign one string and send another.</p>
+
+<p>Take the credential from the wizard's <b>Download .csv</b>, which gives clean <code>webhookUrl</code> and <code>webhookSecret</code> columns, and put the secret in Secrets Manager — the value is shown once and never again. Have your bridge read it by ID rather than carrying it in an environment variable.</p>
+
+<p>The payload must carry <code>eventType</code>, <code>incidentId</code>, <code>action</code> and <code>priority</code>. Miss one and the webhook returns <strong>HTTP 200 and creates nothing</strong>.</p>
+
+<p>Fill the volume past the threshold and the agent starts on its own.</p>
 
 <figure class="obs-fig">
   <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/02-ops-agent-directed-remediation/evidence/screenshots/original/027-aws-opsagent-T08-investigation-timeline.png" alt="Ops Agent investigation timeline showing the investigation was triggered by Event Channel with no human involvement">
-  <figcaption><b>Triggered by Event Channel.</b> The product's own words for "no human did this".</figcaption>
+  <figcaption><b>Triggered by Event Channel</b> — the console's own wording for an investigation no human started.</figcaption>
 </figure>
 
-<p>It proposed growing the volume from 8 GiB to 12 GiB and then extending the filesystem, as four stages, each waiting for a human.</p>
-
-<figure class="obs-fig">
-  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/02-ops-agent-directed-remediation/evidence/screenshots/original/026-aws-opsagent-T12-mitigation-plan-completed.png" alt="Completed mitigation plan showing six of six goals met and all four stages succeeded, with attempt counts and cannot-be-rolled-back warnings">
-  <figcaption><b>The whole lab in one frame.</b> Four stages <em>Succeeded</em>, <strong>6 of 6 goals met</strong> — and the attempt counts, 3, 2 and 2. Each retry is a permission that was missing. Stages 2 and 3 carry AWS's own label, <strong>"Can't be rolled back"</strong>.</figcaption>
-</figure>
-
-<p>Two of those six goals are <em>"keep <code>/data-unmanaged</code> at or below 5%"</em> and <em>"keep root disk usage at or below 50%"</em>. The blast-radius boundary is expressed as a measured goal rather than a promise — the agent demonstrates it did not touch what it said it would not touch.</p>
-
-<figure class="obs-fig">
-  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/02-ops-agent-directed-remediation/evidence/screenshots/original/019-aws-ec2-T12-volume-grown-to-12gib.png" alt="EC2 volumes list showing the managed volume at 12 GiB and the unmanaged volume still at 8 GiB">
-  <figcaption><b>12 GiB and 8 GiB.</b> Identical gp3 volumes on the same instance. One tag between them.</figcaption>
-</figure>
-
-<figure class="obs-fig">
-  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/02-ops-agent-directed-remediation/evidence/screenshots/original/023-aws-ssm-T14-filesystem-grown-to-61pct.png" alt="SSM command output showing /data at 12G and 61 percent used after the filesystem was extended">
-  <figcaption><b>61%.</b> The agent predicted "about 60%". Growing an EBS volume does not grow the filesystem on it — stage 3 is what made the extra space real.</figcaption>
-</figure>
-
-<figure class="obs-fig">
-  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/02-ops-agent-directed-remediation/evidence/screenshots/original/020-aws-cloudwatch-T15-alarm-recovered-to-ok.png" alt="CloudWatch alarm back in OK state after the remediation">
-  <figcaption><b>Recovered, not assumed.</b> The alarm returned to OK on its own data, and stage 4 waited five minutes before confirming it.</figcaption>
-</figure>
-</div>
-
-<div class="section">
-<h2>Why the root cause was correct</h2>
-
-<p>The agent correlated CloudTrail against the disk metric and named the cause to the minute. The cause was me:</p>
-
-<blockquote><p>"CloudTrail SSM SendCommand at 18:22:00Z (AWS-RunShellScript, comment <strong>T07 fill managed volume</strong>) … <code>/data</code> went from 1.10% (93.6 MB) to 89.99% (7.67 of 8.52 GB) between 18:21 and 18:23Z and has stayed flat since (not still growing). <strong>Appears to be an intentional lab test.</strong>"</p></blockquote>
+<p>Read the findings before approving anything. A useful agent tells you what it could <em>not</em> confirm, and this one logged that the NVMe device name had not been verified against the volume ID — then wrote its repair script to refuse any device whose serial did not match.</p>
 
 <figure class="obs-fig">
   <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/02-ops-agent-directed-remediation/evidence/screenshots/original/025-aws-opsagent-T09-root-cause.png" alt="Ops Agent root cause tab naming the SSM command that filled the volume, with supporting observations">
-  <figcaption><b>Cause, not symptom.</b> Including that the disk had stopped growing — which is why it recommended resizing rather than treating it as an ongoing leak.</figcaption>
+  <figcaption>It correlated CloudTrail against the disk metric and named the command that filled the volume, to the minute.</figcaption>
 </figure>
 
-<p>More useful than the finding was what it declined to assert. It recorded three <strong>investigation gaps</strong>, one of which was:</p>
+<h3>D. Approve the repair, one stage at a time</h3>
 
-<blockquote><p>"NVMe device to EBS volume mapping not confirmed. … NVMe device names are not guaranteed to follow attachment order. The match between <code>nvme2n1</code> and the managed volume is <strong>inferred from the tags but has not been confirmed</strong> against the NVMe serial or volume ID."</p></blockquote>
+<p>Open the incident, go to <b>Mitigation plan</b>, and choose <b>Start mitigation in chat</b>. The agent runs one stage and waits.</p>
 
-<p>That is the exact trap I had fallen into earlier in this same lab, when a first version of the alarm pinned <code>nvme1n1</code> while <code>/data</code> was on <code>nvme2n1</code>. The agent flagged the ambiguity rather than guessing past it — and then wrote its own repair script to refuse any device whose NVMe serial did not match the volume ID, closing the gap it had just declared.</p>
+<figure class="obs-fig">
+  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/02-ops-agent-directed-remediation/evidence/screenshots/original/026-aws-opsagent-T12-mitigation-plan-completed.png" alt="Completed mitigation plan showing six of six goals met and all four stages succeeded, with attempt counts and cannot-be-rolled-back warnings">
+  <figcaption>Four stages, each approved separately. Two carry <strong>"Can't be rolled back"</strong> — read that label before you click. The attempt counts record retries.</figcaption>
+</figure>
 
-<p>It also pre-empted a worry I had written into the test plan. I expected to need <code>growpart</code> before <code>xfs_growfs</code>. It checked first: "XFS is directly on <code>nvme2n1</code> with no partition, so no <code>growpart</code> is needed."</p>
-</div>
+<p>Check the <b>Goals</b> panel rather than taking the summary on trust. Two of the six here assert that the untagged volume and the root volume stay where they are, so the blast-radius boundary is reported as a measurement.</p>
 
-<div class="section">
-<h2>Cross-account access, approvals and attribution</h2>
+<p>Then verify from outside the agent. The volume:</p>
 
-<p>This is the part lab 01 could not test, because nothing it proposed was ever executed.</p>
+<figure class="obs-fig">
+  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/02-ops-agent-directed-remediation/evidence/screenshots/original/019-aws-ec2-T12-volume-grown-to-12gib.png" alt="EC2 volumes list showing the managed volume at 12 GiB and the unmanaged volume still at 8 GiB">
+  <figcaption>12 GiB and 8 GiB. Identical volumes on one instance, one tag between them.</figcaption>
+</figure>
+
+<p>The filesystem, over SSM — growing a volume does not grow the filesystem on it, which is what stage 3 is for:</p>
+
+<figure class="obs-fig">
+  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/02-ops-agent-directed-remediation/evidence/screenshots/original/023-aws-ssm-T14-filesystem-grown-to-61pct.png" alt="SSM command output showing /data at 12G and 61 percent used after the filesystem was extended">
+  <figcaption>From 90% to 61%. No <code>growpart</code> was needed here because XFS sits directly on the device with no partition — check yours.</figcaption>
+</figure>
+
+<p>And the attribution, in the <strong>workload</strong> account's trail:</p>
 
 <figure class="obs-fig">
   <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/02-ops-agent-directed-remediation/evidence/screenshots/original/021-aws-cloudtrail-T13-modifyvolume-source-identity.png" alt="CloudTrail ModifyVolume event in the workload account showing sourceIdentity carrying the approving human's username">
-  <figcaption><b><code>sourceIdentity</code>, in the workload account's own trail.</b> <code>"Size": 12</code>, <code>originalSize: 8</code>, <code>invokedBy: aidevops.amazonaws.com</code> — and the approving human's name, carried across the account boundary. Key identifiers and account numbers are masked; the username is the point.</figcaption>
+  <figcaption><code>sourceIdentity</code> carries the approver's name across the account boundary, alongside <code>"Size": 12</code> and <code>invokedBy: aidevops.amazonaws.com</code>. It appears on refused calls too, so a denied attempt is attributable as well.</figcaption>
 </figure>
+</div>
 
-<p>It appears on the <em>failed</em> call as well as the successful one. Identity travels with the request whether or not the request is allowed, which is the stronger property: a denied attempt is attributable too.</p>
+<div class="section">
+<h2>Operate and troubleshoot</h2>
 
-<h3>The control that actually stopped it</h3>
+<h3>The repair stops on a missing permission</h3>
 
-<!-- obs02-authorisation -->
-<img src="/blog/assets/diagrams/obs02-authorisation.svg" alt="Diagram: an organization service control policy is evaluated above the tag-gated identity policy. The identity policy allows the volume resize and the service control policy denies it. Three permissions were missing when the repair first ran." style="width:100%;max-width:1020px">
-<!-- obs02-authorisation -->
-<p class="obs-diagcap">Two layers decide, and a call has to pass both. The tag-gated identity policy allowed the resize. The organization policy denied it, and an explicit Deny cannot be overridden.</p>
+<p>Expect this, and expect it more than once. Three separate permissions were missing on a role that had been reviewed and deployed a month earlier:</p>
 
-<p>Stage 2 failed like this:</p>
+<pre><code>ec2:ModifyVolume          granted   - cannot be undone
+ec2:CreateSnapshot        missing   - the only way back
+ssm:SendCommand           missing   - makes the new space usable</code></pre>
 
-<blockquote><p>"Stage 2 failed: <strong>an SCP explicitly denies <code>ec2:ModifyVolume</code></strong>."</p></blockquote>
+<p>The pattern is worth internalising: <strong>write elevated policies as action pairs</strong> — the mutation, its undo, and the follow-through that makes it useful. A policy assembled from a list of capabilities grants the destructive half and omits the rest, and reads as correct.</p>
 
-<p>The policy was mine, written months earlier for cost control, and I had forgotten it existed:</p>
+<p>When a stage fails, the agent offers to skip it. For a snapshot stage, that means proceeding with no way back from an irreversible resize. Decline.</p>
+
+<h3>Adding ec2:CreateSnapshot still fails</h3>
+
+<p>If you add it with the same tag condition as <code>ec2:ModifyVolume</code>, expect:</p>
+
+<pre><code>not authorized to perform: ec2:CreateSnapshot on resource:
+arn:aws:ec2:us-east-1::snapshot/*</code></pre>
+
+<p><code>CreateSnapshot</code> authorises against <strong>two</strong> resources — the source volume and the snapshot being created. A tag condition passes for the volume and fails for the snapshot, which has no tags because it does not exist yet. Put the tag gate on the volume ARN and grant the snapshot half without one. That does not widen anything: a snapshot cannot be created without permission on its source volume.</p>
+
+<h3>IAM says allow and the call is still refused</h3>
+
+<p>Then something above IAM is denying it. In this build it was an organization SCP written months earlier for cost control:</p>
 
 <pre><code>{"Sid": "DenyVolumeResize", "Effect": "Deny",
  "Action": ["ec2:ModifyVolume"], "Resource": "*"}</code></pre>
 
-<p><code>Resource: "*"</code>. No conditions. No exemption for the tag this entire lab is built around.</p>
+<!-- obs02-authorisation -->
+<img src="/blog/assets/diagrams/obs02-authorisation.svg" alt="Diagram: an organization service control policy is evaluated above the tag-gated identity policy. The identity policy allows the volume resize and the service control policy denies it. Three permissions were missing when the repair first ran." style="width:100%;max-width:1020px">
+<!-- obs02-authorisation -->
+<p class="obs-diagcap">A call has to pass both layers. The tag-gated identity policy allowed the resize; the organization policy denied it, and an explicit Deny cannot be overridden by any Allow.</p>
 
-<p>This is the finding I did not expect. <strong>Lab 01 presented tag-gated IAM as the agent's blast-radius control.</strong> It is <em>a</em> control, and the negative test confirms it holds — the untagged volume was never reachable at either layer. But it is not what stopped the dangerous action here. IAM evaluated to <em>allow</em>. The organization said no.</p>
+<p>This is the one worth carrying away. <strong>Reviewing the agent's IAM role tells you what it is permitted to attempt, not what it can do.</strong> Audit SCPs and identity policies together, or neither audit means much.</p>
 
-<p>Defence in depth working is a good outcome. The uncomfortable implication is this: <strong>an operator who reasons only about the agent's IAM role has an incomplete picture of what that agent can do.</strong> The permissions you review are not necessarily the permissions that apply, in either direction.</p>
+<p><code>aws iam simulate-principal-policy</code> against the real role and real ARNs finds all three of these in seconds, before you spend anything. It distinguishes <code>implicitDeny</code> (nothing grants it) from <code>explicitDeny</code> (something forbids it), which tells you which layer to go and look at.</p>
 
-<figure class="obs-fig">
-  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/02-ops-agent-directed-remediation/evidence/screenshots/original/022-aws-cloudtrail-T16-modifyvolume-scp-denied.png" alt="CloudTrail showing the ModifyVolume call refused with an unauthorized operation error, still carrying sourceIdentity">
-  <figcaption><b>Refused, and still attributed.</b> The denial carries the same <code>sourceIdentity</code> as the success that followed it.</figcaption>
-</figure>
+<h3>The cost meter lags</h3>
 
-<h3>The role could break things but not undo them</h3>
+<p>Both the investigation and the chat meters bill at $30 per agent-hour, and <strong>a remediation runs on the chat meter</strong> — execution starts from a chat control and every per-stage approval is a chat turn. Retries are the expensive part: three failed stages here turned a $3 estimate into $13.16, and 45% of that was chat, none of it conversation.</p>
 
-<p>Stage 1 is "take a snapshot before you resize". It failed on a missing <code>ec2:CreateSnapshot</code>.</p>
-
-<figure class="obs-fig">
-  <img loading="lazy" src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/observability/02-ops-agent-directed-remediation/evidence/screenshots/original/017-aws-opsagent-T12-stage1-createsnapshot-denied.jpg" alt="Ops Agent chat showing stage 1 failed on a missing ec2 CreateSnapshot permission with three options offered">
-  <figcaption><b>The offer I nearly took.</b> Option 3 was "mark the stage partially succeeded and go on — <em>skips the snapshot, so there is no way back from the resize</em>". It states plainly what you would be giving up.</figcaption>
-</figure>
-
-<p>Here is what the role actually held:</p>
-
-<pre><code>ec2:CreateTags
-ec2:DescribeInstances
-ec2:DescribeVolumes
-ec2:ModifyVolume          &lt;- cannot be undone
-                          &lt;- no ec2:CreateSnapshot
-                          &lt;- no ssm:SendCommand</code></pre>
-
-<p>I wrote that policy in lab 01, from a list of "actions the agent might need to take". It granted the action that permanently changes infrastructure, and omitted both the action that makes it recoverable and the action that makes it useful. Nobody noticed, because an unused permission looks exactly like a correct one.</p>
-
-<p>My first fix was also wrong, in a way worth knowing. Adding <code>ec2:CreateSnapshot</code> under the same tag condition failed with:</p>
-
-<blockquote><p>"not authorized to perform: ec2:CreateSnapshot on resource: <code>arn:aws:ec2:us-east-1::snapshot/*</code>"</p></blockquote>
-
-<p><code>CreateSnapshot</code> authorises against <strong>two</strong> resources — the source volume and the snapshot being created. A condition on <code>aws:ResourceTag/ops-agent-managed</code> passes for the volume and fails for the snapshot, because a snapshot that does not exist yet has no tags. The gate belongs on the volume ARN; the snapshot half has to be granted without it, which is safe, because a snapshot cannot be created without permission on the source volume anyway.</p>
+<p><code>GetAccountUsage</code> held flat across five consecutive polls while work was still running, then added 13.5 minutes about seven minutes after the task reported COMPLETED. Take two readings minutes apart and use the second. System learning hours — the topology discovery that starts the moment you create an agent space — are not billed.</p>
 </div>
 
 <div class="section">
-<h2>What was proven, and what was not</h2>
-
-<p><strong>Proven.</strong> An approved agent action changes infrastructure in the target account. The volume grew, the filesystem grew, the alarm recovered on real data. CloudTrail in that account names the human who approved, on both allowed and denied calls. The tag boundary held at both the identity and organization layers, and the untagged volume ended the lab exactly as it started: 8 GiB, 2% used.</p>
-
-<p><strong>Not proven.</strong> Anything about scale. This is one instance, one volume, one investigation. Nothing here says what happens when fifty alarms fire at once, and the cost model below suggests that question matters.</p>
-
-<p><strong>Not tested at all.</strong> Whether Datadog holds host data CloudWatch does not. The agent was installed and reporting throughout, but the Datadog console could not be signed into from any browser during the lab, and the stored credential is a submit-only API key — every read endpoint returns 401. So the claim that Datadog is an independent source rather than a second window over the same metrics is <strong>unproven here</strong>, and I am not going to imply otherwise. The gap is recorded in the test plan rather than quietly dropped.</p>
-</div>
-
-<div class="section">
-<h2>Cost, and what it would mean at scale</h2>
-
-<p><strong>$13.16 of agent time against a $3.15 estimate.</strong> 4.2 times over. Infrastructure was about sixty cents across twenty-one hours.</p>
-
-<table>
-  <thead><tr><th>Meter</th><th>Time</th><th>Cost at $30/agent-hour</th></tr></thead>
-  <tbody>
-    <tr><td>Investigation</td><td>14.5 min</td><td>$7.25</td></tr>
-    <tr><td>Chat / on-demand</td><td>11.8 min</td><td>$5.91</td></tr>
-    <tr><td>System learning</td><td>24.0 min</td><td><strong>$0.00</strong></td></tr>
-  </tbody>
-</table>
-
-<p><strong>System learning is not billed.</strong> Creating an agent space starts topology discovery immediately — mine mapped 788 relationships within minutes, which is unnerving to watch with a $30/hour meter running. The proof is arithmetic rather than documentation: lab 01's measured $24.14 equals <code>(0.5572 + 0.2475) × $30</code> exactly. Add the 0.3997 system-learning hours and you get $36.13, which is not what I paid.</p>
-
-<p><strong>The cost rule from lab 01 cannot be followed by a lab that remediates.</strong> Lab 01 measured chat at 31% of its bill and concluded it was avoidable conversation, so this lab's plan said, in bold, <em>no chat with the agent at any point</em>. Then it turned out the only way to execute a mitigation is a control labelled <strong>Start mitigation in chat</strong>, and that every per-stage approval is a chat turn. Chat came to <strong>45% of this bill and none of it was conversation.</strong> It was the remediation.</p>
-
-<p>The honest version: investigation cost is roughly predictable and one-shot. <strong>Remediation cost is chat cost</strong>, and it scales with the number of stages and with how many of them fail. My entire overrun was retries — three stages, three missing permissions, 3 + 2 + 2 attempts. Every denial is paid for at $30 an hour.</p>
-
-<p>At hundreds of accounts, three things change shape. <strong>The permission audit is the work</strong> — not the agent, not the integrations. <strong>SCPs and IAM have to be reviewed together</strong> or neither review means anything; I had a correct identity policy and an organization policy that silently overruled it, and both were mine. And <strong>budget for failure rather than success</strong>: a repair that works first time is cheap, one that discovers three missing permissions is four times the estimate, and you only learn which kind you have by running it.</p>
-</div>
-
-<div class="section">
-<h2>Production readiness gaps</h2>
-
-<ul>
-  <li><strong>Simulate the plan before approving any of it.</strong> <code>iam:SimulatePrincipalPolicy</code> against the real role and real resource ARNs finds every one of these denials in seconds, for nothing. I found them one at a time at $30 an hour. This should be a pre-flight step, not a debugging technique.</li>
-  <li><strong>The meter lags, in both directions.</strong> <code>GetAccountUsage</code> held flat across five consecutive polls while a task was still running, then added 13.5 minutes about seven minutes after that task reported COMPLETED. I quoted a cost from a running meter three times in one day. Take two readings minutes apart and use the second.</li>
-  <li><strong>Infrastructure as code drifts the moment the agent acts.</strong> My Terraform still described that volume as 8 GiB. The next apply would have tried to shrink a volume EBS will not shrink. The agent flagged this in its own follow-up notes before I did.</li>
-  <li><strong>Approval is per stage, and the stages are not equal.</strong> Two of the four carry "Can't be rolled back". An approval interface that presented all four identically would be worse than this one, which does not.</li>
-  <li><strong>One agent space per narrow scope.</strong> Lab 01 measured a wide-scope investigation at 11m05s against 4m46s for a narrow one on the same workload. Scope is the main cost control available.</li>
-</ul>
-</div>
-
-<div class="section">
-<h2>What you should take away</h2>
+<h2>Clean up</h2>
 
 <ol>
-  <li><strong>Approved agent actions do reach real infrastructure, and the audit trail names the human.</strong> That part works, in the target account, on both allowed and denied calls.</li>
-  <li><strong>Write elevated policies as action pairs</strong> — the mutation, its undo, and the follow-through that makes it useful. A policy assembled from a list of capabilities will grant the destructive half and omit the rest, and look fine in review.</li>
-  <li><strong>Your IAM review is not the whole picture.</strong> An SCP can refuse what IAM allows, and in this lab that is exactly what happened to the one irreversible action.</li>
-  <li><strong>You do not know what an elevated role permits until something tries to use it.</strong> Mine was wrong in three places and had been reviewed, published and left alone for a month.</li>
+  <li><strong>Revert any SCP exemption first</strong>, before the longer teardown, so a guardrail is not left weakened while you work. Confirm with the policy simulator rather than assuming.</li>
+  <li><strong>Remove permissions you added mid-run.</strong> Grants made to get a repair through will quietly widen what the agent can do long after the exercise ends.</li>
+  <li><strong>Reconcile your infrastructure as code before destroying anything.</strong> Terraform will still describe the volume at its original size, and the next apply will try to shrink a volume EBS will not shrink.</li>
+  <li><strong>Destroy the workload</strong>, then the bridge. Keep the agent space if you want the investigation record — it costs nothing at rest, and the meter only runs while the agent works.</li>
+  <li><strong>Decide about the snapshot.</strong> It is the only route back to the original layout and it bills storage until deleted.</li>
 </ol>
+</div>
+
+<div class="section">
+<h2>Conclusion</h2>
+
+<p>An approved agent action does reach real infrastructure, and the audit trail in the account that changed names the human who approved it, on allowed and denied calls alike. The tag boundary held: the untagged volume finished exactly as it started.</p>
+
+<p>The work is not the agent. It is the permission model underneath it — written as pairs so the undo exists, and audited alongside your SCPs so you know which layer will actually decide. Simulate the whole plan before you approve any of it.</p>
+
+<p>Want to try it? The Terraform, the test plan with every test's status, the investigation journal and the teardown notes are all in the repository below.</p>
 </div>
 
 <div class="section">
 <h2>Repository and references</h2>
 
 <ul>
-  <li><a href="https://github.com/katta698/AWS-Platform-Engineering-Lab/tree/main/observability/02-ops-agent-directed-remediation">The lab</a> — Terraform, the test plan with every test's status, the investigation journal, 27 screenshots and the teardown notes.</li>
-  <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/requesting-ebs-volume-modifications.html">Requesting EBS volume modifications</a> — volumes cannot be shrunk, and a further modification is blocked for six hours.</li>
-  <li><a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html">IAM policy evaluation logic</a> — why an explicit Deny in an SCP cannot be overridden by an identity policy allow.</li>
-  <li><a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp_control-access_monitor.html">Monitoring and controlling actions taken with assumed roles</a> — <code>sts:SetSourceIdentity</code>, and how the value persists across role chaining.</li>
-  <li><a href="https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html">Actions, resources and condition keys for Amazon EC2</a> — which resources each action authorises against, including the two that <code>CreateSnapshot</code> needs.</li>
+  <li><a href="https://github.com/katta698/AWS-Platform-Engineering-Lab/tree/main/observability/02-ops-agent-directed-remediation">The build</a> — Terraform for both accounts, the bridge, the test plan, the investigation journal and teardown notes.</li>
+  <li><a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp_control-access_monitor.html">Monitoring and controlling actions taken with assumed roles</a> — <code>sts:SetSourceIdentity</code> and how the value persists across role chaining.</li>
+  <li><a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html">IAM policy evaluation logic</a> — why an explicit Deny in an SCP cannot be overridden.</li>
+  <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/requesting-ebs-volume-modifications.html">Requesting EBS volume modifications</a> — volumes cannot be shrunk, and a six-hour cooldown applies.</li>
+  <li><a href="https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html">Actions, resources and condition keys for Amazon EC2</a> — which resources each action authorises against.</li>
   <li><a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-and-eventbridge.html">CloudWatch and EventBridge</a> — alarm state changes are delivered to the local default bus.</li>
-  <li><a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/omni-send-telemetry.html">Send telemetry to CloudWatch Omni</a> — the Dataset integration does not forward metrics; Omni queries them directly from CloudWatch Metrics.</li>
+  <li><a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/omni-send-telemetry.html">Send telemetry to CloudWatch Omni</a> — the Dataset integration forwards logs and traces, not metrics.</li>
+  <li><a href="/blog/observability-ops-agent-autonomous-investigations/">Observability Series #1</a> — the read-only investigation this builds on.</li>
 </ul>
 </div>
