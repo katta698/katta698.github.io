@@ -1112,7 +1112,19 @@ function hasWord(hay, w){
   while((i = H.indexOf(W, i + 1)) !== -1){
     var before = i === 0 ? '' : H.charAt(i - 1);
     var after = H.charAt(i + W.length);
-    if(!/[a-z0-9]/.test(before) && !/[a-z0-9]/.test(after)) return true;
+    /* The boundaries are not symmetric, and the asymmetry is the point.
+
+       BEFORE must be a non-word character. That is what stops a search for
+       SSM answering with "a-s-s-e-SSM-ents", which is why this function
+       exists at all.
+
+       AFTER may be a DIGIT. Rejecting digits too was hiding every versioned
+       product name: "graviton" found 110 posts while the archive holds 187,
+       because Graviton2 (99), Graviton4 (33), Graviton3 (28), Graviton5 and
+       Graviton3e were all treated as different words. Nobody searching
+       "graviton" means "not Graviton3". Trailing LETTERS are still refused,
+       so "lambda" does not match "lambdas" and the SSM case is untouched. */
+    if(!/[a-z0-9]/.test(before) && !/[a-z]/.test(after)) return true;
   }
   return false;
 }
