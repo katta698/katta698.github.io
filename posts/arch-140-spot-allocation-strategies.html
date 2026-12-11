@@ -1,0 +1,542 @@
+---
+title: "AWS Architecture Series #140 — Capacity first, then the cheapest of those"
+date: '2026-12-11T09:00:00'
+slug: aws-architecture-spot-allocation-strategies
+labels: [AWS, "AWS Architecture Series"]
+verified: '2026-12-11'
+problem: "Two posts have now ended on the same field. Post #138 found AWS recommending against the Spot allocation strategy that is the CLI default, and #139 found that pairing it with Capacity Rebalancing turns proactive replacement into churn. This is the field itself. The thing most people get wrong about price-capacity-optimized is that it is not a blended score: the fleet identifies the pools with the highest capacity availability for the number of instances that are launching, and then requests Spot Instances from the lowest priced of these pools - capacity filters first, price picks among the survivors. The strategy AWS warns about is stranger than #138 suggested. The lowest price allocation strategy is only available when using the AWS CLI, and when using the AWS CLI, this is the default strategy, and AWS says we don't recommend the lowest price allocation strategy because it has the highest risk of interruption for your Spot Instances. So the console does not offer it and the CLI defaults to it. One more thing a price-based strategy cannot see: a Spot Instance launched with AMD SEV-SNP turned on carries an additional hourly usage fee equivalent to 10% of the On-Demand hourly rate, and if the allocation strategy uses price as an input, the fleet does not include this additional fee."
+builds: "A reading of the Spot allocation strategies as a decision rather than a dropdown: what a capacity pool actually is, the two-stage ordering inside price-capacity-optimized, why capacity-optimized exists alongside it and what checkpointing does to that choice, the price input that excludes a real 10% fee, the hidden price rule inside the strategy that ignores price, the pool-count hint that is best effort in both directions, the priority setting that silently reaches across to On-Demand, and why the same strategy name is a warning for Spot and a sensible default for On-Demand."
+verified_claims:
+  - claim: "When you use multiple capacity pools (each comprising an instance type and Availability Zone) in an EC2 Fleet or Spot Fleet, you can use an"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "Your launch configuration determines all the possible Spot capacity pools (instance types and Availability Zones) from which EC2 Fleet or Spot Fleet can launch Spot Instances"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "The fleet identifies the pools with the highest capacity availability for the number of instances that are launching"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "The fleet then requests Spot Instances from the lowest priced of these pools"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "allocation strategy is the best choice for most Spot workloads, such as stateless containerized applications, microservices, web applications, data and analytics jobs, and batch processing"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "With Spot Instances, pricing changes slowly over time based on long-term trends in supply and demand, but capacity fluctuates in real time"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "strategy automatically launches Spot Instances into the most available pools by looking at real-time capacity data and predicting which are the most available"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "By offering the possibility of fewer interruptions, the"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "We don't recommend the"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "allocation strategy because it has the highest risk of interruption for your Spot Instances"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "When using the AWS CLI, this is the default strategy"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "we recommend that you override the default by specifying the"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "Because this strategy only considers instance price and not capacity availability, it might lead to high interruption rates"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "The lowest price allocation strategy is only available when using the AWS CLI"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "If you configure your Spot Instance to launch with AMD SEV-SNP turned on, you are charged an additional hourly usage fee that is equivalent to 10% of the On-Demand hourly rate for the selected instance type"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "If the allocation strategy uses price as an input, the fleet does not include this additional fee; only the Spot price is used"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "The Spot Instances are distributed across all Spot capacity pools"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "if your fleet specifies 10 pools and a target capacity of 100 instances, the fleet launches 10 Spot Instances in each pool"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "If the Spot price for one pool exceeds your maximum price for this pool, only 10% of your fleet is affected"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "strategy, the fleet does not launch Spot Instances into any pools with a Spot price that is equal to or higher than the On-Demand price"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "Note that the fleet attempts to draw Spot Instances from the number of pools that you specify on a best effort basis"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "To ensure that your target capacity is met, you might receive Spot Instances from more than the number of pools that you specified"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "if most of the pools have no Spot capacity, you might receive your full target capacity from fewer than the number of pools that you specified"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "The fleet will optimize for capacity first, but will honor instance type priorities on a best-effort basis"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "when you set the priority for instance types for your Spot capacity, the same priority is also applied to your On-Demand Instances if the On-Demand allocation strategy is set to"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "For Spot Fleet, using priorities is supported only if your fleet uses a launch template"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "If your fleet runs workloads that might have a higher cost of interruption associated with restarting work, then you should implement checkpointing so that applications can restart from that point if they're interrupted"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "By using checkpointing, you make the"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "the cost of interruption is so significant that any cost saving is inadequate in comparison to a marginal increase in interruptions"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "If your fleet is large or runs for a long time, you can improve the availability of your fleet by distributing the Spot Instances across multiple pools using the"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "The On-Demand Instances come from the lowest priced pool that has available capacity. This is the default strategy"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+  - claim: "the fleet launches replacement instances in the pools that have the most Spot Instance capacity availability while also taking price into consideration and identifying lowest priced pools with high capacity availability"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">AWS Architecture Series &middot; #140 &middot; Reliability</div>
+  <h1 class="post-title">Capacity first, then the cheapest of those</h1>
+  <p class="post-subtitle">Two posts have ended on this one field. <code>price-capacity-optimized</code> is not a blended score — it filters on capacity and then picks the cheapest survivor, which is why it is both the recommendation and the cheap option.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Dec 2026</span>
+    <span>AWS Well-Architected &middot; Reliability</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      Post #138 found AWS recommending against the Spot allocation strategy that the CLI uses by default.
+      Post #139 found that the same strategy turns Capacity Rebalancing from a reliability feature into
+      churn, because the replacement lands in a pool as fragile as the one it left. Both posts said "set
+      <code>price-capacity-optimized</code>" and moved on. This post is what that setting does.
+    </p>
+    <p>
+      First the unit everything operates on:
+      <em>&ldquo;When you use multiple capacity pools (each comprising an instance type and Availability
+      Zone) in an EC2 Fleet or Spot Fleet, you can use an&rdquo;</em> allocation strategy. A pool is a pair,
+      not a machine type &mdash; so one instance type across three Availability Zones is three pools, and
+      <em>&ldquo;Your launch configuration determines all the possible Spot capacity pools (instance types
+      and Availability Zones) from which EC2 Fleet or Spot Fleet can launch Spot Instances&rdquo;</em>. The
+      strategy only chooses among the pools your configuration already allows, which is why breadth is the
+      precondition for any of this working.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>The recommended strategy is two filters, not one score</strong></div>
+      <div class="challenge-body">
+        <p>
+          The name suggests a weighting between price and capacity. The documentation describes an order:
+          <em>&ldquo;The fleet identifies the pools with the highest capacity availability for the number of
+          instances that are launching&rdquo;</em> &mdash; and then, separately,
+          <em>&ldquo;The fleet then requests Spot Instances from the lowest priced of these pools.&rdquo;</em>
+        </p>
+        <p>
+          Capacity decides who is eligible; price decides which of the eligible wins. That ordering is the
+          whole reason it can be recommended without a caveat about cost: you are not paying a premium for
+          stability, you are taking the cheapest of the stable pools. It also explains why it needs several
+          pools to work with &mdash; with two pools the first filter has almost nothing to discard.
+        </p>
+        <p>
+          AWS is unusually direct about the scope:
+          <em>&ldquo;allocation strategy is the best choice for most Spot workloads, such as stateless
+          containerized applications, microservices, web applications, data and analytics jobs, and batch
+          processing&rdquo;</em>. That is most of what anyone runs on Spot.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>The strategy AWS warns about is CLI-only, and the CLI default</strong></div>
+      <div class="challenge-body">
+        <p>
+          #138 reported that AWS recommends against <code>lowest-price</code>. The full picture is odder.
+          The warning:
+          <em>&ldquo;We don't recommend the&rdquo;</em> lowest price
+          <em>&ldquo;allocation strategy because it has the highest risk of interruption for your Spot
+          Instances&rdquo;</em>, with the reason &mdash;
+          <em>&ldquo;Because this strategy only considers instance price and not capacity availability, it
+          might lead to high interruption rates.&rdquo;</em>
+        </p>
+        <p>
+          Then the availability:
+          <em>&ldquo;The lowest price allocation strategy is only available when using the AWS
+          CLI&rdquo;</em>. And the default:
+          <em>&ldquo;When using the AWS CLI, this is the default strategy&rdquo;</em>, followed by
+          <em>&ldquo;we recommend that you override the default by specifying the&rdquo;</em> price capacity
+          optimized strategy.
+        </p>
+        <p>
+          So the console will not let you choose it, and the CLI gives it to you unless you say otherwise.
+          Every fleet created from a script that omits the field has the strategy AWS removed from the
+          console &mdash; which is a good description of most fleets created from a script. That is the
+          audit in this post.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>A price-based strategy optimising on a price you do not pay</strong></div>
+      <div class="challenge-body">
+        <p>
+          This one is a note near the top of the page and it is easy to read past.
+          <em>&ldquo;If you configure your Spot Instance to launch with AMD SEV-SNP turned on, you are
+          charged an additional hourly usage fee that is equivalent to 10% of the On-Demand hourly rate for
+          the selected instance type&rdquo;</em>.
+        </p>
+        <p>
+          And what the optimiser does with that fee:
+          <em>&ldquo;If the allocation strategy uses price as an input, the fleet does not include this
+          additional fee; only the Spot price is used.&rdquo;</em>
+        </p>
+        <p>
+          So on a confidential-computing fleet, every strategy that considers price is ranking pools on a
+          number that is missing a surcharge pegged to the On-Demand rate. The ranking is not wrong in a
+          way AWS has hidden &mdash; it is documented plainly &mdash; but it means the cheapest pool by the
+          fleet's arithmetic is not necessarily the cheapest pool on your invoice. If you run SEV-SNP, the
+          price half of any strategy is advisory.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <img src="/blog/assets/diagrams/arch-140-spot-allocation-strategies.svg" alt="Diagram: how the Spot allocation strategies choose capacity pools in EC2 Fleet and Spot Fleet. A capacity pool is a pair, each comprising an instance type and Availability Zone, and your launch configuration determines all the possible Spot capacity pools from which EC2 Fleet or Spot Fleet can launch Spot Instances, so the strategy chooses only among pools the configuration already allows. Price capacity optimized, the recommended strategy, works in two stages rather than as a blended score: the fleet identifies the pools with the highest capacity availability for the number of instances that are launching, and the fleet then requests Spot Instances from the lowest priced of these pools. It is described as the best choice for most Spot workloads, such as stateless containerized applications, microservices, web applications, data and analytics jobs, and batch processing. Capacity optimized stops after the first stage, and the reason the two differ is that with Spot Instances, pricing changes slowly over time based on long-term trends in supply and demand, but capacity fluctuates in real time; the capacity optimized strategy automatically launches Spot Instances into the most available pools by looking at real-time capacity data and predicting which are the most available, and by offering the possibility of fewer interruptions it can lower the overall cost of a workload. Capacity optimized prioritized adds a priority order, where the fleet will optimize for capacity first but will honor instance type priorities on a best-effort basis; note that when you set the priority for instance types for your Spot capacity, the same priority is also applied to your On-Demand Instances if the On-Demand allocation strategy is set to prioritized, and for Spot Fleet using priorities is supported only if your fleet uses a launch template. Diversified distributes the Spot Instances across all Spot capacity pools: if your fleet specifies 10 pools and a target capacity of 100 instances, the fleet launches 10 Spot Instances in each pool, so if the Spot price for one pool exceeds your maximum price for this pool, only 10 percent of your fleet is affected; and with the diversified strategy, the fleet does not launch Spot Instances into any pools with a Spot price that is equal to or higher than the On-Demand price. Lowest price is the one AWS warns about: AWS does not recommend the lowest price allocation strategy because it has the highest risk of interruption for your Spot Instances, because this strategy only considers instance price and not capacity availability, it might lead to high interruption rates. Two further facts make that warning sharper. The lowest price allocation strategy is only available when using the AWS CLI, and when using the AWS CLI, this is the default strategy, with AWS recommending that you override the default by specifying the price capacity optimized allocation strategy. The pool count parameter is valid only with lowest price, and the fleet attempts to draw Spot Instances from the number of pools that you specify on a best effort basis: to ensure that your target capacity is met, you might receive Spot Instances from more than the number of pools that you specified, and if most of the pools have no Spot capacity, you might receive your full target capacity from fewer than the number of pools that you specified. A price input that is incomplete: if you configure your Spot Instance to launch with AMD SEV-SNP turned on, you are charged an additional hourly usage fee that is equivalent to 10 percent of the On-Demand hourly rate for the selected instance type, and if the allocation strategy uses price as an input, the fleet does not include this additional fee, only the Spot price is used. On choosing between them, if your fleet runs workloads that might have a higher cost of interruption associated with restarting work then you should implement checkpointing so that applications can restart from that point if they are interrupted, and by using checkpointing you make the price capacity optimized allocation strategy a good fit for these workloads; capacity optimized is for cases where the cost of interruption is so significant that any cost saving is inadequate in comparison to a marginal increase in interruptions; and if your fleet is large or runs for a long time, you can improve the availability of your fleet by distributing the Spot Instances across multiple pools using the diversified strategy. For On-Demand Instances the same name carries no warning, because the On-Demand Instances come from the lowest priced pool that has available capacity and this is the default strategy. Finally the strategy also governs replacement in a maintain fleet: if the allocation strategy is price capacity optimized, the fleet launches replacement instances in the pools that have the most Spot Instance capacity availability while also taking price into consideration and identifying lowest priced pools with high capacity availability.">
+
+    <h3>Why <code>capacity-optimized</code> still exists, and what it is actually reading</h3>
+    <p>
+      If <code>price-capacity-optimized</code> takes the cheapest of the deep pools, the pure capacity
+      strategy looks redundant. The difference is that it stops after the first filter, and AWS explains the
+      asymmetry it is exploiting:
+      <em>&ldquo;With Spot Instances, pricing changes slowly over time based on long-term trends in supply and
+      demand, but capacity fluctuates in real time.&rdquo;</em>
+    </p>
+    <p>
+      Price is a slow signal; capacity is a fast one. So the strategy
+      <em>&ldquo;automatically launches Spot Instances into the most available pools by looking at real-time
+      capacity data and predicting which are the most available&rdquo;</em>. That is as far as the page goes
+      on how depth is scored &mdash; real-time data plus a prediction, with no published model, and I would
+      not infer more than that.
+    </p>
+    <p>
+      The case for ignoring price entirely is an economic one rather than a technical one:
+      <em>&ldquo;By offering the possibility of fewer interruptions, the&rdquo;</em> capacity optimized
+      strategy can lower the overall cost of your workload. You choose it when
+      <em>&ldquo;the cost of interruption is so significant that any cost saving is inadequate in comparison
+      to a marginal increase in interruptions&rdquo;</em> &mdash; which is a judgement about your workload's
+      restart cost, not about Spot.
+    </p>
+
+    <h3>Checkpointing is what moves a workload between the two</h3>
+    <p>
+      The most useful sentence on the page for anyone actually choosing is about the application rather than
+      the fleet:
+      <em>&ldquo;If your fleet runs workloads that might have a higher cost of interruption associated with
+      restarting work, then you should implement checkpointing so that applications can restart from that
+      point if they're interrupted.&rdquo;</em>
+    </p>
+    <p>
+      And then the consequence:
+      <em>&ldquo;By using checkpointing, you make the&rdquo;</em> price capacity optimized strategy a good fit
+      for these workloads.
+    </p>
+    <p>
+      So the choice is not a property of the workload type. A long render job with checkpoints belongs on
+      <code>price-capacity-optimized</code>; the same job without them belongs on
+      <code>capacity-optimized</code>. The cheaper strategy is unlocked by engineering work in the
+      application, which is a more honest framing than a table of workload categories.
+    </p>
+
+    <h3><code>diversified</code> spreads the blast radius, and quietly applies a price rule</h3>
+    <p>
+      <em>&ldquo;The Spot Instances are distributed across all Spot capacity pools&rdquo;</em>, and the
+      worked example makes the point better than the description:
+      <em>&ldquo;if your fleet specifies 10 pools and a target capacity of 100 instances, the fleet launches
+      10 Spot Instances in each pool&rdquo;</em>, so
+      <em>&ldquo;If the Spot price for one pool exceeds your maximum price for this pool, only 10% of your
+      fleet is affected.&rdquo;</em>
+    </p>
+    <p>
+      That is the strategy for the case AWS names:
+      <em>&ldquo;If your fleet is large or runs for a long time, you can improve the availability of your
+      fleet by distributing the Spot Instances across multiple pools using the&rdquo;</em> diversified
+      strategy.
+    </p>
+    <p>
+      There is one rule inside it that the name does not suggest. For a strategy defined as spreading across
+      everything,
+      <em>&ldquo;strategy, the fleet does not launch Spot Instances into any pools with a Spot price that is
+      equal to or higher than the On-Demand price.&rdquo;</em> A floor exists even here &mdash; paying Spot
+      prices at or above On-Demand for the privilege of diversifying would be indefensible, so the strategy
+      declines to do it.
+    </p>
+
+    <h3>The pool count is a hint that can miss in both directions</h3>
+    <p>
+      <code>InstancePoolsToUseCount</code> is tied to the strategy you were told not to use, and it is
+      explicitly approximate:
+      <em>&ldquo;Note that the fleet attempts to draw Spot Instances from the number of pools that you
+      specify on a best effort basis&rdquo;</em>.
+    </p>
+    <p>
+      Both directions are documented.
+      <em>&ldquo;To ensure that your target capacity is met, you might receive Spot Instances from more than
+      the number of pools that you specified&rdquo;</em>, and
+      <em>&ldquo;if most of the pools have no Spot capacity, you might receive your full target capacity
+      from fewer than the number of pools that you specified.&rdquo;</em>
+    </p>
+    <p>
+      So a number set to bound concentration can be exceeded, and a number set to guarantee spread can be
+      under-delivered. It expresses a preference, not an invariant &mdash; and since it only works with
+      <code>lowest-price</code>, reaching for it means accepting the interruption risk that comes with that
+      strategy.
+    </p>
+
+    <h3>Priorities are best effort, and they leak into On-Demand</h3>
+    <p>
+      <code>capacity-optimized-prioritized</code> lets you express a preference without abandoning capacity
+      as the primary signal:
+      <em>&ldquo;The fleet will optimize for capacity first, but will honor instance type priorities on a
+      best-effort basis&rdquo;</em>.
+    </p>
+    <p>
+      The part to notice is the side effect:
+      <em>&ldquo;when you set the priority for instance types for your Spot capacity, the same priority is
+      also applied to your On-Demand Instances if the On-Demand allocation strategy is set to&rdquo;</em>
+      prioritized. One list, two markets. If you ordered instance types for Spot capacity reasons and your
+      On-Demand strategy is prioritized, you have also just reordered your On-Demand launches &mdash; which
+      may be the opposite of what you want, since On-Demand has no interruption risk to optimise away.
+    </p>
+    <p>
+      And a legacy constraint worth knowing if you are still on the older API:
+      <em>&ldquo;For Spot Fleet, using priorities is supported only if your fleet uses a launch
+      template.&rdquo;</em>
+    </p>
+
+    <h3>The same name is a warning for Spot and a sensible default for On-Demand</h3>
+    <p>
+      On the On-Demand side,
+      <em>&ldquo;The On-Demand Instances come from the lowest priced pool that has available capacity. This
+      is the default strategy&rdquo;</em> &mdash; stated without a warning, no recommendation to override it,
+      no note about interruption rates.
+    </p>
+    <p>
+      The asymmetry is the point and it is worth saying out loud, because the identical phrase in two
+      sections is a trap for anyone skimming. For On-Demand, picking the cheapest pool with capacity has no
+      downside: nothing reclaims an On-Demand instance for being in a shallow pool. For Spot, pool depth is
+      the only thing standing between you and an interruption, so a strategy that ignores it is ignoring the
+      only risk that matters. Same words, different market, opposite advice.
+    </p>
+
+    <h3>The strategy also governs replacement, which closes the loop from #139</h3>
+    <p>
+      This is the sentence that makes #139's finding mechanical rather than inferred. For a
+      <code>maintain</code> fleet replacing terminated instances, if the strategy is
+      <code>price-capacity-optimized</code> then
+      <em>&ldquo;the fleet launches replacement instances in the pools that have the most Spot Instance
+      capacity availability while also taking price into consideration and identifying lowest priced pools
+      with high capacity availability&rdquo;</em>.
+    </p>
+    <p>
+      Replacement uses the same two-stage filter as the original launch. Which is exactly why pairing
+      Capacity Rebalancing with <code>lowest-price</code> produced the churn #139 described: every proactive
+      replacement was re-selected by price alone, so the new instance was as likely to be interrupted as the
+      one it replaced. The allocation strategy is not a launch-time setting; it is the policy for every pool
+      decision the fleet ever makes.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+
+    <h3>Filtering before pricing is what makes the recommendation free</h3>
+    <p>
+      A weighted score between price and capacity would have needed a weight, and a weight is a knob
+      somebody tunes wrongly. Two ordered filters need no tuning: eligible pools are decided by capacity,
+      then cost minimised inside that set. That is why AWS can recommend one strategy for "most Spot
+      workloads" without hedging about cost &mdash; the recommendation does not ask you to pay for
+      reliability, it asks you to stop buying from shallow pools.
+    </p>
+    <p>
+      It also degrades sensibly. Give it few pools and it behaves more like a price strategy because the
+      capacity filter has little to exclude; give it many and the filter does real work. The strategy's
+      quality is a function of your configured breadth, which puts the lever in the right place.
+    </p>
+
+    <h3>Keeping <code>lowest-price</code> in the API while removing it from the console is defensible</h3>
+    <p>
+      It looks like the worst of both worlds: the dangerous option remains the default exactly where
+      automation lives. The alternative is worse. Changing a default changes the behaviour of every existing
+      script silently, and for fleets that have run for years on <code>lowest-price</code> that would be AWS
+      rewriting a running system's risk profile without a deployment.
+      Removing it from the console stops new interactive users choosing it; leaving the API default alone
+      keeps existing automation predictable.
+    </p>
+    <p>
+      The cost of that choice lands on anyone writing a new script, who inherits a default the console would
+      not have offered. The documentation does what it can &mdash; a warning box, a reason, and an explicit
+      instruction to override &mdash; and the remaining gap is a one-line audit.
+    </p>
+
+    <h3>Excluding the SEV-SNP fee from the price input is consistent, if not ideal</h3>
+    <p>
+      The surcharge is
+      <em>&ldquo;equivalent to 10% of the On-Demand hourly rate for the selected instance type&rdquo;</em>
+      &mdash; a function of the instance type, not of the pool. Adding it to every candidate pool's price
+      would shift all of them by a proportional amount and change very few rankings, while making the
+      optimiser's inputs harder to reason about.
+    </p>
+    <p>
+      So the omission is defensible for ranking and misleading for budgeting, which is precisely why the
+      documentation states it rather than leaving it implied. Treat the strategy's price as a comparator
+      between pools, not as an estimate of spend.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+
+    <h3>The five Spot strategies</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Strategy</th><th>How it picks</th><th>Use when</th><th>Available</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>price-capacity-optimized</code></td>
+            <td>Deepest pools, then cheapest of those</td>
+            <td>Most Spot workloads &mdash; AWS's recommendation</td>
+            <td>Console and CLI</td>
+          </tr>
+          <tr>
+            <td><code>capacity-optimized</code></td>
+            <td>Deepest pools only</td>
+            <td>Restart cost outweighs any saving</td>
+            <td>Console and CLI</td>
+          </tr>
+          <tr>
+            <td><code>capacity-optimized-prioritized</code></td>
+            <td>Capacity first, your order honoured best-effort</td>
+            <td>Minimising disruption while preferring certain types</td>
+            <td>Console and CLI</td>
+          </tr>
+          <tr>
+            <td><code>diversified</code></td>
+            <td>Spread across all pools, skipping pools at or above On-Demand price</td>
+            <td>Large or long-running fleets</td>
+            <td>Console and CLI</td>
+          </tr>
+          <tr>
+            <td><code>lowest-price</code></td>
+            <td>Cheapest pool with capacity, ignoring depth</td>
+            <td>AWS recommends against it</td>
+            <td><strong>CLI only &mdash; and the CLI default</strong></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Default for a new fleet</td>
+            <td>Set <code>price-capacity-optimized</code> explicitly</td>
+            <td>Omitting the field on the CLI gives you the one AWS warns about</td>
+          </tr>
+          <tr>
+            <td>Long job with no checkpoints</td>
+            <td><code>capacity-optimized</code></td>
+            <td>Restart cost outweighs the saving until checkpointing exists</td>
+          </tr>
+          <tr>
+            <td>Long job once checkpointed</td>
+            <td>Move to <code>price-capacity-optimized</code></td>
+            <td>Checkpointing is what makes it a good fit, per the docs</td>
+          </tr>
+          <tr>
+            <td>Large or long-running fleet</td>
+            <td>Consider <code>diversified</code></td>
+            <td>One pool's price spike affects a bounded share</td>
+          </tr>
+          <tr>
+            <td>Number of pools in the configuration</td>
+            <td>As many instance types and AZs as the workload allows</td>
+            <td>The capacity filter can only choose among pools you permitted</td>
+          </tr>
+          <tr>
+            <td>Reaching for <code>InstancePoolsToUseCount</code></td>
+            <td>Reconsider</td>
+            <td>It only works with <code>lowest-price</code>, and it is best effort both ways</td>
+          </tr>
+          <tr>
+            <td>Setting Spot instance-type priorities</td>
+            <td>Check your On-Demand strategy first</td>
+            <td>The same priority applies to On-Demand when that strategy is prioritized</td>
+          </tr>
+          <tr>
+            <td>On-Demand allocation</td>
+            <td>Lowest price is fine</td>
+            <td>No interruption risk, so pool depth does not matter</td>
+          </tr>
+          <tr>
+            <td>Confidential computing with SEV-SNP</td>
+            <td>Do not read the strategy's price as spend</td>
+            <td>The 10% surcharge is excluded from the price input</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The one audit worth running today</h3>
+    <ul>
+      <li>
+        Every EC2 Fleet and Spot Fleet created by CLI, SDK, CloudFormation or Terraform, for an explicit
+        Spot allocation strategy. A missing field is <code>lowest-price</code>, and nothing in the console
+        would have let anyone choose it.
+      </li>
+      <li>
+        The same check on every Auto Scaling group mixed instances policy, because #139's Capacity
+        Rebalancing finding compounds with it.
+      </li>
+      <li>
+        How many pools each configuration actually permits. A strategy that filters on capacity across two
+        pools is barely filtering.
+      </li>
+      <li>
+        Any fleet with Spot instance-type priorities set, against whether its On-Demand strategy is
+        prioritized.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Seven posts on capacity and this is the smallest object in any of them: one enum field on a fleet. It
+      has decided the outcome of two previous posts. #138's fleet and #139's Capacity Rebalancing both
+      behave well or badly depending entirely on what this field says, because the strategy is not consulted
+      once at launch &mdash; it is the policy behind every pool decision the fleet makes, including every
+      replacement.
+    </p>
+    <p>
+      The thing worth carrying is the ordering. <code>price-capacity-optimized</code> reads like a
+      compromise and is not one: capacity decides the shortlist and price picks from it, so you get the
+      cheapest of the stable pools rather than a blend of cheap and stable. Once you see it that way the
+      recommendation stops being a trade-off to evaluate and becomes the obvious default, and the real
+      engineering question moves to the two things that actually bound it &mdash; how many pools you let it
+      choose from, and whether your application can checkpoint.
+    </p>
+    <p>
+      The finding I would act on is the audit above. The field that controls all of this is optional on the
+      CLI, defaults to the strategy AWS warns about, and cannot be chosen in the console at all. Any fleet
+      defined as code and never given an explicit strategy is running the one option AWS took away from
+      people clicking.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Reliability &mdash; attribute-based instance type selection: how asking for vCPU and memory ranges instead of instance names changes the pool count the allocation strategy gets to work with, and what it stops you from controlling.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html" target="_blank" rel="noopener">Use allocation strategies to determine how EC2 Fleet or Spot Fleet fulfills Spot and On-Demand capacity &#8212; that a capacity pool is an instance type and Availability Zone pair and that the launch configuration determines the possible pools, the two-stage behaviour of price capacity optimized and its description as the best choice for most Spot workloads, that pricing changes slowly while capacity fluctuates in real time and that capacity optimized reads real-time capacity data and predicts availability, the capacity optimized prioritized best-effort priority honouring and that the same priority applies to On-Demand when that strategy is prioritized, the Spot Fleet launch template requirement for priorities, the diversified distribution with its 10-pool and 100-instance example and its refusal to launch into pools priced at or above On-Demand, the warning against lowest price with its reason, that lowest price is CLI-only and the CLI default with an explicit instruction to override it, the best-effort pool count in both directions, the AMD SEV-SNP surcharge of 10% of the On-Demand rate and its exclusion from the price input, the checkpointing guidance that makes price capacity optimized suitable for interruption-sensitive workloads, the high-cost-of-interruption case for capacity optimized, the large-or-long-running case for diversified, that On-Demand lowest price is the default and carries no warning, and that the allocation strategy also selects the pools for replacement instances in a maintain fleet</a></li>
+      <li><a href="https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-capacity-rebalancing.html" target="_blank" rel="noopener">Capacity Rebalancing in Auto Scaling to replace at-risk Spot Instances &#8212; further reading, the feature whose interaction with this field was covered in post #139; no claims in this post are drawn from it</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/which-fleet-method-to-use.html" target="_blank" rel="noopener">Which is the best fleet method to use? &#8212; further reading, where the recommendation to override the default allocation strategy also appears, covered in post #138; no claims in this post are drawn from it</a></li>
+    </ul>
+  </div>
+
+</div>

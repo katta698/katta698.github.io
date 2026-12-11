@@ -1960,6 +1960,34 @@ than zero.
 | --- | --- | --- | --- | --- |
 | Voice mode preview - spoken conversation about calendar, email and messages; approvals stay on screen | Quick | #100 | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-quick-talk-preview/) |
 
+## 11 December 2026 - AWS Advanced Rust Driver Wrapper GA, covered by post #101
+
+Picked from the 10 December feed on Jay's instruction.
+
+The announcement claims it reduces RDS Blue/Green switchover, Aurora Global
+database switchover and database failover times, and the mechanism is one clause:
+it is natively integrated with Aurora and RDS, so it monitors cluster status and
+connects to newly promoted writers. The driver learns the new writer from the
+cluster rather than from a name lookup.
+
+The announcement never states the problem that makes this worth anything, so the
+post uses the sibling Python wrapper's blog, where AWS documents it: the writer
+endpoint is repointed by updating the instance endpoint in DNS, and inherent
+propagation delays can take up to 30 seconds to resolve. That driver publishes
+7 seconds or less with topology awareness. The Rust announcement publishes no
+figure and I found none, so the post is explicit that 7 seconds is the Python
+driver's number and does not transfer.
+
+Adoption is cheap because it is a wrapper over tokio-postgres and SQLx that
+preserves the community API, with optional deadpool pooling, Apache 2.0. What it
+adds besides capability is AWS code in the connection path and a driver making
+its own calls to learn cluster state - traffic and permissions the announcement
+does not quantify.
+
+| Item | Service | Status | Importance | Link |
+| --- | --- | --- | --- | --- |
+| Advanced Rust Driver Wrapper GA - faster switchover and failover, Secrets Manager and IAM auth, Apache 2.0 | RDS, Aurora | #101 | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-rust-driver-wrapper-ga/) |
+
 ## Standing candidates
 
 Items held here deliberately, independent of the daily cycle. Useful when a
