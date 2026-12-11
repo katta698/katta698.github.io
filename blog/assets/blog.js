@@ -332,6 +332,34 @@
     });
   }
   window.__showActiveChip = showActiveChip;
+
+  /* The topic and year controls are <select>s now, not pill rows.
+   *
+   * Twenty-one topic pills on one sideways-scrolling line showed two of them
+   * at 390px; nineteen were off-screen with nothing saying so. The pill code
+   * above still runs and simply finds nothing, which is why setTag's
+   * pills.forEach is harmless rather than removed -- a page built before this
+   * still has its pills and still works. */
+  var topicSel = document.getElementById('f-topic');
+  var yearSel  = document.getElementById('f-year');
+
+  /* Hydrate FIRST, then filter.
+   *
+   * The click delegate below hydrates on `.filter-pill`, which these selects
+   * are not -- so picking a topic filtered the 24 cards this page ships and
+   * reported "5 of 24" where the archive holds 139. Exactly the defect that
+   * delegate's own comment describes for calendar cells: a filter that does
+   * not look like one. */
+  var selFilter = function (fn) {
+    return function () {
+      var v = this.value;
+      (typeof hydrate === 'function' ? hydrate() : Promise.resolve())
+        .then(function () { fn(v); })
+        .catch(function () { fn(v); });
+    };
+  };
+  if (topicSel) topicSel.addEventListener('change', selFilter(function (v) { setTag(v); }));
+  if (yearSel)  yearSel.addEventListener('change',  selFilter(function (v) { setYear(v); }));
   const sbTags = Array.from(document.querySelectorAll('.sb-tag'));
   const searchInput = document.getElementById('blog-search');
   const countEl = document.getElementById('results-count');

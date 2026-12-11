@@ -544,6 +544,16 @@ document.documentElement.setAttribute('data-palette',p);})();
     .tb-f>span{display:none}
     .tb-f select{max-width:none}
   }
+  /* The service list is a second way to ask what the search box above it
+     already asks, so it is closed until wanted. Open, it wraps. */
+  .svcbox{margin:.1rem 0 .6rem}
+  .svcbox>summary{font-family:var(--mono,monospace);font-size:.7rem;
+    letter-spacing:.04em;opacity:.6;cursor:pointer;list-style:none;
+    padding:.15rem 0;user-select:none}
+  .svcbox>summary::-webkit-details-marker{display:none}
+  .svcbox>summary::before{content:"▸ ";opacity:.7}
+  .svcbox[open]>summary::before{content:"▾ "}
+  .svcbox>summary:hover{opacity:.9}
   .pill{font-family:var(--sans);font-size:.78rem;font-weight:500;padding:.3rem .72rem;
         border-radius:20px;border:1px solid var(--border);background:transparent;
         color:var(--text-muted);cursor:pointer;transition:all .15s;white-space:nowrap}
@@ -582,9 +592,10 @@ document.documentElement.setAttribute('data-palette',p);})();
     .controls .row:has(#q){flex-direction:column;align-items:stretch;gap:.4rem}
     #q{width:100%;min-width:0}
     .count{margin-left:0;text-align:left}
-    #svcs{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;
-          scrollbar-width:none;padding-bottom:.3rem}
-    #svcs::-webkit-scrollbar{display:none}
+    /* Wrap. This was a 2,848px horizontal scroller inside a 340px box:
+       18 of 19 service pills sat off-screen and the 19th was clipped
+       mid-word, with nothing to suggest the row scrolled at all. */
+    #svcs{flex-wrap:wrap;overflow-x:visible;padding-bottom:.3rem}
     .count{margin-left:0}
   }
 
@@ -1004,7 +1015,9 @@ a:active,button:active{opacity:.72}
       <input id="q" type="search" placeholder="Filter by service or words in the title&hellip;" autocomplete="off">
       <span class="count" id="count"></span>
     </div>
-    <div class="row" id="svcs"></div>
+    <details class="svcbox"><summary id="svcsum">Filter by service</summary>
+      <div class="row" id="svcs"></div>
+    </details>
   </div>
   <section id="story" hidden aria-live="polite"></section>
   <div id="list" class="list-reserved"></div>
@@ -1663,6 +1676,9 @@ function buildPills(){
   var shownNames = allSvcs ? names : names.slice(0, CAP);
   var rest = names.length - shownNames.length;
 
+  var sum = document.getElementById('svcsum');
+  if(sum) sum.textContent = names.length
+      ? 'Filter by service (' + names.length + ')' : 'No services in this view';
   document.getElementById('svcs').innerHTML =
     (svc ? '<button class="pill on" data-svc="">&times; ' + esc(svc) + '</button>' : '')
     + shownNames.filter(function(s){return s!==svc;}).map(function(s){

@@ -2542,6 +2542,11 @@ TOPIC_BY_LABEL = [
 ]
 
 
+# Series that carry no cloud accent. Without these the optgroup split files
+# "30 Days of AWS Terraform" and "Observability Series" under Topics.
+SERIES_LABELS = {"30 Days of AWS Terraform", "Observability Series"}
+
+
 def cloud_class(tags):
     """The accent class for a post or pill.
 
@@ -2658,11 +2663,35 @@ def build_index_page(posts, page_posts=None, page=1, total_pages=1):
     # Driven off CLOUD_BY_LABEL so a pill's tint always matches the cards it
     # filters to; a pill tinted for a cloud whose cards were not would be worse
     # than no tint at all.
-    filter_pills = "\n".join(
-        f'<button class="filter-pill {"active" if c=="All" else ""}{cloud_class([c])}" data-tag="{c.lower()}">'
-        f'{c}{" ("+str(tag_counts.get(c,0))+")" if c!="All" else " ("+str(len(posts))+")"}'
-        f'</button>'
-        for c in cats
+    # A SELECT, NOT A ROW OF PILLS.
+    #
+    # Twenty-one pills on one line that scrolls sideways: measured at 390px
+    # the row was 3,356px wide in a 375px box, so nineteen sat off-screen with
+    # nothing to say they existed. The sideways scroll was a deliberate trade
+    # -- wrapping cost 318px on an iPad, 29% of the screen -- but a reader
+    # cannot pick from a list they cannot see, and it was reported as messy.
+    #
+    # A select costs one line AND shows everything. The series/topic split the
+    # pill tints carried becomes two optgroups, which says it in words rather
+    # than colour and survives a reader who cannot separate the tints.
+    def _is_series(name):
+        return bool(cloud_class([name])) or name in SERIES_LABELS
+
+    def _opt(c):
+        return ('<option value="%s">%s (%d)</option>'
+                % (escape(c.lower()), escape(c), tag_counts.get(c, 0)))
+
+    _series = [c for c in cats if c != "All" and _is_series(c)]
+    _topics = [c for c in cats if c != "All" and not _is_series(c)]
+    filter_pills = (
+        '<label class="f-sel"><span>Topic</span>'
+        '<select id="f-topic" aria-label="Topic">'
+        + '<option value="all" selected>All posts (%d)</option>' % len(posts)
+        + ('<optgroup label="Series">%s</optgroup>'
+           % "".join(_opt(c) for c in _series) if _series else "")
+        + ('<optgroup label="Topics">%s</optgroup>'
+           % "".join(_opt(c) for c in _topics) if _topics else "")
+        + '</select></label>'
     )
 
     total_posts = len(posts)
@@ -2943,13 +2972,17 @@ def build_index_page(posts, page_posts=None, page=1, total_pages=1):
     #
     # The data was always server-side (data-years on the grid); only the DOM
     # building was not. blog.js reuses these when it finds them.
-    _year_pills = "".join(
-        '<button class="filter-pill" data-year="%s">%s</button>' % (y, y)
+    # Year joins the topic control as a select, for the same reason: it is a
+    # list to pick one from, not a set of toggles, and it sits on the same
+    # line instead of taking a row of its own.
+    _year_opts = "".join(
+        '<option value="%s">%s</option>' % (y, y)
         for y in index_years.split(",") if y)
     index_year_row = (
-        '<div class="filters year-filters">'
-        '<button class="filter-pill active" data-year="all">All years</button>'
-        '%s</div>' % _year_pills) if index_years.count(",") >= 1 else ""
+        '<label class="f-sel"><span>Year</span>'
+        '<select id="f-year" aria-label="Year">'
+        '<option value="all" selected>All years</option>'
+        '%s</select></label>' % _year_opts) if index_years.count(",") >= 1 else ""
     # Empty and display:none until a year is chosen, exactly as blog.js left it.
     # It occupies no height either way, so it is here only so blog.js has one
     # to fill rather than one to insert.
@@ -3586,11 +3619,11 @@ document.documentElement.setAttribute('data-palette',p);}})();</script>
   <div class="hero-typer">$ <span id="hero-typer-text"></span><span class="hero-typer-cursor">|</span></div>
 </section>
 <div class="filter-stack">
-  <div class="filters">
+  <div class="filters f-bar">
     {filter_pills}
+    {index_year_row}
+    {index_month_row}
   </div>
-  {index_year_row}
-  {index_month_row}
   {index_day_row}
 </div>
 <!-- A news crawl, not a carousel. The sidebar card carrying the same link
