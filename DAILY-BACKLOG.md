@@ -1932,6 +1932,34 @@ destination table.
 | --- | --- | --- | --- | --- |
 | Up to 100,000 tables per table bucket, from 10,000 - free, by default, all Regions | S3 Tables | #99 | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/s3-tables-100k-per-bucket/) |
 
+## 10 December 2026 - AWS Quick voice mode, covered by post #100
+
+Picked from the 9 December feed on Jay's instruction. The announcement is short
+and the user guide carries the finding.
+
+Voice mode is announced for the moments when typing is not practical - between
+meetings, away from your desk - and the announcement itself says that an action
+needing approval, such as sending an email, is approved on screen. The user
+guide explains why: Quick shows an approval card you choose to allow or deny,
+and spoken approvals are not available in the preview. The verbs on the card are
+send, publish, change, so every side effect needs a hand and a glance. Reading,
+asking and drafting are hands-free; committing anything is not. That is the
+conservative order to ship in rather than a gap, but it is the expectation most
+likely to be wrong.
+
+The reassuring detail is the one least likely to be noticed: it uses the same
+connected sources, permissions and agents as chat, so there is no new access to
+review. Multi-step work is dispatched rather than held in the conversation. Two
+Regions, a 15-minute idle session timeout, an administrator off switch, and a
+separate dictation icon sitting beside it in the same input.
+
+Neither source states a charge for voice mode, so the cost is unstated rather
+than zero.
+
+| Item | Service | Status | Importance | Link |
+| --- | --- | --- | --- | --- |
+| Voice mode preview - spoken conversation about calendar, email and messages; approvals stay on screen | Quick | #100 | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-quick-talk-preview/) |
+
 ## Standing candidates
 
 Items held here deliberately, independent of the daily cycle. Useful when a
