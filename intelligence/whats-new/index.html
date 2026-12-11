@@ -810,7 +810,10 @@ var kind = 'news';
    asking for "blogs this month" must not pay for 2004. */
 var ARCH = {}, archLoading = 0, ARCHYEARS = null;
 
-var ARCH_FIRST = 2004;            // the archive's first year
+// The first year each archive actually holds. Blogs reach 2004; customer
+// stories only 2013, and asking for 2004-2012 was ten 404s per load.
+var ARCH_FIRST_BY = { blogs: 2004, stories: 2013 };
+var ARCH_FIRST = 2004;
 /* Newest first unless asked otherwise, plus an explicit year and month.
 
    The list never sorted: DATA arrives from the builder already in date order,
@@ -819,21 +822,24 @@ var ARCH_FIRST = 2004;            // the archive's first year
    week's posts met twenty-year-old ones, with no control to say otherwise. */
 var order = 'new', year = '', month = '';
 
+function archDir(){ return kind === 'story' ? 'stories' : 'blogs'; }
+
 function archWanted(){
   // Only the views that show blogs, and only when the date range reaches
   // back past what the feeds themselves carry.
-  if(kind !== 'blog' && kind !== 'all') return [];
+  if(kind !== 'blog' && kind !== 'all' && kind !== 'story') return [];
   var lo = cutoff(), hi = new Date().getFullYear(), from;
   if(lo === '0000-00-00'){
     // "All time". cutoff() spells it '0000-00-00', which parseInt turns into
     // 0 -- and 0 is falsy, so the first version of this fell through to "this
     // year" and fetched 2026 alone. All time asked for everything and got
     // 5,986 of 39,559 posts, with nothing to say it had.
-    from = ARCH_FIRST;
+    from = ARCH_FIRST_BY[archDir()] || ARCH_FIRST;
   } else {
     from = parseInt(lo.slice(0, 4), 10) || hi;
   }
-  if(from < ARCH_FIRST) from = ARCH_FIRST;
+  var floor = ARCH_FIRST_BY[archDir()] || ARCH_FIRST;
+  if(from < floor) from = floor;
   var out = [];
   for(var y = from; y <= hi; y++) out.push(String(y));
   return out;
@@ -845,11 +851,12 @@ function ensureArch(then){
   archLoading += want.length; buildPills();
   var left = want.length;
   want.forEach(function(y){
-    ARCH[y] = [];                       // claim it, so it is asked for once
-    fetch('/intelligence/blogs/' + y + '.json')
+    var key = archDir() + ':' + y;
+    ARCH[key] = [];                     // claim it, so it is asked for once
+    fetch('/intelligence/' + archDir() + '/' + y + '.json')
       .then(function(r){ return r.ok ? r.json() : {items:[]}; })
-      .then(function(d){ ARCH[y] = d.items || []; })
-      .catch(function(){ ARCH[y] = []; })
+      .then(function(d){ ARCH[key] = d.items || []; })
+      .catch(function(){ ARCH[key] = []; })
       .then(function(){
         archLoading--; if(--left === 0){ buildPills(); then && then(); }
       });
@@ -864,19 +871,23 @@ function yearsAvailable(){
 
 function ensureArchYear(y, then){
   if(!y || (kind !== 'blog' && kind !== 'all')) return then && then();
-  if(ARCH[y] && ARCH[y].length) return then && then();
+  var key = archDir() + ':' + y;
+  if(ARCH[key] && ARCH[key].length) return then && then();
   archLoading++; buildPills();
-  fetch('/intelligence/blogs/' + y + '.json')
+  fetch('/intelligence/' + archDir() + '/' + y + '.json')
     .then(function(r){ return r.ok ? r.json() : {items:[]}; })
-    .then(function(d){ ARCH[y] = d.items || []; })
-    .catch(function(){ ARCH[y] = []; })
+    .then(function(d){ ARCH[key] = d.items || []; })
+    .catch(function(){ ARCH[key] = []; })
     .then(function(){ archLoading--; buildPills(); then && then(); });
 }
 
 function archRows(){
-  if(kind !== 'blog' && kind !== 'all') return [];
+  if(kind !== 'blog' && kind !== 'all' && kind !== 'story') return [];
   var out = [];
-  for(var y in ARCH) if(ARCH.hasOwnProperty(y) && ARCH[y]) out = out.concat(ARCH[y]);
+  var pre = archDir() + ':';
+  for(var k in ARCH)
+    if(ARCH.hasOwnProperty(k) && ARCH[k] && k.indexOf(pre) === 0)
+      out = out.concat(ARCH[k]);
   return out;
 }
 var NAMES = {aws:'AWS', azure:'Azure', gcp:'Google Cloud'};
@@ -942,6 +953,12 @@ function filtered(){
     if(kind === 'news'  && r.k !== 'announcement' && r.k !== 'release') return false;
     if(kind === 'blog'  && r.k !== 'blog') return false;
     if(kind === 'sec'   && r.k !== 'security') return false;
+    if(kind === 'story' && r.k !== 'story') return false;
+    /* A story carries a YEAR, not a date -- AWS publishes no day for them,
+       and the day in the record is AWS's own sortDate, almost always the
+       1st of January. Answering a month filter with it would put four
+       thousand stories in January that were not published in January. */
+    if(month && r.approx) return false;
     if(cloud !== 'all' && r.c !== cloud) return false;
     if(svc && r.s.indexOf(svc) === -1) return false;
     if(q){
@@ -1004,6 +1021,7 @@ function render(){
       var one = rows.length === 1;
       if(kind === 'blog') return one ? 'blog post' : 'blog posts';
       if(kind === 'sec')  return one ? 'security bulletin' : 'security bulletins';
+      if(kind === 'story') return one ? 'customer story' : 'customer stories';
       if(kind === 'all')  return one ? 'record' : 'records';
       return one ? 'announcement' : 'announcements';
     })();
@@ -1305,7 +1323,8 @@ function buildPills(){
       + p[1] + '</button>';}).join('')
    + '<span style="width:.6rem"></span>'
    + [['news','Announcements'],['blog','Blogs'],
-       ['sec','Bulletins'],['all','Everything']].map(function(k){
+       ['sec','Bulletins'],['story','Customer stories'],
+       ['all','Everything']].map(function(k){
       return '<button class="pill' + (k[0]===kind?' on':'') + '" data-kind="' + k[0] + '">'
         + ((moreLoading || archLoading) && k[0]===kind ? 'loading…' : k[1])
         + '</button>';}).join('')
@@ -1456,7 +1475,8 @@ document.addEventListener('change', function(e){
     year = e.target.value;
     // Picking a year has to reach for that year's file; without this the
     // selection narrowed the rows already in memory and showed nothing.
-    if(year){ var y = parseInt(year,10); if(y >= ARCH_FIRST) ARCH[year] = ARCH[year] || null; }
+    if(year){ var y = parseInt(year,10);
+      if(y >= ARCH_FIRST) ARCH[archDir()+':'+year] = ARCH[archDir()+':'+year] || null; }
     shown = 60; buildPills(); render(); toUrl();
     ensureArchYear(year, function(){ shown = 60; render(); });
     return;
