@@ -1260,7 +1260,16 @@ function render(){
     // misleading for SSM: the records existed but were blog and security, so no
     // date range could ever have reached them.
     list.innerHTML = '<p class="empty">Nothing matches.'
-      + (kind === 'story'
+      + (kind === 'story' && cloud !== 'all' && cloud !== 'aws'
+          /* Not a date problem, and saying "try a wider range" would send a
+             reader hunting for something that is not there. AWS publishes a
+             paginated directory of 4,143 customer stories; Microsoft and
+             Google render theirs in the browser and expose no index, so
+             there is nothing honest to show here. */
+          ? ' Customer stories are AWS only &mdash; ' + NAMES[cloud]
+            + ' publishes no index of theirs that can be read without'
+            + ' a browser driving the page.'
+        : kind === 'story'
           ? ' Customer stories are dated by year, so they need <b>All time</b>'
             + ' or a year from the picker.'
         : kind !== 'news'
