@@ -44,7 +44,6 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAGES = ["/", "/blog/", "/intelligence/", "/intelligence/whats-new/",
-         "/intelligence/aws-daily/",
          "/intelligence/status/", "/intelligence/clouds/",
          # The three re:Invent pages. The catalog page is here because it
          # drifted precisely while nothing watched it: no shared bar at all,

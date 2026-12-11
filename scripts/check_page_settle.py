@@ -52,7 +52,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # /intelligence/clouds/ 3px -- all of it the webfont arriving after first
 # paint and rewrapping text, and none of it on a page this check looked at.
 PAGES = ["/", "/blog/", "/intelligence/", "/intelligence/whats-new/",
-         "/intelligence/aws-daily/",
          "/intelligence/status/", "/now.html", "/resume.html",
          "/intelligence/events/", "/intelligence/clouds/",
          "/intelligence/services/",

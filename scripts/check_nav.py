@@ -43,7 +43,6 @@ PAGES = [
     ("hub", "/intelligence/"),
     ("status", "/intelligence/status/"),
     ("whats-new", "/intelligence/whats-new/"),
-    ("aws-daily", "/intelligence/aws-daily/"),
 ]
 WIDTHS = [320, 390, 768, 920, 1100, 1440]
 

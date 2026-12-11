@@ -1877,10 +1877,16 @@ fetch('/intelligence/news.json').then(function(r){return r.json();}).then(functi
         if(svc && !pool().some(function(r){ return r.s.indexOf(svc) !== -1; }))
           svc = '';
         buildPills(); render(); toUrl();
+        // The year archives too. A link carrying ?kind=blog restored the
+        // filters and the 3.4 MB record set and stopped -- so arriving on
+        // "AWS blogs, all time" showed 0 of 39,559, which is what the
+        // retired Blog Brief redirects to.
+        ensureArch(function(){ shown = 60; render(); });
       });
     return;
   }
   buildPills(); render();
+  ensureArch(function(){ shown = 60; render(); });
 }).catch(function(){
   document.getElementById('list').innerHTML =
     '<p class="empty">Could not load the announcement data.</p>';
