@@ -44,6 +44,7 @@ FAMILIES = [
     ("live status", "/intelligence/status/"),
     ("services", "/intelligence/services/"),
     ("data", "/data/"),
+    ("observability", "/observability/"),
 ]
 WIDTHS = [1440, 1280, 1100, 980, 820, 600, 430, 390, 360]
 

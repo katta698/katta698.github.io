@@ -168,6 +168,7 @@ NAV = """<nav>
     <li><a href="/">Portfolio</a></li>
     <li><a href="/blog/">Blog</a></li>
     <li><a href="/data/">Data</a></li>
+    <li><a href="/observability/">Observability</a></li>
     <li><a href="/intelligence/">Intelligence</a></li>
     <li><a href="/reinvent-2026/">re:Invent</a></li>
     <li><a href="/reinvent-2026/insights/" class="active" aria-current="page">Insights</a></li>

@@ -2048,6 +2048,7 @@ def nav_html(show_search=True, show_audio=False):
     <li><a href="/">Portfolio</a></li>
     <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
     <li><a href="/data/">Data</a></li>
+    <li><a href="/observability/">Observability</a></li>
     <li><a href="/intelligence/">Intelligence</a></li>
     <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
     <li><a href="/intelligence/status/">Live status</a></li>

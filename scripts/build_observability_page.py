@@ -264,6 +264,10 @@ def build():
                       '<li><a href="/intelligence/whats-new/">What&rsquo;s '
                       'new</a></li>')
 
+    nav = nav.replace('<a href="/observability/">Observability</a>',
+                      '<a href="/observability/" class="active" '
+                      'aria-current="page">Observability</a>')
+
     b = [head, CSS, "</head>", "<body>", nav, '<main class="ob-wrap">']
     b.append('<p class="eyebrow" style="margin-top:26px"><span class="label">'
              "Observability</span></p>")
