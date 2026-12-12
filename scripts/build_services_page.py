@@ -388,20 +388,15 @@ def build():
     rows, totals, months, since = measure(items, today)
 
     head = bnp.PAGE[:bnp.PAGE.index("</head>")]
-    head = re.sub(r"<title>.*?</title>",
-                  "<title>What the three clouds are betting on &mdash; "
-                  "AWS, Azure and Google Cloud service attention compared "
-                  "| Jayanth Katta</title>", head, count=1, flags=re.S)
-    head = re.sub(r'<meta name="description" content=".*?">',
-                  '<meta name="description" content="Twelve jobs every '
-                  'cloud has to answer, and how much of its own output AWS, '
-                  'Azure and Google Cloud spend on each. Measured from the '
-                  'vendors&rsquo; own announcement feeds, not from a survey.">',
-                  head, count=1, flags=re.S)
-    head = re.sub(r'<link rel="canonical" href=".*?">',
-                  '<link rel="canonical" '
-                  'href="https://jayanthkatta.com/intelligence/services/">',
-                  head, count=1, flags=re.S)
+    import page_head as ph
+    head = ph.set_head_meta(
+        head,
+        "What the three clouds are betting on &mdash; AWS, Azure and Google "
+        "Cloud service attention compared | Jayanth Katta",
+        "Thirteen jobs every cloud has to answer, and how much of its own "
+        "output AWS, Azure and Google Cloud spend on each. Measured from "
+        "the vendors&rsquo; own announcement feeds, not from a survey.",
+        "/intelligence/services/")
     head = head.replace("__JSV__", JS_VERSION)
     head = head.replace("__RESERVE_WIDE__", "0").replace("__RESERVE__", "0")
     head = re.sub(r"__[A-Z_]+__", "", head)

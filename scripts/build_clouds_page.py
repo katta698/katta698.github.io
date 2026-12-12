@@ -522,18 +522,14 @@ def build():
     counts = collections.Counter(r["cloud"] for r in regions)
 
     head = bep.head_html(jsv)
-    head = re.sub(r"<title>.*?</title>",
-                  "<title>The three clouds, as they report themselves | "
-                  "Jayanth Katta</title>", head, count=1, flags=re.S)
-    head = re.sub(r'<meta name="description" content=".*?">',
-                  '<meta name="description" content="AWS, Azure and Google '
-                  'Cloud from their own SEC filings and region lists &mdash; '
-                  'including the number Microsoft does not publish. No '
-                  'analyst estimates.">', head, count=1, flags=re.S)
-    head = re.sub(r'<link rel="canonical" href=".*?">',
-                  '<link rel="canonical" '
-                  'href="https://jayanthkatta.com/intelligence/clouds/">',
-                  head, count=1, flags=re.S)
+    import page_head as ph
+    head = ph.set_head_meta(
+        head,
+        "The three clouds, as they report themselves | Jayanth Katta",
+        "AWS, Azure and Google Cloud from their own SEC filings and region "
+        "lists &mdash; including the number Microsoft does not publish. No "
+        "analyst estimates.",
+        "/intelligence/clouds/")
     head += "<style>%s</style>\n</head>\n" % CSS
 
     # A button rather than a span, and aria-pressed rather than a class,

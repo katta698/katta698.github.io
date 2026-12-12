@@ -251,19 +251,14 @@ def build():
     jsv = JS_VERSION
 
     head = bep.head_html(jsv)
-    head = re.sub(r"<title>.*?</title>",
-                  "<title>re:Invent 2026 &mdash; the four days, as booked | "
-                  "Jayanth Katta</title>", head, count=1, flags=re.S)
-    head = re.sub(r'<meta name="description" content=".*?">',
-                  '<meta name="description" content="A worked re:Invent 2026 '
-                  'plan for an EC2 fleet, observability and FinOps engineer: '
-                  'four days, venue-anchored, with which formats can actually '
-                  'be reserved and which are walk-up.">',
-                  head, count=1, flags=re.S)
-    head = re.sub(r'<link rel="canonical" href=".*?">',
-                  '<link rel="canonical" '
-                  'href="https://jayanthkatta.com/reinvent-2026/plan/">',
-                  head, count=1, flags=re.S)
+    import page_head as ph
+    head = ph.set_head_meta(
+        head,
+        "re:Invent 2026 &mdash; the four days, as booked | Jayanth Katta",
+        "A worked re:Invent 2026 plan for an EC2 fleet, observability and "
+        "FinOps engineer: four days, venue-anchored, with which formats can "
+        "actually be reserved and which are walk-up.",
+        "/reinvent-2026/plan/")
     # Not indexed while the event is ahead. The page is a named person's
     # movements for four specific days; it goes back in the index after
     # 4 December as a retrospective, when it is history rather than a plan.

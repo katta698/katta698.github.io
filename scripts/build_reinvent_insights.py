@@ -549,6 +549,8 @@ def page(data, idx, sizes):
 <meta property="og:title" content="re:Invent 2026 session intelligence">
 <meta property="og:description" content="2,027 unique sessions from 2,955 catalog entries, classified into technical domains and scored for enterprise platform engineering.">
 <meta property="og:url" content="https://jayanthkatta.com/reinvent-2026/insights/">
+<meta property="og:image" content="https://jayanthkatta.com/blog/assets/intelligence-card.png">
+<link rel="icon" href="/favicon-transparent.png" type="image/png">
 <link rel="stylesheet" href="../page.css?v=%(pv)s">
 <style>%(navcss)s
 %(css)s</style>

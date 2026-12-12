@@ -1448,18 +1448,14 @@ def build():
     b.append("</div>")
 
     head = bep.head_html(jsv)
-    head = re.sub(r"<title>.*?</title>",
-                  "<title>How this was made | Jayanth Katta</title>",
-                  head, count=1, flags=re.S)
-    head = re.sub(r'<meta name="description" content=".*?">',
-                  '<meta name="description" content="How jayanthkatta.com is '
-                  'built: static files on GitHub Pages, Python builders, '
-                  'scheduled jobs and a browser-based check suite that runs '
-                  'before every push.">', head, count=1, flags=re.S)
-    head = re.sub(r'<link rel="canonical" href=".*?">',
-                  '<link rel="canonical" '
-                  'href="https://jayanthkatta.com/how-this-was-made/">',
-                  head, count=1, flags=re.S)
+    import page_head as ph
+    head = ph.set_head_meta(
+        head,
+        "How this was made | Jayanth Katta",
+        "How jayanthkatta.com is built: static files on GitHub Pages, Python "
+        "builders, scheduled jobs and a browser-based check suite that runs "
+        "before every push.",
+        "/how-this-was-made/")
 
     # No tab is current here.
     #

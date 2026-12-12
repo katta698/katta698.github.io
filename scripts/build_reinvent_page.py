@@ -656,18 +656,14 @@ def build():
     import re as _re
     from asset_version import JS_VERSION as _JSV
     _head = bep.head_html(_JSV)
-    _head = _re.sub(r"<title>.*?</title>",
-                    "<title>re:Invent 2026 \u2014 every session | "
-                    "Jayanth Katta</title>", _head, count=1, flags=_re.S)
-    _head = _re.sub(r'<meta name="description" content=".*?">',
-                    '<meta name="description" content="Every AWS re:Invent '
-                    '2026 session, searchable by service and venue, with a '
-                    'planner that checks whether you can actually get between '
-                    'buildings in time.">', _head, count=1, flags=_re.S)
-    _head = _re.sub(r'<link rel="canonical" href=".*?">',
-                    '<link rel="canonical" '
-                    'href="https://jayanthkatta.com/reinvent-2026/">',
-                    _head, count=1, flags=_re.S)
+    import page_head as _ph
+    _head = _ph.set_head_meta(
+        _head,
+        "re:Invent 2026 \u2014 every session | Jayanth Katta",
+        "Every AWS re:Invent 2026 session, searchable by service and venue, "
+        "with a planner that checks whether you can actually get between "
+        "buildings in time.",
+        "/reinvent-2026/")
     html = html.replace('__SHAREDHEAD__', _head)
     html = html.replace('__SHAREDNAV__', bep.nav_html())
     html = html.replace('__SHAREDTAIL__', bep.tail_html(_JSV, "reinvent"))

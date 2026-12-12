@@ -1167,8 +1167,14 @@ PAGE = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Cloud status &mdash; AWS, Azure and Google Cloud | Jayanth Katta</title>
-<meta name="description" content="Live incident status for AWS, Azure and Google Cloud, read from each vendor own status feed, with the time each source was last checked."/>
+<meta name="description" content="Live incident status for AWS, Azure and Google Cloud, read from each vendor&rsquo;s own status feed, with the time each source was last checked."/>
 <link rel="canonical" href="https://jayanthkatta.com/intelligence/status/"/>
+<meta property="og:type" content="website"/>
+<meta property="og:title" content="Cloud status &mdash; AWS, Azure and Google Cloud"/>
+<meta property="og:description" content="Live incidents across AWS, Azure and Google Cloud, read from each vendor&rsquo;s own status feed. Nothing summarised, nothing inferred."/>
+<meta property="og:url" content="https://jayanthkatta.com/intelligence/status/"/>
+<meta property="og:image" content="https://jayanthkatta.com/blog/assets/intelligence-card.png"/>
+<meta name="twitter:card" content="summary_large_image"/>
 <!-- Feed readers and browser extensions look for these, so a reader can
      subscribe without giving anyone an email address and without me keeping a
      list of anyone. Per-cloud as well as all three: somebody who only runs on

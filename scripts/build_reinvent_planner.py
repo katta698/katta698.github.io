@@ -161,19 +161,15 @@ def build():
     jsv = JS_VERSION
 
     head = bep.head_html(jsv)
-    head = re.sub(r"<title>.*?</title>",
-                  "<title>Plan your re:Invent 2026 | Jayanth Katta</title>",
-                  head, count=1, flags=re.S)
-    head = re.sub(r'<meta name="description" content=".*?">',
-                  '<meta name="description" content="Pick your interests and '
-                  'get a day-by-day re:Invent 2026 plan built from the official '
-                  'catalogue, in your browser. Venue-aware, repeat-free, and it '
-                  'tells you which sessions can actually be reserved.">',
-                  head, count=1, flags=re.S)
-    head = re.sub(r'<link rel="canonical" href=".*?">',
-                  '<link rel="canonical" '
-                  'href="https://jayanthkatta.com/reinvent-2026/planner/">',
-                  head, count=1, flags=re.S)
+    import page_head as ph
+    head = ph.set_head_meta(
+        head,
+        "Plan your re:Invent 2026 | Jayanth Katta",
+        "Pick your interests and get a day-by-day re:Invent 2026 plan built "
+        "from the official catalogue, in your browser. Venue-aware, "
+        "repeat-free, and it tells you which sessions can actually be "
+        "reserved.",
+        "/reinvent-2026/planner/")
     head += "<style>%s</style>\n</head>\n" % CSS
 
     # planner.js is versioned off the shared token so a change to it is not

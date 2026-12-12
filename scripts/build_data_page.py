@@ -810,20 +810,16 @@ def build():
     posts = dba_posts()
 
     head = bnp.PAGE[:bnp.PAGE.index("</head>")]
-    head = re.sub(r"<title>.*?</title>",
-                  "<title>The data platform, measured &mdash; ingest, store, "
-                  "transform, govern, serve, decide | Jayanth Katta</title>",
-                  head, count=1, flags=re.S)
-    head = re.sub(r'<meta name="description" content=".*?">',
-                  '<meta name="description" content="Six stages of the data '
-                  'lifecycle, what AWS, Azure and Google Cloud actually '
-                  'shipped into each one over a year, what the open-source '
-                  'engines released, and what the independent data platforms '
-                  'earn. Measured, not described.">',
-                  head, count=1, flags=re.S)
-    head = re.sub(r'<link rel="canonical" href=".*?">',
-                  '<link rel="canonical" href="https://jayanthkatta.com/data/">',
-                  head, count=1, flags=re.S)
+    import page_head as ph
+    head = ph.set_head_meta(
+        head,
+        "The data platform, measured &mdash; ingest, store, transform, "
+        "govern, serve, decide | Jayanth Katta",
+        "Six stages of the data lifecycle, what AWS, Azure and Google Cloud "
+        "actually shipped into each one over a year, what the open-source "
+        "engines released, and what the independent data platforms earn. "
+        "Measured, not described.",
+        "/data/")
     head = head.replace("__JSV__", JS_VERSION)
     head = head.replace("__RESERVE_WIDE__", "0").replace("__RESERVE__", "0")
     head = re.sub(r"__[A-Z_]+__", "", head)

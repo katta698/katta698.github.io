@@ -243,21 +243,16 @@ def build():
     pypi = load(PYPI, {"packages": []})
 
     head = bnp.PAGE[:bnp.PAGE.index("</head>")]
-    head = re.sub(r"<title>.*?</title>",
-                  "<title>Observability, measured &mdash; collect, store, see, "
-                  "unify, respond | Jayanth Katta</title>",
-                  head, count=1, flags=re.S)
-    head = re.sub(r'<meta name="description" content=".*?">',
-                  '<meta name="description" content="Five stages of the '
-                  'observability loop, what AWS, Azure and Google Cloud '
-                  'actually shipped into each one over a year, and how many '
-                  'of the agents they announced are trusted to act. Counted '
-                  'from the vendors\' own feeds.">',
-                  head, count=1, flags=re.S)
-    head = re.sub(r'<link rel="canonical" href=".*?">',
-                  '<link rel="canonical" '
-                  'href="https://jayanthkatta.com/observability/">',
-                  head, count=1, flags=re.S)
+    import page_head as ph
+    head = ph.set_head_meta(
+        head,
+        "Observability, measured &mdash; collect, store, see, unify, "
+        "respond | Jayanth Katta",
+        "Five stages of the observability loop, what AWS, Azure and Google "
+        "Cloud actually shipped into each one over a year, and how many of "
+        "the agents they announced are trusted to act. Counted from the "
+        "vendors&rsquo; own feeds.",
+        "/observability/")
     head = head.replace("__JSV__", JS_VERSION)
     head = head.replace("__RESERVE_WIDE__", "0").replace("__RESERVE__", "0")
     head = re.sub(r"__[A-Z_]+__", "", head)

@@ -102,20 +102,15 @@ def head_html(jsv):
     """
     import build_news_page as bnp
     head = bnp.PAGE[:bnp.PAGE.index("</head>")]
-    head = re.sub(r"<title>.*?</title>",
-                  "<title>j.AI &mdash; AI releases and models from OpenAI, "
-                  "Anthropic, Google and xAI | Jayanth Katta</title>",
-                  head, count=1, flags=re.S)
-    head = re.sub(r'<meta name="description" content=".*?">',
-                  '<meta name="description" content="What the AI vendors '
-                  'shipped, from their own feeds, and the models that are '
-                  'running: context windows, prices and the date each one '
-                  'appeared. Refreshed daily.">',
-                  head, count=1, flags=re.S)
-    head = re.sub(r'<link rel="canonical" href=".*?">',
-                  '<link rel="canonical" '
-                  'href="https://jayanthkatta.com/intelligence/ai/">',
-                  head, count=1, flags=re.S)
+    import page_head as ph
+    head = ph.set_head_meta(
+        head,
+        "j.AI &mdash; AI releases and models from OpenAI, Anthropic, Google "
+        "and xAI | Jayanth Katta",
+        "What the AI vendors shipped, from their own feeds, and the models "
+        "that are running: context windows, prices and the date each one "
+        "appeared. Refreshed daily.",
+        "/intelligence/ai/")
     head = head.replace("__JSV__", jsv)
     # Placeholders belonging to the page this head was taken from. One of
     # them shipped raw on the events page -- min-height:__RESERVE_WIDE__px --

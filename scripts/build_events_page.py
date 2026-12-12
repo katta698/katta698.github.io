@@ -94,20 +94,15 @@ def head_html(jsv):
     exchange the header is not a copy of that bar, it IS that bar.
     """
     import build_news_page as bnp
+    import page_head as ph
     head = bnp.PAGE[:bnp.PAGE.index("</head>")]
-    head = re.sub(r"<title>.*?</title>",
-                  "<title>Cloud events &mdash; AWS, Azure and Google Cloud | "
-                  "Jayanth Katta</title>", head, count=1, flags=re.S)
-    head = re.sub(r'<meta name="description" content=".*?">',
-                  '<meta name="description" content="Conferences, tours '
-                  'and summits across AWS, Microsoft Azure and Google Cloud. '
-                  'Every entry links to the vendor page and carries the date '
-                  'it was last verified.">',
-                  head, count=1, flags=re.S)
-    head = re.sub(r'<link rel="canonical" href=".*?">',
-                  '<link rel="canonical" '
-                  'href="https://jayanthkatta.com/intelligence/events/">',
-                  head, count=1, flags=re.S)
+    head = ph.set_head_meta(
+        head,
+        "Cloud events &mdash; AWS, Azure and Google Cloud | Jayanth Katta",
+        "Conferences, tours and summits across AWS, Microsoft Azure and "
+        "Google Cloud. Every entry links to the vendor page and carries the "
+        "date it was last verified.",
+        "/intelligence/events/")
     head = head.replace("__JSV__", jsv)
     # The head belongs to another page, and that page's builder fills more
     # than one placeholder in it. check_reader_facing caught __RESERVE_WIDE__
