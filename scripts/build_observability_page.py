@@ -361,8 +361,15 @@ def build():
                  "&ldquo;not used&rdquo;. Counts are inflated by CI.</p>")
 
     b.append("</details></main>")
-    b.append(bnp.PAGE[bnp.PAGE.index("<footer"):] if "<footer" in bnp.PAGE
-             else "</body></html>")
+    # The news template no longer has a literal footer. Load the shared
+    # mobile menu and controls without importing its news-specific scripts.
+    theme = bnp.PAGE.index("function applyTheme(dark)")
+    end = bnp.PAGE.index("var DATA =", theme)
+    b.append("<footer></footer><script>" + bnp.PAGE[theme:end] + "</script>")
+    b.append('<script src="/blog/assets/site-footer.js?v=%s" data-site-footer></script>'
+             '<audio id="beach-audio" loop preload="none"></audio>'
+             '<script src="/blog/assets/hero-media.js?v=%s"></script>'
+             '</body></html>' % (JS_VERSION, JS_VERSION))
     html = "".join(b)
 
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
