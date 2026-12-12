@@ -411,7 +411,28 @@ def pushed_posts():
             path = path.strip()
             if path.startswith("posts/") and path.endswith(".html"):
                 slugs.add(os.path.basename(path)[:-len(".html")])
-    return sorted(slugs) if saw_any else None
+
+    # ONLY POSTS THIS WORKTREE ACTUALLY HOLDS.
+    #
+    # The range comes from git, which is shared by sixteen worktrees, so a
+    # push from here can legitimately carry a commit whose post lives in
+    # another one. Scoping a per-post check to a file that is not on disk
+    # makes it examine nothing -- and "examined nothing" is a FAILURE here,
+    # correctly, so seven checks failed over a GCP post this tree has never
+    # seen. The verdict said the site was broken; nothing was.
+    #
+    # Dropping the absent ones leaves the scope describing this tree. If that
+    # empties the list, the result is an unscoped full run, which is the same
+    # fail-safe the docstring above describes.
+    here = {s for s in slugs
+            if os.path.exists(os.path.join(ROOT, "posts", s + ".html"))}
+    missing = sorted(slugs - here)
+    if missing:
+        print("  %d pushed post(s) live in another worktree and are not "
+              "scoped here: %s" % (len(missing), ", ".join(missing[:4])))
+    if not here:
+        return None
+    return sorted(here)
 
 
 def discover(fast, hook=False):
