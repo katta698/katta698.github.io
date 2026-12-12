@@ -246,12 +246,9 @@ def build():
     import page_head as ph
     head = ph.set_head_meta(
         head,
-        "Observability, measured &mdash; collect, store, see, unify, "
-        "respond | Jayanth Katta",
-        "Five stages of the observability loop, what AWS, Azure and Google "
-        "Cloud actually shipped into each one over a year, and how many of "
-        "the agents they announced are trusted to act. Counted from the "
-        "vendors&rsquo; own feeds.",
+        "Observability Playground | Jayanth Katta",
+        "Replay a slow checkout, investigate Kubernetes restarts, database "
+        "connections and disk alerts, and compare simulated responses.",
         "/observability/")
     head = head.replace("__JSV__", JS_VERSION)
     head = head.replace("__RESERVE_WIDE__", "0").replace("__RESERVE__", "0")
@@ -267,7 +264,9 @@ def build():
     b = [head, CSS, "</head>", "<body>", nav, '<main class="ob-wrap">']
     b.append('<p class="eyebrow" style="margin-top:26px"><span class="label">'
              "Observability</span></p>")
-    b.append("<h1>Watching it, and letting it act</h1>")
+    with io.open(os.path.join(ROOT, "scripts", "observability_playground.html"),
+                 encoding="utf-8") as playground:
+        b.append(playground.read())
     b.append('<p class="ob-sub">Five stages of the observability loop, '
              "measured against what the three clouds actually shipped over "
              "the last %d days. The last stage is the new one: software that "
@@ -358,7 +357,7 @@ def build():
                  "number here means &ldquo;not used from Python&rdquo;, never "
                  "&ldquo;not used&rdquo;. Counts are inflated by CI.</p>")
 
-    b.append("</main>")
+    b.append("</details></main>")
     b.append(bnp.PAGE[bnp.PAGE.index("<footer"):] if "<footer" in bnp.PAGE
              else "</body></html>")
     html = "".join(b)
