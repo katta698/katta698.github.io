@@ -3573,7 +3573,9 @@ def build_index_page(posts, page_posts=None, page=1, total_pages=1):
 
     return f"""{html_head(
         "Blog | Jayanth Katta",
-        "AWS Platform Engineer writing about cloud infrastructure, Terraform, Kubernetes, and life.",
+        "Explore cloud architecture, weekly labs, Terraform, Kubernetes, "
+        "observability and platform engineering across AWS, Azure and "
+        "Google Cloud.",
         f"{BLOG_URL}/"
     )}
 <body>
@@ -3614,7 +3616,7 @@ document.documentElement.setAttribute('data-palette',p);}})();</script>
   <div class="hero-overlay"></div>
   <span class="hero-eyebrow">Engineering &amp; Life</span>
   <h1>Jayanth's Blog</h1>
-  <p class="hero-sub">Thoughts on AWS, Terraform, Kubernetes, platform engineering, and the quieter things in life.</p>
+  <p class="hero-sub">Cloud architecture, hands-on labs, observability and platform engineering across AWS, Azure and Google Cloud &mdash; alongside the quieter things in life.</p>
   <div class="hero-stats">
     <div class="hero-stat"><span class="hero-stat-n">{total_posts}</span><span class="hero-stat-l">Posts</span></div>
     <div class="hero-stat"><span class="hero-stat-n">{unique_tags}</span><span class="hero-stat-l">Topics</span></div>
