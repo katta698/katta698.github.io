@@ -1,0 +1,798 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>AWS Architecture Series #141 — A price filter runs before your strategy | Jayanth Katta Blog</title>
+<meta name="description" content="Post #140 was about the allocation strategy choosing among capacity pools. This is the feature that decides which pools exist to choose from. Attribute-based instance type selection replaces a list of instance types with a list of requirements, and AWS is explicit that it does not take over the strategy's job: attribute-based instance type selection does not pick the capacity pools from which to provision the fleet; that's the job of the allocation strategies. What it does do is insert a filter in front of them. The provisioning order is four steps - identify the instance types that have the specified attributes, use price protection to determine which instance types to exclude, determine the capacity pools, then apply the allocation strategy - so price protection shrinks the candidate set before the strategy ever sees it, and price protection is enabled by default with an On-Demand threshold of 20% over the cheapest match. Two things it takes away. Only three Spot allocation strategies are supported, so diversified and capacity-optimized-prioritized from #140 are gone, and On-Demand supports only lowest price. And when you specify instance attributes as overrides you can't also specify weights or priorities."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="A price filter runs before your strategy"/>
+<meta property="og:description" content="Post #140 was about the allocation strategy choosing among capacity pools. This is the feature that decides which pools exist to choose from. Attribute-based instance type selection replaces a list of instance types with a list of requirements, and AWS is explicit that it does not take over the strategy's job: attribute-based instance type selection does not pick the capacity pools from which to provision the fleet; that's the job of the allocation strategies. What it does do is insert a filter in front of them. The provisioning order is four steps - identify the instance types that have the specified attributes, use price protection to determine which instance types to exclude, determine the capacity pools, then apply the allocation strategy - so price protection shrinks the candidate set before the strategy ever sees it, and price protection is enabled by default with an On-Demand threshold of 20% over the cheapest match. Two things it takes away. Only three Spot allocation strategies are supported, so diversified and capacity-optimized-prioritized from #140 are gone, and On-Demand supports only lowest price. And when you specify instance attributes as overrides you can't also specify weights or priorities."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/aws-architecture-attribute-based-instance-type-selection/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="A price filter runs before your strategy"/>
+<meta name="twitter:description" content="Post #140 was about the allocation strategy choosing among capacity pools. This is the feature that decides which pools exist to choose from. Attribute-based instance type selection replaces a list of instance types with a list of requirements, and AWS is explicit that it does not take over the strategy's job: attribute-based instance type selection does not pick the capacity pools from which to provision the fleet; that's the job of the allocation strategies. What it does do is insert a filter in front of them. The provisioning order is four steps - identify the instance types that have the specified attributes, use price protection to determine which instance types to exclude, determine the capacity pools, then apply the allocation strategy - so price protection shrinks the candidate set before the strategy ever sees it, and price protection is enabled by default with an On-Demand threshold of 20% over the cheapest match. Two things it takes away. Only three Spot allocation strategies are supported, so diversified and capacity-optimized-prioritized from #140 are gone, and On-Demand supports only lowest price. And when you specify instance attributes as overrides you can't also specify weights or priorities."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/aws-architecture-attribute-based-instance-type-selection/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/favicon-transparent.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=3630888f"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=b9d3188d" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=b9d3188d">
+<script src="/blog/assets/site-footer.js?v=b9d3188d" data-site-footer defer></script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>AWS Architecture Series #141 — A price filter runs before your strategy…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span></div>
+      <h1>AWS Architecture Series #141 — A price filter runs before your strategy</h1>
+      <p class="post-description">Post #140 was about the allocation strategy choosing among capacity pools. This is the feature that decides which pools exist to choose from. Attribute-based instance type selection replaces a list of instance types with a list of requirements, and AWS is explicit that it does not take over the strategy's job: attribute-based instance type selection does not pick the capacity pools from which to provision the fleet; that's the job of the allocation strategies. What it does do is insert a filter in front of them. The provisioning order is four steps - identify the instance types that have the specified attributes, use price protection to determine which instance types to exclude, determine the capacity pools, then apply the allocation strategy - so price protection shrinks the candidate set before the strategy ever sees it, and price protection is enabled by default with an On-Demand threshold of 20% over the cheapest match. Two things it takes away. Only three Spot allocation strategies are supported, so diversified and capacity-optimized-prioritized from #140 are gone, and On-Demand supports only lowest price. And when you specify instance attributes as overrides you can't also specify weights or priorities.</p>
+      <div class="post-info">
+        <span>Dec 12, 2026</span>
+        <span class="post-info-dot"></span>
+        <span>15 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 12 December 2026.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="aws-architecture-attribute-based-instance-type-selection" data-topics="AWS,Architecture,AWS Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official AWS Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      Post #140 ended on the constraint that makes the allocation strategy good or useless: how many pools
+      it gets to choose from. This is the feature that sets that number.
+      <em>&ldquo;As an alternative to manually specifying the instance types, you can specify the attributes
+      that an instance must have, and Amazon EC2 will identify all the instance types with those
+      attributes&rdquo;</em> &mdash; so
+      <em>&ldquo;you replace the list of instance types with a list of instance attributes that your
+      instances require&rdquo;</em>.
+    </p>
+    <p>
+      The first thing to be clear about is the division of labour, because the documentation is clear about
+      it and the feature name is not. Attribute-based selection
+      <em>&ldquo;does not pick the capacity pools from which to provision the fleet; that's the job of the
+      allocation strategies&rdquo;</em>. It populates the shortlist. #140's strategy still chooses from it.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>There is a filter between your requirements and the strategy</strong></div>
+      <div class="challenge-body">
+        <p>
+          The provisioning sequence is four steps, in this order:
+          <em>&ldquo;It identifies the instance types that have the specified attributes&rdquo;</em>, then
+          <em>&ldquo;It uses price protection to determine which instance types to exclude&rdquo;</em>, then
+          <em>&ldquo;It determines the capacity pools from which it will consider launching the instances
+          based on the AWS Regions or Availability Zones that have matching instance types&rdquo;</em>, and
+          only then
+          <em>&ldquo;It applies the specified allocation strategy to determine from which capacity pools to
+          launch the instances&rdquo;</em>.
+        </p>
+        <p>
+          Price protection is step two. The pools your allocation strategy evaluates in step four are the
+          ones that survived it. So the capacity-first filtering that #140 praised in
+          <code>price-capacity-optimized</code> is operating on a set that has already been narrowed on
+          price &mdash; and narrowed by a default you probably did not set, because
+          <em>&ldquo;When you create a fleet with attribute-based instance type selection, price protection
+          is enabled by default.&rdquo;</em>
+        </p>
+        <p>
+          That is not a bug and the purpose is sound:
+          <em>&ldquo;Price protection is a feature that prevents your EC2 Fleet or Spot Fleet from using
+          instance types that you would consider too expensive even if they happen to fit the attributes
+          that you specified.&rdquo;</em> Asking for "8 vCPUs" without a price bound would match some very
+          expensive ways of getting 8 vCPUs. But if you adopt attribute-based selection to widen your pool
+          count, a filter you did not configure is narrowing it again.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>Two of #140's five strategies stop being available</strong></div>
+      <div class="challenge-body">
+        <p>
+          Post #140 laid out five Spot allocation strategies. Attribute-based selection supports three of
+          them &mdash; price capacity optimized, capacity optimized,
+          <em>&ldquo;and lowest price allocation strategies&rdquo;</em> &mdash; which means
+          <code>diversified</code> and <code>capacity-optimized-prioritized</code> are not on the list.
+        </p>
+        <p>
+          That is a real trade. <code>diversified</code> was #140's answer for a large or long-running
+          fleet, and it is the one strategy whose entire purpose is spreading across many pools &mdash;
+          exactly what attribute-based selection gives you more of. You can have the wide pool set or the
+          strategy designed to spread across it, not both.
+        </p>
+        <p>
+          On the other side, attribute-based selection
+          <em>&ldquo;supports the lowest price allocation strategy&rdquo;</em> for On-Demand, and only that
+          one. So #140's finding about Spot priorities leaking into On-Demand cannot arise here, because
+          <code>prioritized</code> is unavailable &mdash; and the considerations say so from the other
+          direction too:
+          <em>&ldquo;When using the CLI, when you specify instance attributes as overrides, you can't also
+          specify weights or priorities.&rdquo;</em>
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>The price baseline is found by a generation preference, not by price alone</strong></div>
+      <div class="challenge-body">
+        <p>
+          The threshold is a percentage over "the cheapest matching instance type", and how that instance is
+          found is the part worth knowing.
+          <em>&ldquo;It first looks at the current generation C, M, or R instance types that match your
+          attributes&rdquo;</em>, and only if nothing matches does it widen &mdash; to any current
+          generation, and then
+          <em>&ldquo;If there is no match, it then looks at any previous generation instance types that
+          match your attributes, and identifies the lowest priced instance type.&rdquo;</em>
+        </p>
+        <p>
+          So the baseline is the cheapest C, M or R current-generation match when one exists, not the
+          cheapest match overall. If a cheaper previous-generation or specialised instance type also fits
+          your attributes, it does not set the baseline &mdash; it is measured against a baseline drawn from
+          the general-purpose families.
+        </p>
+        <p>
+          The On-Demand default and its arithmetic are both published:
+          <em>&ldquo;then a default value of 20 is used to calculate a price protection threshold of 20%
+          higher than the identified price&rdquo;</em>, with a worked example at a different percentage
+          &mdash; <em>&ldquo;0.4271 * 1.25 = 0.533875&rdquo;</em>. Everything above that line is excluded
+          before your strategy runs.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <img src="/blog/assets/diagrams/arch-141-attribute-based-selection.svg" alt="Diagram: how attribute-based instance type selection builds the candidate set that an allocation strategy then chooses from, and the two filters in between. As an alternative to manually specifying the instance types, you can specify the attributes that an instance must have, and Amazon EC2 will identify all the instance types with those attributes, so you replace the list of instance types with a list of instance attributes that your instances require. Attributes include vCPU count, memory in GiB, local storage as EBS or instance store, and burstable performance meaning whether to use the T instance family. The division of labour is explicit: attribute-based instance type selection does not pick the capacity pools from which to provision the fleet; that is the job of the allocation strategies. Provisioning happens in four ordered steps. First, it identifies the instance types that have the specified attributes. Second, it uses price protection to determine which instance types to exclude. Third, it determines the capacity pools from which it will consider launching the instances based on the AWS Regions or Availability Zones that have matching instance types. Fourth, it applies the specified allocation strategy to determine from which capacity pools to launch the instances. Price protection is therefore step two, before the strategy in step four ever sees the set. Price protection is a feature that prevents your EC2 Fleet or Spot Fleet from using instance types that you would consider too expensive even if they happen to fit the attributes that you specified, and when you create a fleet with attribute-based instance type selection, price protection is enabled by default. The baseline is found by a generation preference rather than by price alone: it first looks at the current generation C, M, or R instance types that match your attributes, then any current generation, and if there is no match it then looks at any previous generation instance types that match your attributes and identifies the lowest priced instance type. For On-Demand, if you do not specify the parameter then a default value of 20 is used to calculate a price protection threshold of 20 percent higher than the identified price, with a worked example of 0.4271 multiplied by 1.25 equals 0.533875. For Spot, by default Amazon EC2 will automatically apply optimal Spot Instance price protection to consistently select from a wide range of instance types, and letting Amazon EC2 do it for you can improve the likelihood that your Spot capacity is fulfilled; of the two manual parameters AWS says of the one expressed as a percentage over the lowest priced Spot instance type that we do not recommend using this parameter because Spot prices can fluctuate. To indicate no price protection threshold, you specify a high percentage value, such as 999999. Performance protection is a second optional filter: it is a feature that ensures your EC2 Fleet or Spot Fleet uses instance types that are similar to or exceed a specified performance baseline, and instance types that fall below the performance baseline are automatically excluded from selection, even if they match your other specified attributes, although there is no guarantee that the selected instance types will always exceed the baseline for every application. Currently, this feature only supports CPU performance as a baseline performance factor, and instance families with the same CPU processors lead to the same filtering results, even if their network or disk performance differs, so specifying either c6in or c6i as the baseline reference would produce identical performance-based filtering results because both instance families use the same CPU processor. Several families cannot be used as a baseline, and if you specify an unsupported instance family as a value for baseline performance, the API returns an empty response for GetInstanceTypesFromInstanceRequirements and an exception for the fleet creation and modification calls. What you give up: of the five Spot allocation strategies in post 140, attribute-based selection supports price capacity optimized, capacity optimized, and lowest price allocation strategies only, so diversified and capacity optimized prioritized are unavailable; for On-Demand it supports the lowest price allocation strategy only; you can specify either instance types or instance attributes in an EC2 Fleet or Spot Fleet, but not both at the same time; when using the CLI, when you specify instance attributes as overrides, you cannot also specify weights or priorities; and you can specify a maximum of four InstanceRequirements structures in a request configuration. The benefit on the other side is that your fleet can use newer generation instance types as they are released. If there is no capacity for the instance types with the specified instance attributes, no instances can be launched, and the fleet returns an error. Finally, it is not possible to create an EC2 Fleet using the Amazon EC2 console.">
+
+    <h3>Spot price protection is automatic, and AWS asks you to leave it alone</h3>
+    <p>
+      The Spot side is handled differently from On-Demand, and the recommendation is unusually plain:
+      <em>&ldquo;By default, Amazon EC2 will automatically apply optimal Spot Instance price protection to
+      consistently select from a wide range of instance types&rdquo;</em>, and
+      <em>&ldquo;letting Amazon EC2 do it for you can improve the likelihood that your Spot capacity is
+      fulfilled&rdquo;</em>.
+    </p>
+    <p>
+      There are two manual parameters if you insist, and AWS ranks them. The one expressed as a percentage
+      of the lowest-priced On-Demand type is the recommended of the two. The one expressed as a percentage
+      over the lowest-priced Spot type gets a warning:
+      <em>&ldquo;We do not recommend using this parameter because Spot prices can fluctuate&rdquo;</em>
+      &mdash; because a threshold anchored to a moving number moves with it.
+    </p>
+    <p>
+      That is the third "do not use this parameter" in four posts, after
+      <code>lowest-price</code> in #138 and #140. The pattern worth internalising is that the Spot APIs
+      carry a layer of options that predate the current advice, and the documentation marks them rather
+      than removing them.
+    </p>
+
+    <h3>Turning price protection off is a number, not a flag</h3>
+    <p>
+      There is no boolean.
+      <em>&ldquo;To indicate no price protection threshold, specify a high percentage value, such
+      as&rdquo;</em> <code>999999</code>.
+    </p>
+    <p>
+      Worth knowing for two reasons. If you are reading someone else's fleet definition, a six-figure
+      percentage is not a mistake &mdash; it is the documented way to disable the filter. And if you want it
+      off, there is no self-documenting way to say so; the configuration will always look like a very
+      generous threshold rather than an explicit decision, so the comment beside it is doing real work.
+    </p>
+
+    <h3>Performance protection is a second filter, and it only sees CPUs</h3>
+    <p>
+      <em>&ldquo;Performance protection is a feature that ensures your EC2 Fleet or Spot Fleet uses instance
+      types that are similar to or exceed a specified performance baseline&rdquo;</em>, expressed by naming
+      an instance family as the reference. Its effect is exclusion:
+      <em>&ldquo;Instance types that fall below the performance baseline are automatically excluded from
+      selection, even if they match your other specified attributes.&rdquo;</em>
+    </p>
+    <p>
+      The scope is narrower than "performance" suggests, and AWS says so twice.
+      <em>&ldquo;Currently, this feature only supports CPU performance as a baseline performance
+      factor&rdquo;</em>, and the consequence is counter-intuitive:
+      <em>&ldquo;Instance families with the same CPU processors lead to the same filtering results, even if
+      their network or disk performance differs&rdquo;</em> &mdash; so naming either
+      <code>c6in</code> or <code>c6i</code>
+      <em>&ldquo;would produce identical performance-based filtering results because both instance families
+      use the same CPU processor&rdquo;</em>.
+    </p>
+    <p>
+      Which means you cannot use this to express a network requirement by naming a network-optimised family.
+      The <code>n</code> in <code>c6in</code> is invisible to the filter. If network throughput matters,
+      that belongs in the attributes, not in the performance baseline.
+    </p>
+    <p>
+      And the honesty at the end of the description is worth quoting because it is the sort of thing usually
+      left out:
+      <em>&ldquo;there is no guarantee that the selected instance types will always exceed the baseline for
+      every application.&rdquo;</em> A CPU-model comparison is a proxy for your application's performance,
+      not a measurement of it.
+    </p>
+
+    <h3>An unsupported baseline family fails two different ways</h3>
+    <p>
+      Several families cannot serve as a reference &mdash; the Mac families, T1, C1, the U high-memory
+      families, G3, P3dn, P4d, P5 and Hpc7g among them. Naming one does not warn you consistently:
+      <em>&ldquo;If you specify an unsupported instance family as a value for baseline performance, the API
+      returns an empty response for GetInstanceTypesFromInstanceRequirements&rdquo;</em> and an exception for
+      the fleet create and modify calls.
+    </p>
+    <p>
+      So the preview call that exists to tell you what your attributes match answers "nothing" rather than
+      "you cannot use that family", while the create call raises an error. If you are testing attributes
+      with the preview API and get an empty list, an unsupported baseline family is worth ruling out before
+      you start loosening your requirements.
+    </p>
+
+    <h3>The other constraints, and the benefit that pays for them</h3>
+    <p>
+      Three limits shape how you write the configuration.
+      <em>&ldquo;You can specify either instance types or instance attributes in an EC2 Fleet or Spot Fleet,
+      but not both at the same time&rdquo;</em>;
+      <em>&ldquo;When using the CLI, when you specify instance attributes as overrides, you can't also
+      specify weights or priorities&rdquo;</em>; and
+      <em>&ldquo;You can specify a maximum of four&rdquo;</em> <code>InstanceRequirements</code> structures
+      in a request configuration. Four is the ceiling on how many distinct requirement shapes one fleet can
+      express &mdash; enough for an x86 and an Arm variant with a couple of alternatives, not enough to
+      enumerate a catalogue.
+    </p>
+    <p>
+      The benefit on the other side of all this is the one that compounds over time:
+      <em>&ldquo;your fleet can use newer generation instance types as they're released&rdquo;</em>. A fleet
+      defined by requirements picks up next year's families without an edit, which is the opposite of a
+      hard-coded list that silently ages.
+    </p>
+    <p>
+      And the failure mode is a clean one rather than a silent degradation:
+      <em>&ldquo;If there is no capacity for the instance types with the specified instance attributes, no
+      instances can be launched, and the fleet returns an error.&rdquo;</em>
+    </p>
+
+    <h3>There is no console path for an EC2 Fleet at all</h3>
+    <p>
+      Carrying forward #138's console-and-CLI inversion:
+      <em>&ldquo;It is not possible to create an EC2 Fleet using the Amazon EC2 console.&rdquo;</em> Which
+      means every EC2 Fleet using attribute-based selection was defined as code, by someone who had to look
+      up these parameters &mdash; and inherited the price protection default whether or not they read that
+      far.
+    </p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <h3>Separating "which types qualify" from "which pool to use" is the right seam</h3>
+    <p>
+      The sentence that attribute-based selection does not pick pools reads like a disclaimer and is
+      actually the design. Requirements are a property of your workload; pool choice is a property of the
+      market at this instant. Those change on completely different timescales, and binding them into one
+      feature would have produced something that needed re-tuning whenever either moved.
+    </p>
+    <p>
+      It also means the two features compose predictably. Widening attributes increases the pool count;
+      #140's strategy then does the same job it always did, with more to work with. You can reason about
+      each half separately, which is rare enough to be worth noticing.
+    </p>
+
+    <h3>Price protection on by default is the correct default for this feature specifically</h3>
+    <p>
+      Defaulting a filter on is normally the wrong instinct. Here it is right, because the feature's whole
+      premise is that you stopped naming instance types. Having handed EC2 an open-ended question, a bound
+      on the answer is the conservative reading of your intent &mdash; and the alternative default, no
+      bound, would mean a loose attribute set could be satisfied by something extravagant that technically
+      qualified.
+    </p>
+    <p>
+      The cost is the one in challenge 1: it is invisible unless you read the page, and it narrows exactly
+      what you adopted the feature to widen. Which makes it a thing to set deliberately rather than a thing
+      to leave alone.
+    </p>
+
+    <h3>Dropping <code>diversified</code> is a consequence rather than an omission</h3>
+    <p>
+      It would be easy to read the three supported strategies as an incomplete implementation. A more likely
+      reading is that the two excluded strategies both depend on a stable, enumerated pool list:
+      <code>diversified</code> divides target capacity evenly across known pools, and
+      <code>capacity-optimized-prioritized</code> needs an order over named instance types. Attribute-based
+      selection produces a set that changes as new families ship, which is incompatible with both.
+      That is an inference on my part and the documentation does not explain the exclusion, so treat it as a
+      plausible reason rather than the stated one &mdash; but the constraint itself is published and worth
+      planning around either way.
+    </p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <h3>What you gain and what you give up</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Naming instance types</th><th>Naming attributes</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>One launch template override per type</td>
+            <td>One requirements block, up to four</td>
+          </tr>
+          <tr>
+            <td>The pool set is exactly what you listed</td>
+            <td>The pool set grows as new families ship</td>
+          </tr>
+          <tr>
+            <td>No price filter unless you add one</td>
+            <td>Price protection on by default</td>
+          </tr>
+          <tr>
+            <td>All five Spot allocation strategies</td>
+            <td>Three &mdash; no <code>diversified</code>, no <code>capacity-optimized-prioritized</code></td>
+          </tr>
+          <tr>
+            <td>On-Demand <code>lowest-price</code> or <code>prioritized</code></td>
+            <td>On-Demand <code>lowest-price</code> only</td>
+          </tr>
+          <tr>
+            <td>Weights and priorities available</td>
+            <td>Neither, when attributes are overrides</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Adopting attribute-based selection</td>
+            <td>Set the price protection values explicitly</td>
+            <td>It is on by default and narrows what you adopted the feature to widen</td>
+          </tr>
+          <tr>
+            <td>Spot price protection</td>
+            <td>Leave it automatic</td>
+            <td>AWS says letting EC2 do it improves the chance capacity is fulfilled</td>
+          </tr>
+          <tr>
+            <td>If you must set Spot price protection by hand</td>
+            <td>Use the percentage-of-On-Demand parameter</td>
+            <td>AWS advises against the percentage-over-Spot one, since Spot prices move</td>
+          </tr>
+          <tr>
+            <td>Wanting no price filter at all</td>
+            <td><code>999999</code>, with a comment</td>
+            <td>There is no flag, and the number does not explain itself</td>
+          </tr>
+          <tr>
+            <td>Needing <code>diversified</code></td>
+            <td>Keep naming instance types</td>
+            <td>It is not supported with attribute-based selection</td>
+          </tr>
+          <tr>
+            <td>Expressing a network requirement</td>
+            <td>Put it in the attributes, not the performance baseline</td>
+            <td>The baseline only compares CPUs, so <code>c6in</code> and <code>c6i</code> filter identically</td>
+          </tr>
+          <tr>
+            <td>An empty result from the preview API</td>
+            <td>Check for an unsupported baseline family first</td>
+            <td>That failure returns an empty response rather than an error</td>
+          </tr>
+          <tr>
+            <td>More than four requirement shapes</td>
+            <td>Split the fleet</td>
+            <td>Four <code>InstanceRequirements</code> structures is the ceiling</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running</h3>
+    <ul>
+      <li>
+        Every fleet using attribute-based selection, for an explicit price protection setting. The default
+        is active and the pool count you think you have is smaller than you think.
+      </li>
+      <li>
+        Any performance baseline naming a network-optimised family, which is filtering on the CPU alone.
+      </li>
+      <li>
+        Whether the allocation strategy on those fleets is one of the three supported &mdash; and if the
+        configuration names <code>diversified</code>, what it actually resolved to.
+      </li>
+      <li>
+        Fleets with a <code>999999</code> threshold, so that the choice is recorded somewhere a reader will
+        find it.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Eight posts on capacity, and the pattern across the last four is that every layer has a default which
+      AWS documents and advises against, or a filter nobody asked for. #138's CLI default allocation
+      strategy. #139's two opt-in switches invisible from their names. #140's price input missing a real
+      surcharge. And here, a price filter that runs before the strategy you chose, enabled unless you
+      say otherwise.
+    </p>
+    <p>
+      None of that is hidden. All of it is on the page, stated plainly, usually with the reason attached.
+      What it means practically is that a fleet assembled from the obvious parameters is not a fleet
+      assembled from the recommended ones, and the gap between those two is where the last four posts have
+      all lived.
+    </p>
+    <p>
+      The finding I would act on is the one-line version of challenge 1: if you adopted attribute-based
+      selection to give the allocation strategy more pools to choose from, read your price protection
+      setting, because something is already taking pools away before the strategy runs.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Reliability &mdash; the <code>GetInstanceTypesFromInstanceRequirements</code> preview API: how to see the pool set your attributes actually produce before a fleet depends on it, and why the list it returns is not the list you will launch into.</p>
+    </div>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official AWS Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-attribute-based-instance-type-selection.html" target="_blank" rel="noopener">Specify attributes for instance type selection for EC2 Fleet or Spot Fleet &#8212; that attributes replace a list of instance types and that EC2 identifies all matching types, that the feature does not pick capacity pools because that is the allocation strategies' job, the four ordered provisioning steps with price protection as the second, that price protection is enabled by default and what it prevents, the three-tier generation search that identifies the baseline price, the On-Demand default of 20% and its worked arithmetic, that Spot price protection is applied automatically and that letting EC2 do it improves fulfilment likelihood, the recommendation against the percentage-over-lowest-Spot-price parameter, the 999999 value that indicates no threshold, what performance protection excludes and that it supports only CPU as a factor with identical filtering for families sharing a processor, the unsupported baseline families and the empty response they produce from the preview API, that instance types and attributes are mutually exclusive, that attributes as overrides preclude weights and priorities, the four-structure maximum, the three supported Spot allocation strategies and the single supported On-Demand one, the future-proofing benefit, the hard error when no capacity matches, and that an EC2 Fleet cannot be created in the console</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-allocation-strategy.html" target="_blank" rel="noopener">Use allocation strategies to determine how EC2 Fleet or Spot Fleet fulfills Spot and On-Demand capacity &#8212; further reading, the five strategies and the two-stage behaviour of price capacity optimized, covered in post #140; no claims in this post are drawn from it</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_InstanceRequirements.html" target="_blank" rel="noopener">InstanceRequirements &#8212; further reading, the full attribute list and each attribute's default, referenced from the user guide; no claims in this post are drawn from it</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/azure-architecture-zonal-zone-redundant-and-regional-deployments/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">Azure Architecture Series #120 — Zonal, Zone-Redundant and Regional Deployments</span></a><a href="/blog/aws-daily-intelligence-rds-cross-region-backup-additional-volumes/" class="post-nav-link next"><span class="post-nav-dir">Next →</span><span class="post-nav-title">AWS Daily Intelligence #102 - All commercial Regions, one destination each</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/aws-architecture-attribute-based-instance-type-selection/';
+      this.page.identifier = 'aws-architecture-attribute-based-instance-type-selection';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=b9d3188d"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>

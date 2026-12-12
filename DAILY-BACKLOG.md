@@ -1988,6 +1988,32 @@ does not quantify.
 | --- | --- | --- | --- | --- |
 | Advanced Rust Driver Wrapper GA - faster switchover and failover, Secrets Manager and IAM auth, Apache 2.0 | RDS, Aurora | #101 | Medium | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-rust-driver-wrapper-ga/) |
 
+## 12 December 2026 - RDS cross-Region backups on additional volumes, covered by post #102
+
+Picked from the 11 December feed on Jay's instruction. Weekly Intelligence #19
+also published today, covering the 7-11 December window: 56 announcements, five
+dailies (#98-#102) drawn from it, one per day. Feed audit clean - all 19 sources
+alive, What's New reaching back to 1 December against a window starting the 7th.
+
+The announcement closes a real gap: additional storage volumes, which take an
+instance to 256 TiB, previously disqualified it from cross-Region automated
+backups, so the databases most needing DR were the ones that could not have it.
+
+Three constraints come from the user guide rather than the announcement, and the
+first is the finding. "All commercial AWS Regions ... where cross-Region
+automated backup is supported" sounds like breadth; the pairing matrix shows many
+source Regions with exactly one destination - Milan to Frankfurt, UAE to
+Frankfurt, Tel Aviv to Ireland, Calgary to Canada Central. Availability means the
+feature exists, not that you choose where the copy lands. Second, snapshot copy
+charges apply to the transfer and standard storage charges apply at the
+destination, which at 256 TiB is the deciding number and is absent from the
+announcement. Third, it is unsupported on Multi-AZ DB clusters while supported on
+Multi-AZ DB instance deployments - one word apart.
+
+| Item | Service | Status | Importance | Link |
+| --- | --- | --- | --- | --- |
+| Cross-Region automated backups for instances on additional storage volumes, up to 256 TiB | RDS SQL Server, RDS Oracle | #102 | Med-High | [link](https://aws.amazon.com/about-aws/whats-new/2026/12/amazon-rds-additional-storage-volumes-cross-region-automated-backup/) |
+
 ## Standing candidates
 
 Items held here deliberately, independent of the daily cycle. Useful when a
