@@ -200,6 +200,16 @@ CHECKS = [
     # shipped to this live site in one day and was found by a person reading
     # the page rather than by any of the checks above -- all of which passed.
     ("check_reader_facing.py",   True,  False, False, False),
+    # The head is the half of a page no reader looks at and every
+    # share, search result and browser tab depends on. Eleven pages
+    # served with no og block, no canonical, no feed links and no
+    # favicon because one description substitution used ".*?" with
+    # re.S against a self-closing tag and ran to the next '">' in
+    # the head. Nothing reported it: re.sub returns the string
+    # unchanged on no match, and a head missing tags renders
+    # perfectly. Blocking, and it reads the BUILT pages, so a
+    # builder that writes its own head still has to carry them.
+    ("check_head_meta.py",      True,  False, False, False),
     # Screenshots are numbered in capture order, so inside "How We Built It"
     # they must ascend -- a lower number after a higher one is a picture of
     # live state sitting above the step that creates it. Week 18 shipped that
