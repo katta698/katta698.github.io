@@ -868,6 +868,11 @@ def build():
          "answer for it when the number is wrong.</p>",
          "</div>", "</header>",
          '<main class="dt-wrap">']
+    with open(os.path.join(ROOT, "scripts", "database_playground.html"), encoding="utf-8") as lab:
+        from verify_database import summary as duck_summary, engine_labels
+        b.append(lab.read().replace("__DUCK_CHECK__", duck_summary())
+                 .replace("__ENGINE_LABELS__", json.dumps(engine_labels())))
+
 
     b.append('<p class="dt-sub">Six stages of that work, measured against '
              "what the three clouds actually shipped over the last %d days. "
@@ -1389,6 +1394,8 @@ def build():
                         '</span></td><td class="dt-num">&mdash;</td>'
                         "<td>%s</td></tr>"
                         % (esc(g["vendor"]), esc(g["why"])))
+        if healthy + quiet + broken != len(srcs):
+            raise ValueError("Engine feed counts do not reconcile")
         b.append(fold("Can you trust this page"))
         b.append('<p class="dt-note">%d feeds behind the engine table: '
                  "<b>%d answering with recent releases</b>, %d answering but "
@@ -1397,7 +1404,7 @@ def build():
                  "broken one look identical in a count, so they are named "
                  "separately here rather than both arriving as a smaller "
                  "number somewhere above.</p>"
-                 % (len(srcs), healthy, quiet, broken, QUIET_DAYS,
+                 % (len(srcs), healthy, quiet, QUIET_DAYS, broken,
                     len(rel.get("no_feed") or [])))
         b.append('<div class="dt-scroll"><table class="dt-tbl"><thead><tr>'
                  "<th>Source</th><th>State</th><th>Held</th><th>What that "
