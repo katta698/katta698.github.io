@@ -2675,7 +2675,12 @@ def build_index_page(posts, page_posts=None, page=1, total_pages=1):
     # pill tints carried becomes two optgroups, which says it in words rather
     # than colour and survives a reader who cannot separate the tints.
     def _is_series(name):
-        return bool(cloud_class([name])) or name in SERIES_LABELS
+        # cloud_class returns a class for BOTH kinds -- " cloud cloud-aws" for
+        # a series, " topic topic-aws" for a tag -- so truthiness says only
+        # "it has an accent", not which. Testing it put all twenty categories
+        # under Series and left Topics empty, which is the opposite of the
+        # split this control exists to show.
+        return " cloud" in cloud_class([name]) or name in SERIES_LABELS
 
     def _opt(c):
         return ('<option value="%s">%s (%d)</option>'
