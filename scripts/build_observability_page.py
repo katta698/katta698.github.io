@@ -246,9 +246,12 @@ def build():
     import page_head as ph
     head = ph.set_head_meta(
         head,
-        "Observability Playground | Jayanth Katta",
-        "Replay a slow checkout, investigate Kubernetes restarts, database "
-        "connections and disk alerts, and compare simulated responses.",
+        "Observability, measured &mdash; collect, store, see, unify, "
+        "respond | Jayanth Katta",
+        "Five stages of the observability loop, what AWS, Azure and Google "
+        "Cloud actually shipped into each one over a year, and how many of "
+        "the agents they announced are trusted to act. Counted from the "
+        "vendors&rsquo; own feeds.",
         "/observability/")
     head = head.replace("__JSV__", JS_VERSION)
     head = head.replace("__RESERVE_WIDE__", "0").replace("__RESERVE__", "0")
