@@ -870,7 +870,10 @@ def build():
          '<main class="dt-wrap">']
     with open(os.path.join(ROOT, "scripts", "database_playground.html"), encoding="utf-8") as lab:
         from verify_database import summary as duck_summary, engine_labels
-        b.append(lab.read().replace("__DUCK_CHECK__", duck_summary())
+        with open(os.path.join(ROOT, "scripts", "database_comparisons.html"), encoding="utf-8") as notes:
+            marker = "<details><summary>Would a real"
+            content = lab.read().replace(marker, notes.read() + marker, 1)
+        b.append(content.replace("__DUCK_CHECK__", duck_summary())
                  .replace("__ENGINE_LABELS__", json.dumps(engine_labels())))
 
 
