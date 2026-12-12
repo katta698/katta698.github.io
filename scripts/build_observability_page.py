@@ -157,7 +157,8 @@ def agent_gap(items, today):
 
 
 CSS = """<style>
-.ob-wrap { max-width: 780px; margin: 0 auto; padding: 0 20px 72px; }
+.ob-wrap { max-width: 780px; margin: 0 auto; padding: 4rem 20px 72px; }
+@media(max-width:640px){.ob-wrap{padding-top:2.5rem}}
 .ob-sub { font-size: 14.5px; line-height: 1.7; color: var(--text-muted);
   margin: 0 0 22px; max-width: 64ch; }
 .ob-hero { border: 1px solid var(--border); border-left: 3px solid var(--accent);
@@ -248,10 +249,8 @@ def build():
         head,
         "Observability, measured &mdash; collect, store, see, unify, "
         "respond | Jayanth Katta",
-        "Five stages of the observability loop, what AWS, Azure and Google "
-        "Cloud actually shipped into each one over a year, and how many of "
-        "the agents they announced are trusted to act. Counted from the "
-        "vendors&rsquo; own feeds.",
+        "Explore cloud observability, telemetry and AI-driven operations "
+        "through 365 days of AWS, Azure and Google Cloud announcements.",
         "/observability/")
     head = head.replace("__JSV__", JS_VERSION)
     head = head.replace("__RESERVE_WIDE__", "0").replace("__RESERVE__", "0")
@@ -269,15 +268,17 @@ def build():
                       'aria-current="page">Observability</a>')
 
     b = [head, CSS, "</head>", "<body>", nav, '<main class="ob-wrap">']
-    b.append('<p class="eyebrow" style="margin-top:26px"><span class="label">'
+    b.append('<p class="eyebrow" style="margin-top:0"><span class="label">'
              "Observability</span></p>")
     with io.open(os.path.join(ROOT, "scripts", "observability_playground.html"),
                  encoding="utf-8") as playground:
         b.append(playground.read())
-    b.append('<p class="ob-sub">Five stages of the observability loop, '
-             "measured against what the three clouds actually shipped over "
-             "the last %d days. The last stage is the new one: software that "
-             "does not just tell you, but acts.</p>" % WINDOW_DAYS)
+    b.append('<h2 class="ob-h">From observability to autonomous operations</h2>')
+    b.append('<p class="ob-sub">From collecting telemetry to automated '
+             "remediation, explore five stages of observability through what "
+             "AWS, Azure and Google Cloud shipped over the last %d days "
+             "&mdash; and how far their AI agents are trusted to act.</p>"
+             % WINDOW_DAYS)
 
     # ---- the finding ----------------------------------------------------
     ratio = (announced / float(acting)) if acting else 0

@@ -208,10 +208,10 @@ PAGE = """<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>What's new in the cloud &mdash; AWS, Azure and Google Cloud | Jayanth Katta</title>
-<meta name="description" content="Every AWS, Azure and Google Cloud announcement, filterable by service and date. Built from the vendors' own feeds, with a link to every original."/>
+<meta name="description" content="Browse AWS, Azure and Google Cloud announcements by service and date, with links to original releases and historical trends."/>
 <meta property="og:type" content="website"/>
 <meta property="og:title" content="What's new in the cloud &mdash; AWS, Azure and Google Cloud"/>
-<meta property="og:description" content="Every announcement from all three clouds, filterable by service and date, each linked to the vendor's own page."/>
+<meta property="og:description" content="Browse AWS, Azure and Google Cloud announcements by service and date, with links to original releases and historical trends."/>
 <meta property="og:url" content="https://jayanthkatta.com/intelligence/whats-new/"/>
 <meta property="og:image" content="https://jayanthkatta.com/blog/assets/intelligence-card.png"/>
 <meta name="twitter:card" content="summary_large_image"/>
@@ -985,7 +985,7 @@ a:active,button:active{opacity:.72}
   <div class="hero-overlay"></div>
   <div class="inner">
     <p class="eyebrow"><span class="live" aria-hidden="true"></span><span class="label">What's new</span></p>
-    <h1>Every announcement from all three clouds</h1>
+    <h1>What's new across AWS, Azure and Google Cloud</h1>
     <div class="tally">
       <span class="n" id="news-count" data-n="__COUNT__">__COUNT_FMT__</span>
       <span class="of">announcements from AWS, Azure and Google Cloud</span>
@@ -1983,11 +1983,11 @@ def build():
     # against the store, so it is load-bearing and must keep shipping.
     # The count moved into its own element above this, so the sentence no
     # longer opens with it.
-    lede = ("Filterable by service and date. Each one links to the vendor's "
-            "own page &mdash; nothing here is summarised or rewritten. Filter to "
-            "a service and you also get the shape of its year, and a button that "
-            "copies the whole run as a prompt for whichever AI assistant you "
-            "already use.")
+    lede = ("Explore cloud announcements directly from AWS, Azure and "
+            "Google Cloud. Filter by service and date, follow the original "
+            "release, and see how each service has evolved over time. There "
+            "is also a button that copies the whole run as a prompt for "
+            "whichever AI assistant you already use.")
 
     note = ("Built from the three clouds' own release feeds, not from a summary "
             "of them. Coverage begins %s for AWS, %s for Azure and %s for Google "
