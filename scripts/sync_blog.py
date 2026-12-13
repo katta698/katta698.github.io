@@ -3579,7 +3579,7 @@ def build_index_page(posts, page_posts=None, page=1, total_pages=1):
         "Explore cloud architecture, weekly labs, Terraform, Kubernetes, "
         "observability and platform engineering across AWS, Azure and "
         "Google Cloud.",
-        f"{BLOG_URL}/"
+        f"{SITE_URL}{page_href(page)}"
     )}
 <body>
 <!-- The remembered theme, applied before anything is painted.

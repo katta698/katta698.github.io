@@ -78,14 +78,6 @@ KNOWN = [
     (re.compile(r"blog[\\/]azure-architecture-[^\\/]+[\\/]index\.html$"),
      ("no meta description", "no og:description")),
 
-    # The 27 paginated pages all claim /blog/ as their canonical, because
-    # they are built from the index's head and it was never re-pointed.
-    # Google's current guidance is a self-referencing canonical on each page
-    # of a series; pointing page 2 at page 1 asks it to drop page 2. Fixing
-    # it is a sync_blog.py change and a full rebuild, so it is its own job.
-    (re.compile(r"blog[\\/]page[\\/]\d+[\\/]index\.html$"),
-     ("a borrowed head was not re-pointed",)),
-
     # Two stale copies of the connect page, dated 22 November, sitting in the
     # published tree and serving to anyone who finds them. They are backups,
     # not pages. They want deleting or moving out of the site, which is a
