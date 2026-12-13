@@ -1166,6 +1166,7 @@ def incident_card(cloud, i):
 PAGE = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#1D2322"/>
 <title>Cloud status &mdash; AWS, Azure and Google Cloud | Jayanth Katta</title>
 <meta name="description" content="Live incident status for AWS, Azure and Google Cloud, read from each vendor&rsquo;s own status feed, with the time each source was last checked."/>
 <link rel="canonical" href="https://jayanthkatta.com/intelligence/status/"/>
