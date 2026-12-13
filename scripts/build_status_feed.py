@@ -46,6 +46,7 @@ The feed's own `updated` is the newest entry's, not the build time, for the
 same reason.
 """
 import datetime as dt
+from email.utils import parsedate_to_datetime
 import io
 import json
 import os
@@ -87,6 +88,15 @@ def rfc3339(value):
             return dt.datetime.fromtimestamp(int(s), dt.timezone.utc).strftime(
                 "%Y-%m-%dT%H:%M:%SZ")
         except (ValueError, OSError, OverflowError):
+            return None
+    # Azure RSS uses RFC 822 with a UTC suffix, e.g. Sun, 13 Dec 2026 18:00:00 Z.
+    if "," in s:
+        try:
+            instant = parsedate_to_datetime(s)
+            if instant.tzinfo is None:
+                return None
+            return instant.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except (ValueError, TypeError, OverflowError):
             return None
     if len(s) >= 10:
         try:

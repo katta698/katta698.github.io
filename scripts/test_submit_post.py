@@ -61,7 +61,7 @@ class TestQueue(unittest.TestCase):
             (r / name).touch()
         (r / "blog/cards.json").write_text("[]")
         shutil.copy(SCRIPT, r / "scripts")
-        for script in ("build_arch_post", "fix_series_nav"):
+        for script in ("build_arch_post", "fix_series_nav", "check_widget_totals"):
             (r / f"scripts/{script}.py").touch()
         (r / "scripts/prepublish.py").write_text(
             "import sys; sys.exit(int('bad' in sys.argv))"
@@ -80,6 +80,30 @@ Path('blog/cards.json').write_text(json.dumps(cards))
         git(r, "add", ".")
         git(r, "commit", "-m", "baseline")
         git(r, "push", "origin", "main")
+
+    def test_four_independent_clones(self):
+        # No shared .git directory, cache, SQLite queue or lock.
+        root = self.root
+        slugs = ["arch-143-aws", "az-123-azure", "gcp-123-disk", "week-17-lab"]
+        clones = []
+        for slug in slugs:
+            clone = root.parent / slug
+            git(root, "clone", "-q", str(root.parent / "origin"), str(clone))
+            git(clone, "config", "user.name", "Test")
+            git(clone, "config", "user.email", "test@example.org")
+            clones.append(clone)
+
+        def submit(clone):
+            return agent(clone, "submit", article(clone, clone.name))
+
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            for result in pool.map(submit, clones):
+                self.assertIn("published", result)
+        git(root, "fetch", "origin")
+        cards = json.loads(git(root, "show", "origin/main:blog/cards.json"))
+        self.assertCountEqual([c["slug"] for c in cards], slugs)
+        for slug in slugs:
+            self.assertEqual(git(root, "show", f"origin/main:blog/{slug}/index.html"), slug)
 
     def test_parallel(self):
         r = self.root
