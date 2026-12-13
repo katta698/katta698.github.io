@@ -218,7 +218,7 @@ PAGE = """<!DOCTYPE html>
 <link rel="canonical" href="https://jayanthkatta.com/intelligence/whats-new/"/>
 <link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
 <link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
-<link rel="icon" href="/favicon-transparent.png" type="image/png">
+<link rel="icon" href="/brand-mark-96.png" type="image/png">
 <link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
 <link rel="manifest" href="/manifest.webmanifest"/>
 <meta name="theme-color" content="#1D2322"/>

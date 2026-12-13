@@ -1182,7 +1182,7 @@ PAGE = """<!DOCTYPE html>
 <link rel="alternate" type="application/atom+xml" title="Cloud incidents &mdash; AWS" href="/intelligence/status/feed-aws.xml"/>
 <link rel="alternate" type="application/atom+xml" title="Cloud incidents &mdash; Azure" href="/intelligence/status/feed-azure.xml"/>
 <link rel="alternate" type="application/atom+xml" title="Cloud incidents &mdash; Google Cloud" href="/intelligence/status/feed-gcp.xml"/>
-<link rel="icon" href="/favicon-transparent.png" type="image/png">
+<link rel="icon" href="/brand-mark-96.png" type="image/png">
 <link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
 <!-- The same request the other Intelligence pages make. This asked for DM
      Sans at 400 and 600 only, and the navigation links are set at 500 --

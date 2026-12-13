@@ -2,7 +2,7 @@
  *
  * GENERATED FILE — do not edit sw.js at the repo root. Edit
  * scripts/sw.template.js and re-run scripts/sync_blog.py, which stamps
- * 3630888f with the same content hash of blog.css that cache-busts
+ * d3b5b0ff with the same content hash of blog.css that cache-busts
  * the stylesheet. A CSS change therefore invalidates the whole cache
  * automatically; there is no version constant anyone has to remember to bump.
  *
@@ -27,8 +27,8 @@
  * the background, bounding staleness to one page load regardless of the token.
  */
 
-const VERSION = '3630888f';
-const JS_VERSION = 'b9d3188d';
+const VERSION = 'd3b5b0ff';
+const JS_VERSION = '0e914123';
 const CACHE = 'jk-site-' + VERSION;
 const OFFLINE_URL = '/offline.html';
 
@@ -53,12 +53,8 @@ const PRECACHE = [
   '/blog/assets/fonts/playfair-latin.woff2',
   '/blog/assets/fonts/dm-mono-400-latin.woff2',
   '/blog/assets/icons/icon-192.png',
-  // The 30px brand mark in the bar. A separate file from the favicon: the
-  // bar used to point at favicon-transparent.png, which is 512x512 and
-  // 398KB, so every page downloaded and decoded a half-megabyte image to
-  // draw a 30-pixel circle.
-  '/brand-mark-96.png',
-  '/favicon-transparent.png'
+  // Shared by the browser tab and navigation bar.
+  '/brand-mark-96.png'
 ];
 
 // Never intercepted, even though they are same-origin.

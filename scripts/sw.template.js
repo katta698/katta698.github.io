@@ -53,12 +53,8 @@ const PRECACHE = [
   '/blog/assets/fonts/playfair-latin.woff2',
   '/blog/assets/fonts/dm-mono-400-latin.woff2',
   '/blog/assets/icons/icon-192.png',
-  // The 30px brand mark in the bar. A separate file from the favicon: the
-  // bar used to point at favicon-transparent.png, which is 512x512 and
-  // 398KB, so every page downloaded and decoded a half-megabyte image to
-  // draw a 30-pixel circle.
-  '/brand-mark-96.png',
-  '/favicon-transparent.png'
+  // Shared by the browser tab and navigation bar.
+  '/brand-mark-96.png'
 ];
 
 // Never intercepted, even though they are same-origin.

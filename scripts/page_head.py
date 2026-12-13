@@ -11,7 +11,7 @@ Every meta tag in that template is self-closing -- content="..."/> -- so
 ".*?" cannot stop at the end of its own tag. With re.S it keeps going to
 the first '">' in the rest of the head, which is the favicon:
 
-    <link rel="icon" href="/favicon-transparent.png" type="image/png">
+    <link rel="icon" href="/brand-mark-96.png" type="image/png">
 
 So the replacement swallowed everything in between. Measured on the built
 pages: five og tags, twitter:card, the canonical, both rel="alternate"
@@ -88,7 +88,7 @@ def canary():
         '<meta name="twitter:card" content="summary_large_image"/>\n'
         '<link rel="canonical" href="https://jayanthkatta.com/x/"/>\n'
         '<link rel="alternate" type="application/rss+xml" href="/r.xml"/>\n'
-        '<link rel="icon" href="/favicon-transparent.png" '
+        '<link rel="icon" href="/brand-mark-96.png" '
         'type="image/png">\n' % SITE)
 
     out = set_head_meta(sample, "New | Jayanth Katta", "new desc", "/new/")

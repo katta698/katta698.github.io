@@ -181,8 +181,17 @@
   var v = document.getElementById('hero-video');
   if (v) {
     var vs = videoSources();
+    // Only select a smaller clip where a matching rendition exists.
+    var mobileClip = vs.themed === '/blog/assets/videos/christmas-18.mp4' &&
+                     window.matchMedia('(max-width: 600px)').matches;
     var triedFallback = false;
     v.addEventListener('error', function () {
+      if (mobileClip) {
+        mobileClip = false;
+        v.src = vs.themed;
+        v.load();
+        return;
+      }
       if (!triedFallback && v.src.indexOf(vs.fallback) === -1) {
         triedFallback = true;
         v.src = vs.fallback;
@@ -207,7 +216,7 @@
     // a new clip cannot end up with someone else's still.
     v.poster = vs.themed.replace('/videos/', '/videos/posters/')
                         .replace('.mp4', '.webp');
-    v.src = vs.themed;
+    v.src = mobileClip ? vs.themed.replace("/videos/", "/videos/mobile/") : vs.themed;
 
     // Coming back to the tab must not need a refresh.
     //

@@ -1939,7 +1939,7 @@ def html_head(title, description, canonical, extra="", og_type="website",
 <meta name="twitter:title" content="{escape(social_title)}"/>
 <meta name="twitter:description" content="{escape(description)}"/>
 <meta name="twitter:image" content="{social_image}"/>
-<link rel="icon" href="/favicon-transparent.png" type="image/png"/>
+<link rel="icon" href="/brand-mark-96.png" type="image/png"/>
 {PWA_HEAD}
 <style>{CRITICAL_CSS}</style>
 <link rel="stylesheet" href="{ASSETS_URL}/blog.css?v={CSS_VERSION}"/>
