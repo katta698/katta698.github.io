@@ -1,5 +1,16 @@
 # Publishing runbook
 
+## Publishing new HTML articles from site worktrees
+
+This section supersedes the manual push instructions below for new HTML
+articles with a unique slug. Keep all editorial, evidence and lab standards.
+When authorized to publish, use `python scripts/submit_post.py submit posts/FILE.html`.
+For review only use `preview`. The worker owns the build, checks, commit and push.
+Do not also run sync, stage generated pages or push HEAD:main for that article.
+Report the request ID and status. Stop on held or paused requests. Consult
+[the queue and rollback guide](docs/ARTICLE_QUEUE.md) for recovery.
+The manual path below remains for other changes and deliberate fallback.
+
 A human runbook for this site. `CLAUDE.md` is written *at* Claude and assumes a
 lot; this is written at you, assumes nothing, and every command in it works with
 no AI involved at all.
@@ -28,22 +39,12 @@ the `posts/` folder and that command turns it into a website.
 
 ## The 60-second version
 
-Writing a post is three steps, always, for every series:
+1. Write a new HTML source in `posts/` with an explicit slug and its diagrams.
+2. Run `python scripts/submit_post.py submit posts/FILE.html` when ready to publish.
+3. Use `python scripts/submit_post.py status` for the receipt. After deployment
+   use `python scripts/submit_post.py verify ID` for the live page and index.
 
-1. **Write one file** into `posts/`. Front matter at the top, HTML body below.
-2. **Build.** Either `sync_blog.py` (most series) or `build_arch_post.py` (the
-   three architecture series). Which one depends only on the filename prefix.
-3. **Check, then commit and push.**
-
-```bash
-python scripts/prepublish.py --series az     # 4 checks; must pass
-python scripts/sync_blog.py                  # rebuild the site
-git add posts/ blog/ index.html resume.html now.html sw.js
-git commit -m "Post title"
-git push origin HEAD:main
-```
-
-Everything after the push is automatic. You are done.
+For manual maintenance and the paused-queue fallback, see below.
 
 ---
 
@@ -272,7 +273,7 @@ python scripts/validate_diagrams.py
 
 ---
 
-## Publishing, step by step
+## Manual fallback, step by step (queue paused)
 
 ### A normal post (Lab, Daily, Weekly, personal)
 
@@ -283,9 +284,9 @@ git pull --rebase
 Write `posts/<name>.html`. Then:
 
 ```bash
-python scripts/prepublish.py
-python scripts/sync_blog.py
-git add posts/ blog/ index.html resume.html now.html sw.js
+python scripts/publish.py FILE-STEM
+git status --short
+# Review and stage the intended source and generated changes individually.
 git commit -m "Post title"
 git push origin HEAD:main
 ```
@@ -298,9 +299,9 @@ Same, with one extra build step, because sync will not build these pages:
 git pull --rebase
 # write posts/az-003-managed-identities.html
 python scripts/build_arch_post.py posts/az-003-managed-identities.html
-python scripts/prepublish.py --series az
-python scripts/sync_blog.py
-git add posts/ blog/ index.html resume.html now.html sw.js
+python scripts/publish.py az-003-managed-identities
+git status --short
+# Review and stage the intended source and generated changes individually.
 git commit -m "Azure Architecture Series #3 — Managed Identities"
 git push origin HEAD:main
 ```
@@ -351,22 +352,12 @@ branch you're on — `git push origin HEAD:main` works from all four.
 exactly this reason. `--skip-freshness-check` exists; reaching for it to get
 past that message is how you lose someone else's post.
 
-### If two of you publish at once
+### If two manual publishers collide
 
-Conflicts on `blog/index.html`, `posts.json`, `rss.xml`, `stats.json`,
-`cards.json` are normal and expected — every publish rewrites all of them.
-**Never hand-merge a generated file.** Instead:
-
-```bash
-git checkout --theirs blog/index.html      # just to clear the markers
-python scripts/sync_blog.py                # regenerate from posts/
-git add blog/ posts/
-git rebase --continue
-```
-
-By that point `posts/` holds both people's work, so the regenerated files are
-correct by construction. Check the filter pill counts include both posts before
-continuing.
+Stop concurrent manual pushes. Preserve the source edits, get the latest main,
+then rebuild the combined source set and run the final checks again. Never
+hand-merge generated indexes or blindly choose one side. The queue does this
+in its own disposable worktree for eligible submissions.
 
 ---
 

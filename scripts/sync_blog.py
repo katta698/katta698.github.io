@@ -775,6 +775,41 @@ _CLOUD_SVC_MEMO = {}
 _CLOUD_SVC_PATTERNS = {}
 
 
+# Optional publisher-local cache for deterministic conversions only. Never cache
+# validation, dates, navigation, rendered pages or network evidence here.
+from functools import lru_cache, wraps
+import bs4
+import zlib
+
+
+@lru_cache(maxsize=1)
+def _cache_version():
+    return hashlib.sha256(Path(__file__).read_bytes()).hexdigest() + sys.version + bs4.__version__
+
+
+def _cached(fn):
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        folder = os.environ.get("JK_BUILD_CACHE")
+        if not folder:
+            return fn(*args, **kwargs)
+        key = json.dumps([_cache_version(), fn.__name__, args, kwargs], ensure_ascii=False)
+        path = Path(folder) / hashlib.sha256(key.encode()).hexdigest()
+        try:
+            return json.loads(zlib.decompress(path.read_bytes()))
+        except (OSError, ValueError, zlib.error):
+            pass
+        value = fn(*args, **kwargs)
+        try:
+            temp = path.with_suffix("."+str(os.getpid()))
+            temp.write_bytes(zlib.compress(json.dumps(value).encode(), 1))
+            temp.replace(path)
+        except OSError:
+            pass  # A read-only or full cache never prevents a build.
+        return value
+    return wrapped
+
+
 def count_cloud_services(text, catalogue):
     """Which catalogue services this text mentions, word-bounded.
 
@@ -882,6 +917,11 @@ SERVICE_SCAN_RE = re.compile(
 
 
 def find_unlisted_services(texts, min_mentions=3):
+    return _unlisted(tuple(texts), min_mentions)
+
+
+@lru_cache(maxsize=2)
+def _unlisted(texts, min_mentions):
     """Report services the posts discuss that KNOWN_SERVICES does not have.
 
     This is the part that means the catalogue never has to be maintained on
@@ -1457,6 +1497,7 @@ def extract_code_text(pre_soup):
     return code_el.get_text()
 
 
+@_cached
 def clean_html(html, title=None):
     soup = BeautifulSoup(html, "html.parser")
     # Standardize the #jk-post theme to the current canonical version, so all
@@ -1638,7 +1679,7 @@ def soup_text(html):
     """
     cached = _TEXT_CACHE.get(html)
     if cached is None:
-        cached = BeautifulSoup(html, "html.parser").get_text()
+        cached = _plain_text(html)
         _TEXT_CACHE[html] = cached
     return cached
 
@@ -1646,10 +1687,16 @@ def soup_text(html):
 _TEXT_CACHE = {}
 
 
+@_cached
+def _plain_text(html):
+    return BeautifulSoup(html, "html.parser").get_text()
+
+
 def reading_time(html):
     return max(1, math.ceil(len(soup_text(html).split()) / 200))
 
 
+@_cached
 def excerpt(html, max_chars=160):
     soup = BeautifulSoup(html, "html.parser")
     for p in soup.find_all("p"):
@@ -1679,6 +1726,7 @@ SUMMARY_STOP_WORDS = {
 }
 
 
+@_cached
 def _summary_sentences(body_html):
     """Return readable prose sentences while ignoring code and page furniture."""
     soup = BeautifulSoup(body_html, "html.parser")
@@ -2304,6 +2352,11 @@ def topics_for(title, tags, text=""):
     # which reads the body, said 47 -- the same service with two numbers on
     # one page. A post that spends three paragraphs on S3 is about S3 whether
     # or not the word reached its headline.
+    return list(_topic_matches(title, tuple(tags), text))
+
+
+@lru_cache(maxsize=2048)
+def _topic_matches(title, tags, text):
     hay = (title + " " + " ".join(tags) + " " + text).lower()
     return [name for name, (aliases, _group) in TOPIC_VOCAB.items()
             if any(a in hay for a in aliases)]
@@ -3530,9 +3583,11 @@ def build_index_page(posts, page_posts=None, page=1, total_pages=1):
     # ── Blog-extracted quiz questions ──────────────────────────
     blog_questions = []
     for p in posts[:15]:
-        text = soup_text(p["body_html"])
+        if len(blog_questions) >= 10:
+            break
+        text = soup_text(p["body_html"]).lower()
         for svc in known_services:
-            if svc.lower() in text.lower() and len(blog_questions) < 10:
+            if svc.lower() in text:
                 title_words = p["title"].split()
                 if len(title_words) > 4:
                     blog_questions.append({

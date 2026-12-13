@@ -1,0 +1,105 @@
+# Publish independent articles
+
+One queue serves the local worktrees under C:\Projects\Engineering. The worker
+builds in a temporary sibling directory on the same machine so existing lab
+configuration and Git hooks stay available. No server, cloud token or service
+installation is required. Each writer submits one new HTML source and its
+article images. The worker groups up to eight ready requests after a three-second
+collection window and makes one ordinary, non-forced push to main per passing group.
+
+## Before first use
+
+* Install the change on main, then update the clean author worktrees. Run
+  `git worktree list` and `python scripts/submit_post.py status` in each.
+  They must show the same queue directory. Separate clones, lab repositories
+  and other computers do not share a queue. Use a site worktree for publishing.
+* Use Python 3.10 or newer with the site's existing build, validation and
+  browser dependencies. Run `python scripts/test_submit_post.py -v` to exercise
+  the queue against disposable local repositories. Confirm ordinary Git push
+  access and the normal pre-push hook. Reserve room for a full site checkout.
+* Keep each article in its own source file. Include title, date and a unique
+  explicit slug. Use the existing series prefix and numbering. The existing
+  editorial, lab evidence and privacy checks still apply. Do not put private
+  evidence or credentials into the source or images.
+
+## Writer commands
+
+Use the same command in AWS, Azure, GCP or another site worktree. Replace the
+example filename. Run from the repository root.
+
+```powershell
+python scripts/submit_post.py preview posts/arch-143-example.html
+python scripts/submit_post.py submit posts/arch-143-example.html
+python scripts/submit_post.py status
+```
+
+Preview is optional. It checks against origin/main without enqueuing or pushing.
+Submit snapshots the files immediately, waits for the worker and attempts
+publication. The worker picks up new local diagram, image and screenshot paths
+referenced under blog/assets automatically. Pass extra new images as additional
+arguments. Use the existing process for updates to published posts, modified
+shared assets, Markdown, custom hand-built pages, drafts and editorial files
+such as DAILY-BACKLOG.md. Never submit the same work via both routes.
+
+For immediate return use `queue` in place of `submit`. This authorizes the
+next worker to publish. Run `python scripts/submit_post.py drain` once from any
+worktree after all writers have queued. There is no resident daemon.
+A later submit also drains pending requests. Each request is immutable. Cancel
+an obsolete pending request before submitting a correction. The worker never
+stashes, rebases or resets an author's work.
+
+## Receipts and failures
+
+Use the ID printed by submit or status with these commands.
+
+```powershell
+python scripts/submit_post.py status
+python scripts/submit_post.py verify ID
+python scripts/submit_post.py refresh ID
+python scripts/submit_post.py cancel ID
+python scripts/submit_post.py retry ID
+python scripts/submit_post.py drain
+```
+
+* Published means Git confirmed the commit reached main. Verify checks the live
+  index and article URL after deployment. Search, email and the profile update
+  still run through the existing workflows. Check those runs separately.
+* Submit tries to fast-forward the writer only when its inputs are unchanged.
+  For queue-only use, run refresh from the originating worktree after publication.
+  Preserve and review local edits if it refuses. Never force-update an author branch.
+* Held means the group was split on build or check failure and the isolated
+  request needs review, or a shared push/hook failed. See the indicated log in
+  the status directory. Retry requeues the same bytes. For new bytes, cancel
+  the old request and submit the corrected file. Normal validation stays on.
+* A background refresh can advance main. The worker rebuilds from the new tip
+  up to four attempts. Only status-only changes allow reuse of article checks
+  for the same batch. Site-wide checks and push hooks still run. Exhausted
+  retries, network interruptions and crashes leave unfinished work queued.
+  Drain again. Git commit trailers recover receipts after a lost response.
+* Queue payloads, logs and disposable build-cache data live under the common
+  Git directory in article-queue. Protect that directory as you would the
+  source. Keep original files until Git confirms a commit. The cache stores
+  parsing results keyed by input, code and parser versions. It is safe to
+  remove only build-cache while idle. No claims or credentials are validated
+  by the cache.
+
+## Stop and recover
+
+1. Run `python scripts/submit_post.py pause` once. It applies across all
+   local worktrees. An already-started push can still finish. Wait for any
+   worker to exit, then check status and origin/main.
+2. Cancel obsolete queued requests. For the previous route, use one writer
+   at a time. Build any architecture page, run `python scripts/publish.py`
+   with the source stem, inspect the changes, commit only intended paths and
+   push through ordinary hooks. Keep the queue paused during manual work.
+3. To undo a whole published batch, start a clean recovery branch at the latest
+   origin/main and run `git revert <receipt-commit>`. Inspect the resulting
+   diff and regenerate the index and navigation if newer articles have landed.
+   Re-run the normal checks before merging the recovery branch. If a revert
+   conflicts, `git revert --abort` leaves the shared branch untouched. For a
+   single post in a batch, make a targeted editorial correction instead. A
+   revert cannot recall sent email. Receipt history is retained even after a revert.
+4. To undo the tool change itself, revert its integration commit on a recovery
+   branch, separate from the style changes. Never reset main to an old snapshot.
+5. To continue after a pause, run `python scripts/submit_post.py resume` then
+   `python scripts/submit_post.py drain`. Review pending IDs first.

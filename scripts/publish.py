@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""One command that runs the publishing sequence, in the order that is correct.
+"""Manual fallback for existing articles. For new articles use submit_post.py.
 
     python scripts/publish.py                 # the whole thing
     python scripts/publish.py --offline       # skip the checks that fetch vendor pages
@@ -385,12 +385,10 @@ def main():
                                    else "origin still moving; run again."))
         print("=" * 74)
         return 1
-    print("  Ready. Commit now -- do not ask first. Do NOT push.")
+    print("  Ready for review. This manual command does not commit or push.")
     print("=" * 74)
-    print("\n  git add blog/ posts/ scripts/ _templates/ intelligence/ how-this-was-made/ index.html resume.html now.html sw.js")
-    print("  git commit")
-    print("\n  Then report the SHA and stop. Pushing is Jayanth's, and a green")
-    print("  check run is not an instruction to push.")
+    print("  Review git status and stage only the intended files.")
+    print("  Follow docs/ARTICLE_QUEUE.md for the manual fallback.")
     return 0
 
 
