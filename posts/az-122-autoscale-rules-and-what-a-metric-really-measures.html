@@ -1,0 +1,568 @@
+---
+title: "Azure Architecture Series #122 — Autoscale Rules, and What a Metric Really Measures"
+date: '2026-12-13T09:00:00'
+seo_description: "An autoscale threshold is calculated per instance, so scaling changes the number the rule compares against: why a queue threshold of 50 fires at 100, why scale-out is OR while scale-in is AND, and why Azure defers or shrinks a scale-in to avoid flapping."
+slug: azure-architecture-autoscale-rules-and-what-a-metric-really-measures
+labels: [Azure, "Azure Architecture Series"]
+verified: '2026-12-13'
+verified_claims:
+  - claim: "Autoscale is a service that automatically adds and removes resources according to the load on your application"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-overview
+  - claim: "Autoscale scales in and out, or horizontally, and scaling horizontally is an increase or decrease of the number of resource instances"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-overview
+  - claim: "Autoscale does not support vertical scaling, which keeps the same number of resource instances constant but gives them more capacity in terms of memory, CPU speed, disk space, and network"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-overview
+  - claim: "Vertical scaling is limited by the availability of larger hardware, which eventually reaches an upper limit, hardware size availability varies in Azure by region, and vertical scaling might also require a restart of the VM during the scaling process"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-overview
+  - claim: "Availability sets are an older scaling feature for virtual machines with limited support, and the documentation recommends migrating to Azure Virtual Machine Scale Sets for faster and more reliable autoscale support"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-overview
+  - claim: "Autoscale scales out if any of the rules are met and scales in only if all the rules are met, so in terms of logic operators the OR operator is used for scaling out with multiple rules and the AND operator is used for scaling in with multiple rules"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-overview
+  - claim: "Rules can be metric-based, triggering on a metric value, or time-based, triggering on a schedule"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-overview
+  - claim: "Rules can trigger actions including scaling resources in or out, sending email to subscription admins, co-admins or other addresses, and calling webhooks"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-overview
+  - claim: "You can use your own custom metrics that your application generates by configuring the application to send metrics to Application Insights and using those metrics to decide when to scale"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-overview
+  - claim: "Scaling can be based on any metric, even metrics from a different resource, for example scaling a Virtual Machine Scale Set based on the amount of traffic on a firewall"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-common-metrics
+  - claim: "Predictive autoscale uses machine learning to help manage and scale Virtual Machine Scale Sets with cyclical workload patterns, forecasting the overall CPU load based on historical CPU usage patterns"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-overview
+  - claim: "You can only have one autoscale setting per resource"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "An autoscale setting is composed of one or more profiles, and each time the autoscale engine runs it executes one profile"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "You can configure up to 20 profiles per autoscale setting and define up to 10 individual rules in a profile"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "There are three types of autoscale profiles, default, fixed-date and recurrence, and a setting can have only one default profile"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "The default profile runs when there are no other applicable profiles for the current date and time"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "The fixed-date profile runs only once, on the event's date and time, and for all other times autoscale uses the default profile"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "The number of days between the start and end times of a fixedDate profile can't exceed 365 days"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "The schema for a recurring profile doesn't include an end date, and the start time of the following profile sets the end date and time for a recurring profile"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "When you use the portal to configure recurring profiles, it automatically updates the default profile to start at the end time that you specify for the recurring profile"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "Each time the autoscale service runs, the profiles are evaluated in the order fixed-date profiles, then recurring profiles, then the default profile, and the first suitable profile that's found is used"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "The location of the autoscale setting can be different from the location of the resource being scaled"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "The metricResourceUri is the resource ID of the resource that emits the metric, which in most cases is the same as the resource being scaled but in some cases can be different"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "The timeGrain is the metric sampling duration, so a timeGrain of PT1M creates one metric sample per minute"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "The statistic property is the method used to combine metric values from multiple instances for each timeGrain sample, with allowed values Average, Min, Max, Sum and Count"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "The timeWindow is the amount of time to look back for metrics, so a timeWindow of PT10M means that every time autoscale runs it queries metrics for the past 10 minutes, which allows metrics to be normalized and avoids reacting to transient spikes"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "The timeAggregation property is the method used to combine the samples in the timeWindow over time, with allowed values Average, Minimum, Maximum, Total, Count and Last"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "The ARM statistic property combines metric values from multiple resource instances into each sample, and the timeAggregation property then combines those samples over the rule's time window"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+  - claim: "With a 1-minute timeGrain, statistic set to Average and timeAggregation set to Maximum, autoscale first averages the metric across instances for each minute, then compares the highest 1-minute average in the time window with the rule threshold"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+  - claim: "The documentation advises choosing the appropriate statistic and time aggregation for a diagnostics metric, which is a metric that the resource emits through Azure Monitor"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+  - claim: "Thresholds are calculated at the instance level"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+  - claim: "If dividePerInstance is true, the metric is divided by the number of instances in the resource, which is useful for metrics that are best aggregated using Sum or Count and need to be normalized based on the number of active instances"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "The dividePerInstance option is useful for metrics aggregated by Sum and Count but not for Average aggregations"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "For queue-length metrics from an Azure Storage queue or an Azure Service Bus queue, the threshold is the average number of messages available per current number of instances, and the documentation advises choosing the threshold value for this metric carefully"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+  - claim: "Storage queue length is a special metric and the threshold is the number of messages per instance, so if there are two instances and the threshold is set to 100, scaling occurs when the total number of messages in the queue is 200"
+    derive: "100 * 2"
+    expect: "200"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-common-metrics
+  - claim: "Service Bus queue length is a special metric and the threshold is the number of messages per instance, so if there are two instances and the threshold is set to 100, scaling occurs when the total number of messages in the queue is 200"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-common-metrics
+  - claim: "In the documented queue example with a scale-out threshold of 50 messages and two instances, a total queue count of 50 does not trigger a scale-out because it is still 50 divided by 2, or 25 messages per instance, and for the first scale-out action to happen the total message count should be 100"
+    derive: "50 / 2"
+    expect: "25"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+  - claim: "In the same queue example, after a third instance is added the next scale-out action won't happen until the total message count reaches 150, because 150 divided by 3 is 50"
+    derive: "150 / 3"
+    expect: "50"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+  - claim: "In the same queue example, with three instances the first scale-in action happens when the total messages add up to 30, because 30 divided by 3 is 10 messages per instance, which is the scale-in threshold"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+  - claim: "For Virtual Machine Scale Sets you can set the autoscale metricName to ApproximateMessageCount for a Storage queue or ActiveMessageCount for a Service Bus queue and pass the queue ID as the metricResourceUri"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-common-metrics
+  - claim: "By default, Azure Resource Manager-based virtual machines and Virtual Machine Scale Sets emit basic host-level metrics, and when you configure diagnostics data collection the Azure Diagnostics extension also emits guest-OS performance counters commonly known as guest-OS metrics"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-common-metrics
+  - claim: "Host-level metrics describe your Azure VM but are collected from the Azure VM host rather than via an agent installed on the guest VM"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-common-metrics
+  - claim: "If you're using Virtual Machine Scale Sets and you don't see a particular metric listed, it's likely disabled in your Diagnostics extension"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-common-metrics
+  - claim: "If a particular metric isn't being sampled or transferred at the frequency you want, you can update the diagnostics configuration"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-common-metrics
+  - claim: "The Diagnostics extension emits a set of metrics taken from inside of the VM, which means you can autoscale using metrics that aren't emitted by default"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-common-metrics
+  - claim: "The guest OS metrics listed for Resource Manager-based Windows VMs include Memory percent Committed Bytes In Use as a percentage and Memory Available Bytes in bytes"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-common-metrics
+  - claim: "The guest OS metrics listed for Linux VMs include Memory PercentAvailableMemory and Memory PercentUsedMemory as percentages, and Processor PercentProcessorTime and Processor PercentIOWaitTime as percentages"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-common-metrics
+  - claim: "Virtual machine scale sets use telemetry data from Azure diagnostics agents to generate metrics, while telemetry for the Web Apps feature of Azure App Service and Azure Cloud Services comes directly from the Azure infrastructure"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-overview
+  - claim: "For Web Apps you can alert on or scale by CpuPercentage, MemoryPercentage, DiskQueueLength, HttpQueueLength, BytesReceived and BytesSent"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-common-metrics
+  - claim: "For all resources you can get a list of the available metrics using the Get-AzMetricDefinition PowerShell cmdlet or the az monitor metrics list-definitions command"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-common-metrics
+  - claim: "After autoscale determines which profile to run, it evaluates the scale-out rules in the profile, and if one or more scale-out rules are triggered autoscale calculates the new capacity determined by the scaleAction specified for each of the rules"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "If more than one scale-out rule is triggered, autoscale scales to the highest specified capacity to ensure service availability, so if one rule specifies a scale-out by three instances and another by five, autoscale scales out by five instances"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "If one rule specifies scale-out by three instances and another rule specifies scale-out by 15 percent, the higher of the two instance counts is used"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "If no scale-out rules are triggered, autoscale evaluates the scale-in rules, and autoscale only scales in if all the scale-in rules are triggered"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "To ensure service availability autoscale scales in conservatively, removing the fewest instances, so if one scale-in rule results in five instances and another results in seven, autoscale scales in to seven instances"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "The autoscale engine runs if any rule is met for scale-out, and requires all rules to be met for scale-in"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+  - claim: "In the documented four-rule example, if CPU is 76 percent and Memory is 50 percent autoscale scales out, and if CPU is 50 percent and Memory is 76 percent autoscale scales out"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+  - claim: "In the same four-rule example, if CPU is 25 percent and Memory is 51 percent autoscale doesn't scale in, and to scale in CPU must be 29 percent and Memory 49 percent"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+  - claim: "The documentation advises that when you use a scale-in and scale-out rule you ideally use the same metric to control both, because otherwise the scale-in and scale-out conditions could be met at the same time and result in some level of flapping"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+  - claim: "A rule combination of scale out if CPU is above 90 percent, scale out if Memory is above 90 percent, and scale in if CPU is below 45 percent is given as an example not to use, because memory usage might be over 90 percent while CPU usage is under 45 percent, which can lead to flapping for as long as both conditions are met"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+  - claim: "Flapping refers to a loop condition that causes a series of opposing scale events, and flapping happens when a scale event triggers the opposite scale event"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-flapping
+  - claim: "Autoscale evaluates a pending scale-in action to see if it would cause flapping, and in cases where flapping could occur autoscale may skip the scale action and reevaluate at the next run, or may scale by less than the specified number of resource instances"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-flapping
+  - claim: "To ensure adequate resources, checking for potential flapping doesn't occur for scale-out events, and autoscale will only defer a scale-in event to avoid flapping"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-flapping
+  - claim: "Flapping is often caused by small or no margins between thresholds, scaling by more than one instance, and scaling in and out using different metrics"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-flapping
+  - claim: "In the documented CPU flapping example, with scale out above 50 percent and scale in below 30 percent, one instance at 56 percent CPU triggers a scale-out to two instances, and the same load across two instances gives an average of 28 percent, which is less than the scale-in threshold"
+    derive: "56 / 2"
+    expect: "28"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-flapping
+  - claim: "In that example the autoscale engine defers the scale-in event and reevaluates during the next autoscale run, and the scale-in will only happen once the average CPU usage is below 30 percent"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-flapping
+  - claim: "In the documented thread-count example with scale out at 600 or above and scale in below 600, two instances handling 1250 threads is 625 threads per instance and autoscale scales out to three instances, after which the same 1250 threads across three instances is only 417 threads per instance and a scale-in event is triggered"
+    derive: "1250 / 3"
+    expect: "416.67"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-flapping
+  - claim: "Before scaling in, autoscale evaluates what would happen if the scale-in event occurs, and in the thread-count example 1250 divided by 2 is 625 threads per instance, so autoscale would have to immediately scale out again, leading to a flapping loop"
+    derive: "1250 / 2"
+    expect: "625"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-flapping
+  - claim: "To avoid the flapping loop autoscale doesn't scale in, and instead skips the current scale event and reevaluates the rule in the next execution cycle"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-flapping
+  - claim: "In this case it looks like autoscale isn't working since no scale event takes place, and the documentation directs you to check the Run history tab on the autoscale setting page to see if there's any flapping"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-flapping
+  - claim: "With an adequate margin, where scale out is at 600 threads or above and scale in is below 400, the total thread count would have to drop below 1200 before a scale event would take place"
+    derive: "400 * 3"
+    expect: "1200"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-flapping
+  - claim: "To avoid flapping when scaling in or out by more than one instance, autoscale may scale by less than the number of instances specified in the rule"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-flapping
+  - claim: "In the documented multi-instance example, thirty instances with a request count dropping to 1500, or 50 requests per instance, would have autoscale try to scale in by 10 instances to 20, but autoscale estimates that the CPU load for 20 instances will be above 70 percent, causing a scale-out event"
+    derive: "1500 / 30"
+    expect: "50"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-flapping
+  - claim: "To avoid flapping the autoscale engine estimates the CPU usage for instance counts above 20 until it finds an instance count where all metrics are within the defined thresholds, and in that situation autoscale may scale in by 3, from 30 to 27 instances, even though the rule specifies a decrease of 10"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-flapping
+  - claim: "When autoscale adjusts the count, a log message is written to the activity log with a description that includes Scale down will occur with updated instance count to avoid flapping"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-flapping
+  - claim: "If autoscale can't find a suitable number of instances, it will skip the scale in event and reevaluate during the next cycle"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-flapping
+  - claim: "If the autoscale engine detects that flapping could occur as a result of scaling to the target number of instances, it will also try to scale to a lower number of instances between the current count and the target count, and if flapping does not occur within this range autoscale will continue the scale operation with the new target"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-flapping
+  - claim: "The example activity log record for flapping shows a current instance count of 6, an intended new instance count of 1, and an actual new instance count of 4"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-flapping
+  - claim: "Flapping can be found in the activity log by querying AzureActivity where CategoryValue equals Autoscale and OperationNameValue equals Microsoft.Insights/AutoscaleSettings/Flapping/Action"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-flapping
+  - claim: "The cooldown is the amount of time after a scale operation that must pass before a rule is eligible to initiate another scale action, and autoscale checks each rule's cooldown independently"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "A cooldown of PT10M means the rule isn't eligible for 10 minutes after a scale operation, and the cooldown allows the metrics to stabilize after the addition or removal of instances"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "After any scale action autoscale evaluates each candidate rule by using that rule's configured cooldown, and a rule becomes eligible to initiate a scale action when its own cooldown has elapsed since the most recent scale action"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "Cooldown isn't applied globally based on the rule that performed the most recent scale action"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "In the documented cooldown example with a scale-out cooldown of 60 minutes and a scale-in cooldown of 40 minutes, a CPU spike triggers a scale-out at 10:00, the scale-out rule isn't eligible again until 11:00, and at 10:40 the scale-in rule becomes eligible and can initiate a scale-in even though the scale-out rule's cooldown hasn't elapsed"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "Updating an autoscale setting resets the scale action timestamp and clears the cooldown state for all rules, and the rules can become eligible during the next evaluation cycle"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "If an update changes the profile's minimum or maximum capacity and the current capacity is outside the new range, autoscale adjusts the capacity to the new boundary, and this profile-boundary adjustment isn't a metric-triggered scale action and isn't subject to metric-rule cooldowns"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "If a settings update occurs while an asynchronous scale operation is still running, the target resource provider determines how to handle the concurrent operations"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "The autoscale job runs every 30 to 60 seconds, depending on the resource type"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "The autoscale evaluation process occurs each time the autoscale engine runs, which is every 30 to 60 seconds depending on the resource type"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-flapping
+  - claim: "The capacity maximum ensures that autoscale doesn't scale your resource above this number when it executes the profile, and the capacity minimum ensures that autoscale doesn't scale below it"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "If there's a problem reading the resource metric and the current capacity is below the default, autoscale scales out to the default to ensure the availability of the resource, and if the current capacity is already higher than the default capacity autoscale doesn't scale in"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings
+  - claim: "The documentation advises always selecting a safe default instance count, because the default instance count matters for how autoscale behaves when there's a problem reading the resource metric"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+  - claim: "If you have a setting with minimum equal to 2, maximum equal to 2, and the current instance count is 2, no scale action can occur, and the documentation advises keeping an adequate margin between the maximum and minimum instance counts, which are inclusive"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+  - claim: "If you manually update the instance count to a value outside the minimum and maximum range, the autoscale engine automatically scales back to the minimum or maximum"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+  - claim: "In the documented manual scaling example with a range between 3 and 6, one running instance is scaled to three instances on the next run, and a manual setting of eight instances is scaled back to six on the next run"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+  - claim: "Manual scaling is temporary unless you also reset the autoscale rules"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+  - claim: "The documentation advises always using a scale-out and scale-in rule combination that performs an increase and a decrease, because if you use only one part of the combination autoscale only takes action in a single direction until it reaches the maximum or minimum instance counts"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+  - claim: "Every scale action is written to the activity log"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+  - claim: "Autoscale writes to the activity log when it issues a scale operation, when the engine successfully completes a scale action, when the engine fails to take a scale action, when metrics aren't available to make a scale decision, when metrics are available again, and when the engine detects flapping and aborts or adjusts the scale attempt"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+  - claim: "The Flapping activity log type means the autoscale engine detected flapping and aborted the scale attempt, and the documented action is to consider whether your thresholds are too narrow"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+  - claim: "The FlappingOccurred activity log type means the autoscale engine detected flapping but still scaled successfully, scaling to a different instance count that no longer causes flapping, and no action is required"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+  - claim: "To monitor the health of the autoscale engine the documentation recommends using an activity log alert, and in addition to activity log alerts you can configure email or webhook notifications on the notifications tab of the autoscale setting"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">Azure Architecture Series &middot; #122 &middot; Compute</div>
+  <h1 class="post-title">Autoscale Rules, and What a Metric Really Measures</h1>
+  <p class="post-subtitle">The previous post leaned on autoscale as the thing that makes a scale set recover from a zone failure. Writing the rules turns out to be harder than it looks, for one reason: every threshold you set is a fraction whose denominator is the instance count, and scaling is the act of changing that denominator.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Dec 2026</span>
+    <span>Azure Compute &middot; Scale</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>The last post ended with a recommendation borrowed from the reliability guide: configure autoscale rules on CPU or memory, because a scale set &ldquo;isn't guaranteed to automatically add new instances into healthy zones&rdquo; and autoscale is the mechanism that makes it respond. That is good advice, and it quietly hands you a configuration problem with more edges than it appears to have.</p>
+    <p>An autoscale rule reads like a sentence anybody can write. <em>If CPU is above 75%, add an instance.</em> Two numbers and a direction. The portal presents it as exactly that, and the result is that autoscale is usually configured in about ninety seconds and then not thought about again until something strange happens &mdash; a queue that is visibly backed up with no scale-out, or a scale set that sits at the same instance count for a day while the metric charts swing.</p>
+    <p>Both of those symptoms come from the same place, and it is not a bug. It is the sentence in the best-practices page that is easy to read past:</p>
+    <div class="callout red">
+      <p><strong>&ldquo;Thresholds are calculated at the instance level.&rdquo;</strong></p>
+      <p>So a threshold is never an absolute. It is a ratio, and the thing in its denominator is the number of instances &mdash; which is precisely the quantity your rule exists to change. Acting on the metric moves the metric you acted on.</p>
+    </div>
+    <p>That single property generates most of the surprises: queue thresholds that fire at double the number you wrote, scale-in rules that never trigger, scale actions that execute at a smaller size than the rule specifies, and an autoscale engine that deliberately does nothing and logs that it did nothing. None of it is arbitrary. All of it is documented. This post is about reading the rule the way the engine does.</p>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <figure class="screenshot">
+      <img src="/blog/assets/diagrams/az-122-autoscale-rules-and-what-a-metric-really-measures.svg" alt="Diagram: autoscale rules in four bands. The first band shows that the queue threshold you write is not the queue length you get, quoting that the threshold is the average number of messages available per current number of instances. With two instances and a queue of 50, that is 25 per instance and no scale-out occurs even though the queue looks full; with two instances and a queue of 100 it is 50 per instance and the first scale-out finally happens at double the number written. With three instances the next scale-out needs 150 because 150 divided by 3 is 50, and a scale-in threshold of 10 happens at a total of 30 because 30 divided by 3 is 10. The band notes that for Sum and Count metrics the division is an explicit flag called dividePerInstance, useful for metrics aggregated by Sum and Count but not for Average. The second band shows that a rule aggregates twice through two fields that look alike: timeGrain is the sampling duration where PT1M gives one sample per minute, statistic combines across instances per sample with options Average, Min, Max, Sum and Count, timeWindow sets how far back to look where PT10M is the past ten minutes, and timeAggregation combines over time across samples with options Average, Minimum, Maximum, Total, Count and Last. The worked example given is a one-minute timeGrain with statistic Average and timeAggregation Maximum, where autoscale first averages the metric across instances for each minute then compares the highest one-minute average in the time window with the rule threshold, and the band observes that average-of-max and max-of-average are different rules while nothing in the portal labels which stage you are editing. The third band states that scale-out is OR and scale-in is AND, and that the asymmetry is deliberate: autoscale runs if any rule is met for scale-out and the highest capacity wins when several fire, while scale-in requires all rules to be met and the fewest instances are removed when several fire. In the documented four-rule example, CPU at 25 percent with memory at 51 percent does not scale in, because it needs CPU at 29 percent and memory at 49 percent. Profiles are evaluated fixed-date, then recurring, then default, with the first match winning and one profile executed per run. Cooldown is per rule rather than global, so with a sixty-minute scale-out cooldown and a forty-minute scale-in cooldown the scale-in becomes eligible at 10:40. Editing the setting clears the cooldown state for all rules, taking every brake off at once. The band closes by noting that if the metric cannot be read, autoscale scales out to the default count and never scales in below it. The fourth band covers flapping and why a healthy autoscale can look broken. With scale-out above 50 percent and scale-in below 30 percent, one instance at 56 percent scales out, the same load on two instances reads 28 percent which is under the scale-in threshold, and scaling in returns it to 56 percent, producing a loop from two reasonable numbers. Azure estimates the result first, then defers the scale-in and re-evaluates. The check is one-sided on purpose, because checking for potential flapping does not occur for scale-out events. Alternatively the engine part-scales, so a rule specifying minus ten becomes minus three, taking thirty instances to twenty-seven while searching for a safe count. The symptom is that it looks like autoscale is not working since no scale event takes place, and the places to look are the Run history tab and the activity log, where Flapping means aborted and FlappingOccurred means adjusted. The diagram closes by noting that the fix is margin rather than tuning: scaling out at 600 threads and in below 600 flaps, while out at 600 and in below 400 does not, because the total must fall under 1,200 before three instances become two. The named causes are thin margins, scaling by more than one instance, and mismatched metrics." />
+      <figcaption>Every threshold is a fraction, and scaling changes the denominator.</figcaption>
+    </figure>
+
+    <h3>What autoscale is, and the one thing it is not</h3>
+    <p>&ldquo;Autoscale is a service that automatically adds and removes resources according to the load on your application.&rdquo; It is an Azure Monitor feature rather than a scale set feature, which is why its documentation lives under Monitor and why it drives App Service, API Management, Data Explorer, Stream Analytics, SignalR Premium, Machine Learning endpoints, Spring Apps and Service Bus as well as scale sets.</p>
+    <p>The boundary is firm and worth stating because people reach for it: <strong>&ldquo;Autoscale does not support vertical scaling.&rdquo;</strong> It changes how many instances you have, never how big they are. The reasoning given is practical &mdash; vertical scaling &ldquo;is limited by the availability of larger hardware, which eventually reaches an upper limit&rdquo;, hardware availability &ldquo;varies in Azure by region&rdquo;, and it &ldquo;might also require a restart of the VM during the scaling process&rdquo;. If your capacity problem is that one instance is too small, autoscale is not the tool.</p>
+    <p>There is also a one-line footnote that completes the arc of the last three posts. Availability sets are described as &ldquo;an older scaling feature for virtual machines with limited support&rdquo;, with a recommendation to migrate to scale sets &ldquo;for faster and more reliable autoscale support&rdquo;. #121 noted that autoscale is a scale-set capability availability sets do not have; here is the same statement from the autoscale side.</p>
+
+    <h3>The shape of a setting</h3>
+    <p>One resource, one setting, and a strict containment: &ldquo;You can only have one autoscale setting per resource.&rdquo; Inside it:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Level</th><th>What it holds</th><th>Limit</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Setting</td><td>Profiles and one notification configuration</td><td>One per resource</td></tr>
+          <tr><td>Profile (&ldquo;scale condition&rdquo;)</td><td>Minimum, maximum and default instance counts, plus rules and an optional schedule</td><td>Up to 20 per setting</td></tr>
+          <tr><td>Rule</td><td>A <code>metricTrigger</code> and a <code>scaleAction</code></td><td>Up to 10 per profile</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The important structural fact is that profiles are not combined: &ldquo;Each time the autoscale engine runs, it executes one profile.&rdquo; Selection is by precedence, and the first match wins &mdash; <strong>fixed-date profiles, then recurring profiles, then the default profile</strong>. A recurring profile has no end time of its own; &ldquo;the start time of the following profile sets the end date and time&rdquo;, which is why the portal silently rewrites your default profile's start time when you add a recurrence. A fixed-date profile cannot span more than 365 days.</p>
+    <p>One field is easy to overlook because it sounds like documentation metadata rather than configuration: the autoscale setting has its own <code>location</code>, and &ldquo;This location can be different from the location of the resource being scaled.&rdquo; So can the metric source &mdash; <code>metricResourceUri</code> &ldquo;in most cases&hellip; is the same as the resource being scaled&rdquo; but need not be. That is what makes the documentation's own striking example possible: &ldquo;scale a Virtual Machine Scale Set based on the amount of traffic on a firewall.&rdquo;</p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Is an Architecture Decision and Not a Checkbox</h2>
+
+    <h3>Because a queue threshold fires at a number you did not write</h3>
+    <p>Start with the clearest case, because queue depth feels like the one metric that is obviously absolute. It is not. &ldquo;For queue-length metrics (Azure Storage queue or Azure Service Bus queue), the threshold is the average number of messages available per current number of instances.&rdquo;</p>
+    <p>The documentation walks a sequence, and it is worth following to the end because the trigger point moves on every step:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>State</th><th>Total messages</th><th>Per instance</th><th>What happens</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>2 instances</td><td>50</td><td>25</td><td><strong>No scale-out.</strong> &ldquo;You might assume that autoscale should start a scale-out action. However&hellip; it's still 50/2 = 25 messages per instance&rdquo;</td></tr>
+          <tr><td>2 instances</td><td>100</td><td>50</td><td>First scale-out &mdash; &ldquo;For the first scale-out action to happen, the total message count in the queue should be 100&rdquo;</td></tr>
+          <tr><td>3 instances</td><td>150</td><td>50</td><td>Second scale-out &mdash; &ldquo;won't happen until the total message count in the queue reaches 150 because 150/3 = 50&rdquo;</td></tr>
+          <tr><td>3 instances</td><td>30</td><td>10</td><td>First scale-in &mdash; &ldquo;because 30/3 = 10 messages per instance, which is the scale-in threshold&rdquo;</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>A rule written as &ldquo;scale out at 50 messages&rdquo; therefore does not fire at 50 messages at any point in its life. It fires at 100, then 150, then 200, because the number it compares against grows with every success. Someone watching the queue chart and the instance count will reasonably conclude the rule is broken.</p>
+    <p>For metrics other than the built-in queue ones, the same division is available but explicit. <code>dividePerInstance</code> &ldquo;is useful for metrics aggregated by <code>Sum</code> and <code>Count</code> but not for <code>Average</code> aggregations&rdquo; &mdash; which is the right default, since an average across instances is already per-instance and dividing it again would be meaningless. The practical reading: if you are scaling on a <code>Sum</code> of anything, decide deliberately whether you want the fleet total or the per-instance share, because both are expressible and they behave completely differently as the fleet grows.</p>
+
+    <h3>Because a rule aggregates twice, through two fields that look like the same field</h3>
+    <p>A <code>metricTrigger</code> has four time-and-aggregation fields and two of them have nearly the same name. They do different jobs at different stages, and the distinction is the most common source of a rule that technically works and does not mean what its author intended.</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Field</th><th>Stage</th><th>Combines</th><th>Allowed values</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>timeGrain</code></td><td>Sampling</td><td>Nothing &mdash; sets the sample period. <code>PT1M</code> is &ldquo;one metric sample per minute&rdquo;</td><td>A duration</td></tr>
+          <tr><td><code>statistic</code></td><td>First</td><td><strong>Across instances</strong>, within each sample</td><td><code>Average</code>, <code>Min</code>, <code>Max</code>, <code>Sum</code>, <code>Count</code></td></tr>
+          <tr><td><code>timeWindow</code></td><td>Lookback</td><td>Nothing &mdash; sets how far back to query. <code>PT10M</code> queries &ldquo;metrics for the past 10 minutes&rdquo;</td><td>A duration</td></tr>
+          <tr><td><code>timeAggregation</code></td><td>Second</td><td><strong>Over time</strong>, across the samples in the window</td><td><code>Average</code>, <code>Minimum</code>, <code>Maximum</code>, <code>Total</code>, <code>Count</code>, <code>Last</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The documentation's worked example makes the ordering concrete: with &ldquo;a 1-minute <code>timeGrain</code>, <code>statistic</code> set to <code>Average</code>, and <code>timeAggregation</code> set to <code>Maximum</code>, autoscale first averages the metric across instances for each minute. It then compares the highest 1-minute average in the time window with the rule threshold.&rdquo;</p>
+    <p>Reverse the two and you get a different rule entirely: the average, over ten minutes, of the single busiest instance in each minute. The first is &ldquo;the fleet's worst minute&rdquo;; the second is &ldquo;the typical state of the hottest instance&rdquo;. Both are defensible. Only one is what you meant, and the portal's labels &mdash; &ldquo;Time grain statistic&rdquo; and &ldquo;Time aggregation&rdquo; &mdash; do not make the stage obvious.</p>
+    <p>The <code>timeWindow</code> is doing real work too, and it is not merely a smoothing preference: it &ldquo;allows your metrics to be normalized and avoids reacting to transient spikes.&rdquo; A short window plus a tight threshold is the configuration most likely to produce the behaviour in the last section of this post.</p>
+
+    <h3>Because scale-out and scale-in are evaluated by different logic</h3>
+    <p>This is stated plainly and is still routinely missed, because the rules sit in one undifferentiated list in the portal. &ldquo;Autoscale scales out if <em>any</em> of the rules are met. Autoscale scales in only if <em>all</em> the rules are met. In terms of logic operators, the OR operator is used for scaling out with multiple rules. The AND operator is used for scaling in with multiple rules.&rdquo;</p>
+    <p>The consequence appears in the documentation's four-rule example, and the final line of it is the one to memorise:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>CPU</th><th>Memory</th><th>Result</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>76%</td><td>50%</td><td>Scales out &mdash; one scale-out rule is enough</td></tr>
+          <tr><td>50%</td><td>76%</td><td>Scales out &mdash; the other one is enough</td></tr>
+          <tr><td>25%</td><td>51%</td><td><strong>Does not scale in.</strong> &ldquo;To scale in, CPU must be 29% and Memory 49%&rdquo;</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Add a scale-in rule and you have made scaling in <em>harder</em>, not more responsive. Every additional scale-in condition is another gate that must open simultaneously. A fleet that grows readily and never shrinks usually has three or four scale-in rules on different metrics, one of which is never quite quiet enough.</p>
+    <p>When several rules in one direction do fire, the tie-breaks are opposite and both favour capacity:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Direction</th><th>Resolution</th><th>Documented example</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Scale out</td><td>&ldquo;Autoscale scales to the highest specified capacity to ensure service availability&rdquo;</td><td>Rules of +3 and +5 both fire &rarr; scales out by 5. A count and a percentage are compared as counts &mdash; &ldquo;the higher of the two instance counts is used&rdquo;</td></tr>
+          <tr><td>Scale in</td><td>&ldquo;Autoscale scales in conservatively, removing the fewest instances&rdquo;</td><td>One rule lands on 5 instances, another on 7 &rarr; &ldquo;autoscale scales in to seven instances&rdquo;</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>And the guidance that follows from all of it is a single sentence: when you use a scale-in and scale-out pair, &ldquo;ideally use the same metric to control both.&rdquo; The anti-pattern is given explicitly &mdash; scale out on CPU above 90%, scale out on memory above 90%, scale in on CPU below 45%, with no memory scale-in rule. &ldquo;The memory usage might be over 90% while the CPU usage is under 45%. This scenario can lead to flapping for as long as both conditions are met.&rdquo;</p>
+
+    <h3>Because the metric you are scaling on may not be collected</h3>
+    <p>A detail that decides whether a rule can exist at all. &ldquo;By default, Azure Resource Manager-based virtual machines and Virtual Machine Scale Sets emit basic (host-level) metrics&rdquo;, and those host metrics &ldquo;describe your Azure VM but are collected from the Azure VM host rather than via agent installed on the guest VM.&rdquo;</p>
+    <p>Everything else comes from an agent. &ldquo;When you configure diagnostics data collection&hellip; the Azure Diagnostics extension also emits guest-OS performance counters. These counters are commonly known as 'guest-OS metrics'.&rdquo; The extension &ldquo;emits a set of metrics taken from inside of the VM, which means you can autoscale using metrics that aren't emitted by default.&rdquo;</p>
+    <p>Which side of that line a metric sits on is not guessable from the metric's name, and it matters most for the one everybody reaches for second. Memory appears in the guest-OS tables &mdash; <code>\Memory\% Committed Bytes In Use</code> and <code>\Memory\Available Bytes</code> for Windows, <code>\Memory\PercentUsedMemory</code> and <code>\Memory\PercentAvailableMemory</code> for Linux &mdash; which is to say it comes from the Diagnostics extension rather than from the host by default. The best-practices page's own illustrative rules are written against memory thresholds, which is a reasonable thing to illustrate with and a reminder that the examples assume a collection setup the examples do not mention.</p>
+    <div class="callout">
+      <p><strong>The diagnostic for &ldquo;my metric isn't in the list&rdquo;</strong> is given directly: &ldquo;If you're using Virtual Machine Scale Sets and you don't see a particular metric listed, it's likely <em>disabled</em> in your Diagnostics extension.&rdquo; And if the sampling is too coarse, &ldquo;you can update the diagnostics configuration.&rdquo;</p>
+      <p>Before writing a rule, enumerate what the resource actually emits: <code>az monitor metrics list-definitions --resource &lt;resource_id&gt;</code>, or <code>Get-AzMetricDefinition</code>.</p>
+    </div>
+    <p>Note also the asymmetry between services, which is stated in one sentence and explains why App Service autoscale feels more reliable out of the box: &ldquo;Virtual machine scale sets use telemetry data from Azure diagnostics agents to generate metrics. Telemetry for the Web Apps feature of Azure App Service and Azure Cloud Services comes directly from the Azure infrastructure.&rdquo; App Service exposes <code>CpuPercentage</code>, <code>MemoryPercentage</code>, <code>DiskQueueLength</code>, <code>HttpQueueLength</code>, <code>BytesReceived</code> and <code>BytesSent</code> without an agent anywhere.</p>
+
+    <h3>Because the engine refuses to obey your rule, on purpose</h3>
+    <p>Here is where the per-instance denominator closes the loop. &ldquo;Flapping refers to a loop condition that causes a series of opposing scale events. Flapping happens when a scale event triggers the opposite scale event.&rdquo;</p>
+    <p>The documentation's CPU example is built from two thresholds that would pass any review &mdash; out above 50%, in below 30%:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Time</th><th>Instances</th><th>CPU%</th><th>CPU% per instance</th><th>Scale event</th><th>Resulting count</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>T0</td><td>1</td><td>56%</td><td>56%</td><td>Scale out</td><td>2</td></tr>
+          <tr><td>T1</td><td>2</td><td>56%</td><td><strong>28%</strong></td><td>Scale in</td><td>1</td></tr>
+          <tr><td>T2</td><td>1</td><td>56%</td><td>56%</td><td>Scale out</td><td>2</td></tr>
+          <tr><td>T3</td><td>2</td><td>56%</td><td>28%</td><td>Scale in</td><td>1</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Nothing about the workload changed across those four rows. The load is constant at 56%. The only thing moving is the denominator, and it moves because the rule fired. The 20-point gap between 50 and 30 was not margin at all, because halving the fleet's reading takes 56% to 28% in one step &mdash; straight past the scale-in threshold.</p>
+    <p>Azure's response is to look before it leaps, and only in one direction:</p>
+    <div class="callout red">
+      <p>&ldquo;Autoscale evaluates a pending scale-in action to see if it would cause flapping. In cases where flapping could occur, autoscale may skip the scale action and reevaluate at the next run, or autoscale may scale by less than the specified number of resource instances.&rdquo;</p>
+      <p>And the asymmetry is deliberate and stated: <strong>&ldquo;To ensure adequate resources, checking for potential flapping doesn't occur for scale-out events. Autoscale will only defer a scale-in event to avoid flapping.&rdquo;</strong></p>
+    </div>
+    <p>So scale-out is unguarded and scale-in is second-guessed, which is the correct bias for availability and a surprising one if you have assumed symmetry. It also means a badly specified scale-out rule will execute exactly as written, every time.</p>
+    <p>When the engine does intervene, it does one of two things. It can <strong>skip</strong> &mdash; and this is the behaviour that reads as a broken autoscale, which the documentation says out loud: &ldquo;In this case, it looks like autoscale isn't working since no scale event takes place. Check the <em>Run history</em> tab on the autoscale setting page to see if there's any flapping.&rdquo;</p>
+    <p>Or it can <strong>partially obey</strong>. The multi-instance example is the clearest demonstration that the engine is solving rather than following:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Time</th><th>Instances</th><th>CPU</th><th>Request count</th><th>Scale event</th><th>Result</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>T0</td><td>30</td><td>65%</td><td>3000, or 100 per instance</td><td>No scale event</td><td>30</td></tr>
+          <tr><td>T1</td><td>30</td><td>65%</td><td>1500</td><td><strong>Scale in by 3</strong>, not by 10</td><td>27</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The rule said decrease by 10. Going to 20 instances would push estimated CPU above 70% and trigger a scale-out, so &ldquo;the autoscale engine estimates the CPU usage for instance counts above 20 until it finds an instance count where all metrics are within the defined thresholds&rdquo; &mdash; and settles on 27. There is a note extending this: if flapping would occur at the target, the engine &ldquo;will also try to scale to a lower number of instances between the current count and the target count&rdquo;, continuing if it finds a safe point. The activity log records it with a description including <em>Scale down will occur with updated instance count to avoid flapping</em>, and the sample log entry shows the gap plainly &mdash; current count 6, intended new count 1, actual new count 4.</p>
+    <p>The fix is not tuning. It is margin, and the thread-count example quantifies how much:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Rules</th><th>At 2&rarr;3 instances with 1250 threads</th><th>Outcome</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Out &ge; 600, in &lt; 600</td><td>625 per instance &rarr; out. Then 417 per instance &rarr; in. Checking shows 1250/2 = 625 again</td><td><strong>Flaps.</strong> Autoscale skips the scale-in</td></tr>
+          <tr><td>Out &ge; 600, in &lt; 400</td><td>625 per instance &rarr; out. Then 417 per instance &rarr; no event</td><td><strong>Stable.</strong> The total must fall below 1200 before three instances become two</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The three named causes are worth keeping as a checklist: &ldquo;Small or no margins between thresholds&rdquo;, &ldquo;Scaling by more than one instance&rdquo;, and &ldquo;Scaling in and out using different metrics&rdquo;. All three are things a reasonable person does on purpose.</p>
+
+    <h3>Because cooldown is per rule, and editing the setting removes it</h3>
+    <p>Cooldown looks like a property of the scale set. It is a property of each rule: &ldquo;Autoscale checks each rule's cooldown independently&rdquo;, and &ldquo;Cooldown isn't applied globally based on the rule that performed the most recent scale action.&rdquo;</p>
+    <p>The worked example shows what that permits &mdash; a scale-out cooldown of 60 minutes and a scale-in cooldown of 40:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Time</th><th>What happens</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>10:00</td><td>A CPU spike triggers a scale-out</td></tr>
+          <tr><td>10:30</td><td>CPU returns to normal and meets the scale-in condition. Deferred &mdash; the scale-in rule's own 40-minute cooldown has not elapsed</td></tr>
+          <tr><td>10:40</td><td>The scale-in rule becomes eligible and <strong>can scale in, even though the scale-out rule's cooldown runs until 11:00</strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>So the effective quiet period after a scale action is the <em>shortest</em> cooldown among the rules that might fire next, not the cooldown of the rule that just fired. A long scale-out cooldown does not hold the fleet steady if a scale-in rule has a short one.</p>
+    <div class="callout red">
+      <p><strong>And editing the setting releases every brake at once.</strong> &ldquo;Updating an autoscale setting resets the scale action timestamp and clears the cooldown state for all rules. The rules can become eligible during the next evaluation cycle.&rdquo;</p>
+      <p>Which means adjusting a threshold during an incident &mdash; the most likely moment for anyone to touch these settings &mdash; also removes whatever damping was in place, with the next evaluation arriving within 30 to 60 seconds.</p>
+    </div>
+    <p>One related behaviour sits outside the cooldown system entirely. If an update changes the minimum or maximum and current capacity falls outside the new range, autoscale moves capacity to the boundary, and that &ldquo;isn't a metric-triggered scale action and isn't subject to metric-rule cooldowns.&rdquo;</p>
+
+    <h3>Because the default instance count is a failure mode, not a starting value</h3>
+    <p>Of the three capacity numbers, two are self-explanatory and the third is not. Minimum and maximum bound every action. The default does something else: it is what autoscale falls back to when it cannot see.</p>
+    <p>&ldquo;If there's a problem reading the resource metric, and the current capacity is below the default, autoscale scales out to the default. This action ensures the availability of the resource. If the current capacity is already higher than the default capacity, autoscale doesn't scale in.&rdquo;</p>
+    <p>Read as a policy rather than a setting, that is: <em>on blindness, grow to the default and never shrink past it.</em> The bias is toward availability again, and the cost of a carelessly low default is a fleet that collapses to it during a metrics outage. Hence the guidance to &ldquo;always select a safe default instance count&rdquo;. It is also one of the six conditions autoscale writes to the activity log, alongside metric recovery &mdash; so a fleet that resized itself for no visible reason has a log entry explaining that the engine went blind.</p>
+    <p>Two smaller traps live in the same block. If minimum and maximum are equal and current capacity matches, &ldquo;no scale action can occur&rdquo; &mdash; the limits are inclusive and a range of one is a lock. And manual intervention does not survive: &ldquo;If you manually update the instance count to a value outside the minimum and maximum range, the autoscale engine automatically scales back to the minimum or maximum,&rdquo; with the documented example of a 3&ndash;6 range pulling a manual 8 back to 6 and a manual 1 up to 3 on the next run. &ldquo;Manual scaling is temporary unless you also reset the autoscale rules.&rdquo; Manually scaling up for a known event, without touching the profile, buys you under a minute.</p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Design Decisions</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Choose</th><th>Because</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Which metric controls scale-out and scale-in</td>
+            <td>The same one for both</td>
+            <td>&ldquo;Ideally use the same metric to control both. Otherwise, it's possible that the scale-in and scale-out conditions could be met at the same time and result in some level of flapping&rdquo;</td>
+          </tr>
+          <tr>
+            <td>Threshold margin</td>
+            <td>Wide enough that the post-scale reading stays inside it</td>
+            <td>The documented loop comes from 56% becoming 28% on a single scale-out. Compute the per-instance value at <em>n+1</em> and <em>n&minus;1</em> before committing the numbers</td>
+          </tr>
+          <tr>
+            <td>A queue-depth rule</td>
+            <td>Set the threshold as messages <em>per instance</em>, and work out the totals</td>
+            <td>&ldquo;The threshold is the average number of messages available per current number of instances.&rdquo; A threshold of 50 fires at 100 total, then 150, then 200</td>
+          </tr>
+          <tr>
+            <td>A rule on a <code>Sum</code> or <code>Count</code> metric</td>
+            <td>Decide <code>dividePerInstance</code> explicitly</td>
+            <td>It is &ldquo;useful for metrics aggregated by <code>Sum</code> and <code>Count</code> but not for <code>Average</code> aggregations.&rdquo; Fleet total and per-instance share diverge as the fleet grows</td>
+          </tr>
+          <tr>
+            <td><code>statistic</code> and <code>timeAggregation</code></td>
+            <td>Write down which combines across instances and which across time</td>
+            <td>They are two stages, not two spellings. <code>statistic</code> combines &ldquo;across instances for each sample&rdquo;; <code>timeAggregation</code> &ldquo;combines those samples over the rule's time window&rdquo;</td>
+          </tr>
+          <tr>
+            <td>Number of scale-in rules</td>
+            <td>As few as possible &mdash; ideally one</td>
+            <td>Scale-in &ldquo;requires <em>all</em> rules to be met.&rdquo; Each extra condition makes shrinking harder, which is how a fleet ends up never scaling in</td>
+          </tr>
+          <tr>
+            <td>Scaling by more than one instance at a time</td>
+            <td>Expect the engine to override it</td>
+            <td>&ldquo;Autoscale may scale by less than the number of instances specified in the rule.&rdquo; The documented case turns a &minus;10 rule into a &minus;3 action</td>
+          </tr>
+          <tr>
+            <td>Before writing any rule</td>
+            <td>Enumerate the emitted metrics</td>
+            <td>Host metrics come free; guest-OS metrics need the Diagnostics extension, and &ldquo;if you don't see a particular metric listed, it's likely <em>disabled</em> in your Diagnostics extension.&rdquo; Use <code>az monitor metrics list-definitions</code></td>
+          </tr>
+          <tr>
+            <td>Scaling a VM fleet on memory</td>
+            <td>Confirm the Diagnostics extension is deployed and the counter enabled</td>
+            <td>The memory counters appear in the guest-OS metric tables, which the extension emits &mdash; unlike App Service, whose telemetry &ldquo;comes directly from the Azure infrastructure&rdquo;</td>
+          </tr>
+          <tr>
+            <td>Default instance count</td>
+            <td>A number you would accept running on indefinitely</td>
+            <td>On a metric read failure autoscale scales out to the default and &ldquo;doesn't scale in&rdquo; below it. It is the blind-mode floor, not an initial value</td>
+          </tr>
+          <tr>
+            <td>Minimum and maximum</td>
+            <td>Keep a real gap between them</td>
+            <td>With &ldquo;minimum=2, maximum=2, and the current instance count is 2, no scale action can occur&rdquo; &mdash; the limits are inclusive</td>
+          </tr>
+          <tr>
+            <td>Pre-scaling for a known event</td>
+            <td>A fixed-date or recurrence profile, not manual scaling</td>
+            <td>&ldquo;Manual scaling is temporary unless you also reset the autoscale rules&rdquo;, and the engine re-evaluates every 30 to 60 seconds</td>
+          </tr>
+          <tr>
+            <td>Cooldown values</td>
+            <td>Set every rule's, and reason from the shortest</td>
+            <td>Cooldown is per rule and &ldquo;isn't applied globally.&rdquo; A 40-minute scale-in cooldown fires at 10:40 regardless of a 60-minute scale-out cooldown</td>
+          </tr>
+          <tr>
+            <td>Editing autoscale during an incident</td>
+            <td>Know that it clears all damping</td>
+            <td>&ldquo;Updating an autoscale setting resets the scale action timestamp and clears the cooldown state for all rules&rdquo;</td>
+          </tr>
+          <tr>
+            <td>&ldquo;Autoscale isn't working&rdquo;</td>
+            <td>Check Run history and the activity log before changing thresholds</td>
+            <td>A deferred scale-in produces no event at all. <code>Flapping</code> means the attempt was aborted &mdash; &ldquo;consider whether your thresholds are too narrow&rdquo;; <code>FlappingOccurred</code> means it scaled to an adjusted count and &ldquo;no action required&rdquo;</td>
+          </tr>
+          <tr>
+            <td>Monitoring autoscale itself</td>
+            <td>An activity log alert, plus email or webhook notifications</td>
+            <td>Every scale action is logged, including metric unavailability and recovery. Without an alert, the blind-mode scale-out is invisible</td>
+          </tr>
+          <tr>
+            <td>A capacity problem that is &ldquo;this instance is too small&rdquo;</td>
+            <td>Not autoscale</td>
+            <td>&ldquo;Autoscale does not support vertical scaling&rdquo; &mdash; it changes instance count only</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>The reason autoscale is harder than its interface suggests is that it is a control loop whose measurement is a function of its own output. A thermostat does not cool the room by changing what a degree means; an autoscale rule does exactly that, because the threshold is per instance and the action changes the instance count. Every documented oddity in this post &mdash; the queue that fires at double, the scale-in that is deferred, the &minus;10 that becomes &minus;3 &mdash; is the platform compensating for a loop you opened by writing two numbers that looked independent and were not.</p>
+    <p>Which suggests a different habit from threshold-tuning. Before committing a rule, compute what the metric will read immediately <em>after</em> the action fires, at one instance more and one instance fewer. If that value crosses the opposite threshold, the rule is already wrong and no amount of adjusting the window will fix it. That is the same arithmetic the engine does on your behalf, and doing it first is the difference between margin you chose and margin the platform imposed while logging that it had to.</p>
+    <p>The second habit is smaller and saves more time: when autoscale appears to be doing nothing, read the run history before touching a number. Doing nothing is one of the things it is designed to do, and it says so in the log.</p>
+    <div class="callout">
+      <p><strong>The one-line version.</strong> A threshold is a per-instance fraction, scaling changes its denominator, and the engine will quietly refuse, defer or shrink any scale-in that would restart the loop &mdash; while executing every scale-out exactly as written.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official Azure Reference</h2>
+    <ul>
+      <li><a href="https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings" target="_blank" rel="noopener">Understand autoscale settings in Azure Monitor &mdash; the one-setting-per-resource rule, the profile and rule containment with its 20-profile and 10-rule limits, the one-profile-per-run execution model, the three profile types with the single default profile constraint, the fixed-date single-run behaviour and its 365-day span limit, the recurrence profile's absent end date and the portal's automatic default-profile rewrite, the fixed-date then recurring then default evaluation order with first-match-wins, the setting location differing from the resource location, the metricResourceUri pointing at a different resource, the full metricTrigger field descriptions for timeGrain, statistic, timeWindow and timeAggregation with their allowed values and the transient-spike rationale, the dividePerInstance flag with its Sum-and-Count-but-not-Average guidance, the scaleAction direction, value and cooldown fields, the highest-capacity resolution for multiple scale-out rules with the three-versus-five and percentage examples, the all-rules requirement and fewest-instances-removed resolution for scale-in with the five-versus-seven example, the pre-evaluation of scale-in for flapping, the per-rule independent cooldown with the explicit statement that cooldown is not global, the 60-and-40-minute worked example with its 10:00, 10:30, 10:40 and 11:00 timeline, the cooldown reset on settings update, the profile-boundary adjustment exempt from metric-rule cooldowns, the concurrent-operation note, the 30-to-60-second job interval, and the capacity minimum, maximum and default semantics including the metric-read-failure behaviour</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices" target="_blank" rel="noopener">Best practices for autoscale &mdash; the statement that thresholds are calculated at the instance level and that every scale action is written to the activity log, the equal-minimum-and-maximum lock with the inclusive-limits note, the manual scaling reset with its 3-to-6 range example and the temporary-unless-you-reset statement, the always-pair-scale-out-and-scale-in guidance with the single-direction consequence, the same-metric recommendation and the CPU-90-memory-90-CPU-45 anti-pattern, the statistic versus timeAggregation stage explanation with its allowed-values table and the Average-then-Maximum worked example, the queue-length per-instance threshold warning and the full five-step worked sequence with its 50, 25, 100, 150 and 30 figures, the any-rule and all-rules table for scale-out and scale-in, the four-rule example with the 76/50, 50/76 and 25/51 outcomes and the 29-and-49 requirement, the safe-default-instance-count guidance with the metric-read-failure behaviour, the six activity log conditions, and the Flapping versus FlappingOccurred log types with their recommended actions</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-flapping" target="_blank" rel="noopener">Autoscale flapping &mdash; the definition of flapping as a loop of opposing scale events, the pre-evaluation of pending scale-in actions with the skip-or-scale-less outcomes, the 30-to-60-second evaluation interval, the explicit statement that flapping checks do not occur for scale-out events and that only scale-in is deferred, the three named causes, the CPU worked example with its 56 and 28 percent table across T0 to T3 and the defer-until-below-30-percent resolution, the thread-count example with its 1250, 625 and 417 figures and the 1250-divided-by-2 pre-check, the skip-and-reevaluate behaviour, the statement that it looks like autoscale isn't working and the direction to the Run history tab, the adequate-margin example with the 600 and 400 thresholds and the below-1200 total, the scale-by-less behaviour with the 30-instance, 3000-request, 65-percent example and the minus-10-becomes-minus-3 outcome, the search for an instance count where all metrics are within thresholds, the Scale down will occur with updated instance count to avoid flapping log description, the skip-if-no-suitable-count fallback, the note on trying lower intermediate counts, the sample activity log record with its 6, 1 and 4 counts, and the KQL query for finding flapping</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-common-metrics" target="_blank" rel="noopener">Autoscale common metrics &mdash; the scale-on-any-metric statement with the firewall-traffic example, the PowerShell and CLI metric-definition commands, the host-level-by-default statement and the collected-from-the-host-rather-than-an-agent definition, the likely-disabled-in-your-Diagnostics-extension diagnostic and the update-the-configuration remedy, the statement that the extension emits metrics taken from inside the VM enabling autoscale on metrics not emitted by default, the full Windows and Linux guest-OS metric tables including the memory and processor counters, the Web Apps metric list, the Storage and Service Bus queue-length per-instance threshold with the two-instances-and-100-threshold-fires-at-200 example, and the ApproximateMessageCount and ActiveMessageCount metricName configuration for scale sets</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-overview" target="_blank" rel="noopener">Autoscale in Azure Monitor &mdash; the definition of autoscale, the horizontal-versus-vertical distinction and the explicit statement that vertical scaling is unsupported with its hardware-limit, regional-availability and restart reasoning, the note that availability sets are an older scaling feature with limited support and the recommendation to migrate to scale sets, the OR-for-scale-out against AND-for-scale-in logic statement, the metric-based and time-based rule types, the scale, email and webhook actions, custom metrics via Application Insights, predictive autoscale's CPU forecasting, the diagnostics-agent versus Azure-infrastructure telemetry contrast between scale sets and App Service, the settings terminology table with its 20-profile and 10-rule limits, and the supported services list</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machine-scale-sets/virtual-machine-scale-sets-autoscale-overview" target="_blank" rel="noopener">Overview of autoscale with Virtual Machine Scale Sets &mdash; the scale-set-side view of the same mechanism (no claims drawn from it)</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-predictive" target="_blank" rel="noopener">Use predictive autoscale to scale out before load demands begin &mdash; the forecasting mode mentioned above (no claims drawn from it)</a></li>
+    </ul>
+  </div>
+
+</div>

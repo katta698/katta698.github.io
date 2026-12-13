@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Azure Architecture Series #122 — Autoscale Rules, and What a Metric Really Measures | Jayanth Katta Blog</title>
+<meta name="description" content="An autoscale threshold is calculated per instance, so scaling changes the number the rule compares against: why a queue threshold of 50 fires at 100, why scale-out is OR while scale-in is AND, and why Azure defers or shrinks a scale-in to avoid flapping."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="Autoscale Rules, and What a Metric Really Measures"/>
+<meta property="og:description" content="An autoscale threshold is calculated per instance, so scaling changes the number the rule compares against: why a queue threshold of 50 fires at 100, why scale-out is OR while scale-in is AND, and why Azure defers or shrinks a scale-in to avoid flapping."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/azure-architecture-autoscale-rules-and-what-a-metric-really-measures/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="Autoscale Rules, and What a Metric Really Measures"/>
+<meta name="twitter:description" content="An autoscale threshold is calculated per instance, so scaling changes the number the rule compares against: why a queue threshold of 50 fires at 100, why scale-out is OR while scale-in is AND, and why Azure defers or shrinks a scale-in to avoid flapping."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/azure-architecture-autoscale-rules-and-what-a-metric-really-measures/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/brand-mark-96.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=d3b5b0ff"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=2446f502" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=2446f502">
+<script src="/blog/assets/site-footer.js?v=2446f502" data-site-footer defer></script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>Azure Architecture Series #122 — Autoscale Rules, and What a Metric Really Measures…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">Azure</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">Azure Architecture Series</span></div>
+      <h1>Azure Architecture Series #122 — Autoscale Rules, and What a Metric Really Measures</h1>
+      <p class="post-description"></p>
+      <div class="post-info">
+        <span>Dec 13, 2026</span>
+        <span class="post-info-dot"></span>
+        <span>25 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 13 December 2026.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="azure-architecture-autoscale-rules-and-what-a-metric-really-measures" data-topics="Azure,Architecture,Azure Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official Azure Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>The last post ended with a recommendation borrowed from the reliability guide: configure autoscale rules on CPU or memory, because a scale set &ldquo;isn't guaranteed to automatically add new instances into healthy zones&rdquo; and autoscale is the mechanism that makes it respond. That is good advice, and it quietly hands you a configuration problem with more edges than it appears to have.</p>
+    <p>An autoscale rule reads like a sentence anybody can write. <em>If CPU is above 75%, add an instance.</em> Two numbers and a direction. The portal presents it as exactly that, and the result is that autoscale is usually configured in about ninety seconds and then not thought about again until something strange happens &mdash; a queue that is visibly backed up with no scale-out, or a scale set that sits at the same instance count for a day while the metric charts swing.</p>
+    <p>Both of those symptoms come from the same place, and it is not a bug. It is the sentence in the best-practices page that is easy to read past:</p>
+    <div class="callout red">
+      <p><strong>&ldquo;Thresholds are calculated at the instance level.&rdquo;</strong></p>
+      <p>So a threshold is never an absolute. It is a ratio, and the thing in its denominator is the number of instances &mdash; which is precisely the quantity your rule exists to change. Acting on the metric moves the metric you acted on.</p>
+    </div>
+    <p>That single property generates most of the surprises: queue thresholds that fire at double the number you wrote, scale-in rules that never trigger, scale actions that execute at a smaller size than the rule specifies, and an autoscale engine that deliberately does nothing and logs that it did nothing. None of it is arbitrary. All of it is documented. This post is about reading the rule the way the engine does.</p>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <figure class="screenshot">
+      <img src="/blog/assets/diagrams/az-122-autoscale-rules-and-what-a-metric-really-measures.svg" alt="Diagram: autoscale rules in four bands. The first band shows that the queue threshold you write is not the queue length you get, quoting that the threshold is the average number of messages available per current number of instances. With two instances and a queue of 50, that is 25 per instance and no scale-out occurs even though the queue looks full; with two instances and a queue of 100 it is 50 per instance and the first scale-out finally happens at double the number written. With three instances the next scale-out needs 150 because 150 divided by 3 is 50, and a scale-in threshold of 10 happens at a total of 30 because 30 divided by 3 is 10. The band notes that for Sum and Count metrics the division is an explicit flag called dividePerInstance, useful for metrics aggregated by Sum and Count but not for Average. The second band shows that a rule aggregates twice through two fields that look alike: timeGrain is the sampling duration where PT1M gives one sample per minute, statistic combines across instances per sample with options Average, Min, Max, Sum and Count, timeWindow sets how far back to look where PT10M is the past ten minutes, and timeAggregation combines over time across samples with options Average, Minimum, Maximum, Total, Count and Last. The worked example given is a one-minute timeGrain with statistic Average and timeAggregation Maximum, where autoscale first averages the metric across instances for each minute then compares the highest one-minute average in the time window with the rule threshold, and the band observes that average-of-max and max-of-average are different rules while nothing in the portal labels which stage you are editing. The third band states that scale-out is OR and scale-in is AND, and that the asymmetry is deliberate: autoscale runs if any rule is met for scale-out and the highest capacity wins when several fire, while scale-in requires all rules to be met and the fewest instances are removed when several fire. In the documented four-rule example, CPU at 25 percent with memory at 51 percent does not scale in, because it needs CPU at 29 percent and memory at 49 percent. Profiles are evaluated fixed-date, then recurring, then default, with the first match winning and one profile executed per run. Cooldown is per rule rather than global, so with a sixty-minute scale-out cooldown and a forty-minute scale-in cooldown the scale-in becomes eligible at 10:40. Editing the setting clears the cooldown state for all rules, taking every brake off at once. The band closes by noting that if the metric cannot be read, autoscale scales out to the default count and never scales in below it. The fourth band covers flapping and why a healthy autoscale can look broken. With scale-out above 50 percent and scale-in below 30 percent, one instance at 56 percent scales out, the same load on two instances reads 28 percent which is under the scale-in threshold, and scaling in returns it to 56 percent, producing a loop from two reasonable numbers. Azure estimates the result first, then defers the scale-in and re-evaluates. The check is one-sided on purpose, because checking for potential flapping does not occur for scale-out events. Alternatively the engine part-scales, so a rule specifying minus ten becomes minus three, taking thirty instances to twenty-seven while searching for a safe count. The symptom is that it looks like autoscale is not working since no scale event takes place, and the places to look are the Run history tab and the activity log, where Flapping means aborted and FlappingOccurred means adjusted. The diagram closes by noting that the fix is margin rather than tuning: scaling out at 600 threads and in below 600 flaps, while out at 600 and in below 400 does not, because the total must fall under 1,200 before three instances become two. The named causes are thin margins, scaling by more than one instance, and mismatched metrics." />
+      <figcaption>Every threshold is a fraction, and scaling changes the denominator.</figcaption>
+    </figure>
+
+    <h3>What autoscale is, and the one thing it is not</h3>
+    <p>&ldquo;Autoscale is a service that automatically adds and removes resources according to the load on your application.&rdquo; It is an Azure Monitor feature rather than a scale set feature, which is why its documentation lives under Monitor and why it drives App Service, API Management, Data Explorer, Stream Analytics, SignalR Premium, Machine Learning endpoints, Spring Apps and Service Bus as well as scale sets.</p>
+    <p>The boundary is firm and worth stating because people reach for it: <strong>&ldquo;Autoscale does not support vertical scaling.&rdquo;</strong> It changes how many instances you have, never how big they are. The reasoning given is practical &mdash; vertical scaling &ldquo;is limited by the availability of larger hardware, which eventually reaches an upper limit&rdquo;, hardware availability &ldquo;varies in Azure by region&rdquo;, and it &ldquo;might also require a restart of the VM during the scaling process&rdquo;. If your capacity problem is that one instance is too small, autoscale is not the tool.</p>
+    <p>There is also a one-line footnote that completes the arc of the last three posts. Availability sets are described as &ldquo;an older scaling feature for virtual machines with limited support&rdquo;, with a recommendation to migrate to scale sets &ldquo;for faster and more reliable autoscale support&rdquo;. #121 noted that autoscale is a scale-set capability availability sets do not have; here is the same statement from the autoscale side.</p>
+
+    <h3>The shape of a setting</h3>
+    <p>One resource, one setting, and a strict containment: &ldquo;You can only have one autoscale setting per resource.&rdquo; Inside it:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Level</th><th>What it holds</th><th>Limit</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Setting</td><td>Profiles and one notification configuration</td><td>One per resource</td></tr>
+          <tr><td>Profile (&ldquo;scale condition&rdquo;)</td><td>Minimum, maximum and default instance counts, plus rules and an optional schedule</td><td>Up to 20 per setting</td></tr>
+          <tr><td>Rule</td><td>A <code>metricTrigger</code> and a <code>scaleAction</code></td><td>Up to 10 per profile</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The important structural fact is that profiles are not combined: &ldquo;Each time the autoscale engine runs, it executes one profile.&rdquo; Selection is by precedence, and the first match wins &mdash; <strong>fixed-date profiles, then recurring profiles, then the default profile</strong>. A recurring profile has no end time of its own; &ldquo;the start time of the following profile sets the end date and time&rdquo;, which is why the portal silently rewrites your default profile's start time when you add a recurrence. A fixed-date profile cannot span more than 365 days.</p>
+    <p>One field is easy to overlook because it sounds like documentation metadata rather than configuration: the autoscale setting has its own <code>location</code>, and &ldquo;This location can be different from the location of the resource being scaled.&rdquo; So can the metric source &mdash; <code>metricResourceUri</code> &ldquo;in most cases&hellip; is the same as the resource being scaled&rdquo; but need not be. That is what makes the documentation's own striking example possible: &ldquo;scale a Virtual Machine Scale Set based on the amount of traffic on a firewall.&rdquo;</p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <h3>Because a queue threshold fires at a number you did not write</h3>
+    <p>Start with the clearest case, because queue depth feels like the one metric that is obviously absolute. It is not. &ldquo;For queue-length metrics (Azure Storage queue or Azure Service Bus queue), the threshold is the average number of messages available per current number of instances.&rdquo;</p>
+    <p>The documentation walks a sequence, and it is worth following to the end because the trigger point moves on every step:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>State</th><th>Total messages</th><th>Per instance</th><th>What happens</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>2 instances</td><td>50</td><td>25</td><td><strong>No scale-out.</strong> &ldquo;You might assume that autoscale should start a scale-out action. However&hellip; it's still 50/2 = 25 messages per instance&rdquo;</td></tr>
+          <tr><td>2 instances</td><td>100</td><td>50</td><td>First scale-out &mdash; &ldquo;For the first scale-out action to happen, the total message count in the queue should be 100&rdquo;</td></tr>
+          <tr><td>3 instances</td><td>150</td><td>50</td><td>Second scale-out &mdash; &ldquo;won't happen until the total message count in the queue reaches 150 because 150/3 = 50&rdquo;</td></tr>
+          <tr><td>3 instances</td><td>30</td><td>10</td><td>First scale-in &mdash; &ldquo;because 30/3 = 10 messages per instance, which is the scale-in threshold&rdquo;</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>A rule written as &ldquo;scale out at 50 messages&rdquo; therefore does not fire at 50 messages at any point in its life. It fires at 100, then 150, then 200, because the number it compares against grows with every success. Someone watching the queue chart and the instance count will reasonably conclude the rule is broken.</p>
+    <p>For metrics other than the built-in queue ones, the same division is available but explicit. <code>dividePerInstance</code> &ldquo;is useful for metrics aggregated by <code>Sum</code> and <code>Count</code> but not for <code>Average</code> aggregations&rdquo; &mdash; which is the right default, since an average across instances is already per-instance and dividing it again would be meaningless. The practical reading: if you are scaling on a <code>Sum</code> of anything, decide deliberately whether you want the fleet total or the per-instance share, because both are expressible and they behave completely differently as the fleet grows.</p>
+
+    <h3>Because a rule aggregates twice, through two fields that look like the same field</h3>
+    <p>A <code>metricTrigger</code> has four time-and-aggregation fields and two of them have nearly the same name. They do different jobs at different stages, and the distinction is the most common source of a rule that technically works and does not mean what its author intended.</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Field</th><th>Stage</th><th>Combines</th><th>Allowed values</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>timeGrain</code></td><td>Sampling</td><td>Nothing &mdash; sets the sample period. <code>PT1M</code> is &ldquo;one metric sample per minute&rdquo;</td><td>A duration</td></tr>
+          <tr><td><code>statistic</code></td><td>First</td><td><strong>Across instances</strong>, within each sample</td><td><code>Average</code>, <code>Min</code>, <code>Max</code>, <code>Sum</code>, <code>Count</code></td></tr>
+          <tr><td><code>timeWindow</code></td><td>Lookback</td><td>Nothing &mdash; sets how far back to query. <code>PT10M</code> queries &ldquo;metrics for the past 10 minutes&rdquo;</td><td>A duration</td></tr>
+          <tr><td><code>timeAggregation</code></td><td>Second</td><td><strong>Over time</strong>, across the samples in the window</td><td><code>Average</code>, <code>Minimum</code>, <code>Maximum</code>, <code>Total</code>, <code>Count</code>, <code>Last</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The documentation's worked example makes the ordering concrete: with &ldquo;a 1-minute <code>timeGrain</code>, <code>statistic</code> set to <code>Average</code>, and <code>timeAggregation</code> set to <code>Maximum</code>, autoscale first averages the metric across instances for each minute. It then compares the highest 1-minute average in the time window with the rule threshold.&rdquo;</p>
+    <p>Reverse the two and you get a different rule entirely: the average, over ten minutes, of the single busiest instance in each minute. The first is &ldquo;the fleet's worst minute&rdquo;; the second is &ldquo;the typical state of the hottest instance&rdquo;. Both are defensible. Only one is what you meant, and the portal's labels &mdash; &ldquo;Time grain statistic&rdquo; and &ldquo;Time aggregation&rdquo; &mdash; do not make the stage obvious.</p>
+    <p>The <code>timeWindow</code> is doing real work too, and it is not merely a smoothing preference: it &ldquo;allows your metrics to be normalized and avoids reacting to transient spikes.&rdquo; A short window plus a tight threshold is the configuration most likely to produce the behaviour in the last section of this post.</p>
+
+    <h3>Because scale-out and scale-in are evaluated by different logic</h3>
+    <p>This is stated plainly and is still routinely missed, because the rules sit in one undifferentiated list in the portal. &ldquo;Autoscale scales out if <em>any</em> of the rules are met. Autoscale scales in only if <em>all</em> the rules are met. In terms of logic operators, the OR operator is used for scaling out with multiple rules. The AND operator is used for scaling in with multiple rules.&rdquo;</p>
+    <p>The consequence appears in the documentation's four-rule example, and the final line of it is the one to memorise:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>CPU</th><th>Memory</th><th>Result</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>76%</td><td>50%</td><td>Scales out &mdash; one scale-out rule is enough</td></tr>
+          <tr><td>50%</td><td>76%</td><td>Scales out &mdash; the other one is enough</td></tr>
+          <tr><td>25%</td><td>51%</td><td><strong>Does not scale in.</strong> &ldquo;To scale in, CPU must be 29% and Memory 49%&rdquo;</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Add a scale-in rule and you have made scaling in <em>harder</em>, not more responsive. Every additional scale-in condition is another gate that must open simultaneously. A fleet that grows readily and never shrinks usually has three or four scale-in rules on different metrics, one of which is never quite quiet enough.</p>
+    <p>When several rules in one direction do fire, the tie-breaks are opposite and both favour capacity:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Direction</th><th>Resolution</th><th>Documented example</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Scale out</td><td>&ldquo;Autoscale scales to the highest specified capacity to ensure service availability&rdquo;</td><td>Rules of +3 and +5 both fire &rarr; scales out by 5. A count and a percentage are compared as counts &mdash; &ldquo;the higher of the two instance counts is used&rdquo;</td></tr>
+          <tr><td>Scale in</td><td>&ldquo;Autoscale scales in conservatively, removing the fewest instances&rdquo;</td><td>One rule lands on 5 instances, another on 7 &rarr; &ldquo;autoscale scales in to seven instances&rdquo;</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>And the guidance that follows from all of it is a single sentence: when you use a scale-in and scale-out pair, &ldquo;ideally use the same metric to control both.&rdquo; The anti-pattern is given explicitly &mdash; scale out on CPU above 90%, scale out on memory above 90%, scale in on CPU below 45%, with no memory scale-in rule. &ldquo;The memory usage might be over 90% while the CPU usage is under 45%. This scenario can lead to flapping for as long as both conditions are met.&rdquo;</p>
+
+    <h3>Because the metric you are scaling on may not be collected</h3>
+    <p>A detail that decides whether a rule can exist at all. &ldquo;By default, Azure Resource Manager-based virtual machines and Virtual Machine Scale Sets emit basic (host-level) metrics&rdquo;, and those host metrics &ldquo;describe your Azure VM but are collected from the Azure VM host rather than via agent installed on the guest VM.&rdquo;</p>
+    <p>Everything else comes from an agent. &ldquo;When you configure diagnostics data collection&hellip; the Azure Diagnostics extension also emits guest-OS performance counters. These counters are commonly known as 'guest-OS metrics'.&rdquo; The extension &ldquo;emits a set of metrics taken from inside of the VM, which means you can autoscale using metrics that aren't emitted by default.&rdquo;</p>
+    <p>Which side of that line a metric sits on is not guessable from the metric's name, and it matters most for the one everybody reaches for second. Memory appears in the guest-OS tables &mdash; <code>\Memory\% Committed Bytes In Use</code> and <code>\Memory\Available Bytes</code> for Windows, <code>\Memory\PercentUsedMemory</code> and <code>\Memory\PercentAvailableMemory</code> for Linux &mdash; which is to say it comes from the Diagnostics extension rather than from the host by default. The best-practices page's own illustrative rules are written against memory thresholds, which is a reasonable thing to illustrate with and a reminder that the examples assume a collection setup the examples do not mention.</p>
+    <div class="callout">
+      <p><strong>The diagnostic for &ldquo;my metric isn't in the list&rdquo;</strong> is given directly: &ldquo;If you're using Virtual Machine Scale Sets and you don't see a particular metric listed, it's likely <em>disabled</em> in your Diagnostics extension.&rdquo; And if the sampling is too coarse, &ldquo;you can update the diagnostics configuration.&rdquo;</p>
+      <p>Before writing a rule, enumerate what the resource actually emits: <code>az monitor metrics list-definitions --resource &lt;resource_id&gt;</code>, or <code>Get-AzMetricDefinition</code>.</p>
+    </div>
+    <p>Note also the asymmetry between services, which is stated in one sentence and explains why App Service autoscale feels more reliable out of the box: &ldquo;Virtual machine scale sets use telemetry data from Azure diagnostics agents to generate metrics. Telemetry for the Web Apps feature of Azure App Service and Azure Cloud Services comes directly from the Azure infrastructure.&rdquo; App Service exposes <code>CpuPercentage</code>, <code>MemoryPercentage</code>, <code>DiskQueueLength</code>, <code>HttpQueueLength</code>, <code>BytesReceived</code> and <code>BytesSent</code> without an agent anywhere.</p>
+
+    <h3>Because the engine refuses to obey your rule, on purpose</h3>
+    <p>Here is where the per-instance denominator closes the loop. &ldquo;Flapping refers to a loop condition that causes a series of opposing scale events. Flapping happens when a scale event triggers the opposite scale event.&rdquo;</p>
+    <p>The documentation's CPU example is built from two thresholds that would pass any review &mdash; out above 50%, in below 30%:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Time</th><th>Instances</th><th>CPU%</th><th>CPU% per instance</th><th>Scale event</th><th>Resulting count</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>T0</td><td>1</td><td>56%</td><td>56%</td><td>Scale out</td><td>2</td></tr>
+          <tr><td>T1</td><td>2</td><td>56%</td><td><strong>28%</strong></td><td>Scale in</td><td>1</td></tr>
+          <tr><td>T2</td><td>1</td><td>56%</td><td>56%</td><td>Scale out</td><td>2</td></tr>
+          <tr><td>T3</td><td>2</td><td>56%</td><td>28%</td><td>Scale in</td><td>1</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Nothing about the workload changed across those four rows. The load is constant at 56%. The only thing moving is the denominator, and it moves because the rule fired. The 20-point gap between 50 and 30 was not margin at all, because halving the fleet's reading takes 56% to 28% in one step &mdash; straight past the scale-in threshold.</p>
+    <p>Azure's response is to look before it leaps, and only in one direction:</p>
+    <div class="callout red">
+      <p>&ldquo;Autoscale evaluates a pending scale-in action to see if it would cause flapping. In cases where flapping could occur, autoscale may skip the scale action and reevaluate at the next run, or autoscale may scale by less than the specified number of resource instances.&rdquo;</p>
+      <p>And the asymmetry is deliberate and stated: <strong>&ldquo;To ensure adequate resources, checking for potential flapping doesn't occur for scale-out events. Autoscale will only defer a scale-in event to avoid flapping.&rdquo;</strong></p>
+    </div>
+    <p>So scale-out is unguarded and scale-in is second-guessed, which is the correct bias for availability and a surprising one if you have assumed symmetry. It also means a badly specified scale-out rule will execute exactly as written, every time.</p>
+    <p>When the engine does intervene, it does one of two things. It can <strong>skip</strong> &mdash; and this is the behaviour that reads as a broken autoscale, which the documentation says out loud: &ldquo;In this case, it looks like autoscale isn't working since no scale event takes place. Check the <em>Run history</em> tab on the autoscale setting page to see if there's any flapping.&rdquo;</p>
+    <p>Or it can <strong>partially obey</strong>. The multi-instance example is the clearest demonstration that the engine is solving rather than following:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Time</th><th>Instances</th><th>CPU</th><th>Request count</th><th>Scale event</th><th>Result</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>T0</td><td>30</td><td>65%</td><td>3000, or 100 per instance</td><td>No scale event</td><td>30</td></tr>
+          <tr><td>T1</td><td>30</td><td>65%</td><td>1500</td><td><strong>Scale in by 3</strong>, not by 10</td><td>27</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The rule said decrease by 10. Going to 20 instances would push estimated CPU above 70% and trigger a scale-out, so &ldquo;the autoscale engine estimates the CPU usage for instance counts above 20 until it finds an instance count where all metrics are within the defined thresholds&rdquo; &mdash; and settles on 27. There is a note extending this: if flapping would occur at the target, the engine &ldquo;will also try to scale to a lower number of instances between the current count and the target count&rdquo;, continuing if it finds a safe point. The activity log records it with a description including <em>Scale down will occur with updated instance count to avoid flapping</em>, and the sample log entry shows the gap plainly &mdash; current count 6, intended new count 1, actual new count 4.</p>
+    <p>The fix is not tuning. It is margin, and the thread-count example quantifies how much:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Rules</th><th>At 2&rarr;3 instances with 1250 threads</th><th>Outcome</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Out &ge; 600, in &lt; 600</td><td>625 per instance &rarr; out. Then 417 per instance &rarr; in. Checking shows 1250/2 = 625 again</td><td><strong>Flaps.</strong> Autoscale skips the scale-in</td></tr>
+          <tr><td>Out &ge; 600, in &lt; 400</td><td>625 per instance &rarr; out. Then 417 per instance &rarr; no event</td><td><strong>Stable.</strong> The total must fall below 1200 before three instances become two</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The three named causes are worth keeping as a checklist: &ldquo;Small or no margins between thresholds&rdquo;, &ldquo;Scaling by more than one instance&rdquo;, and &ldquo;Scaling in and out using different metrics&rdquo;. All three are things a reasonable person does on purpose.</p>
+
+    <h3>Because cooldown is per rule, and editing the setting removes it</h3>
+    <p>Cooldown looks like a property of the scale set. It is a property of each rule: &ldquo;Autoscale checks each rule's cooldown independently&rdquo;, and &ldquo;Cooldown isn't applied globally based on the rule that performed the most recent scale action.&rdquo;</p>
+    <p>The worked example shows what that permits &mdash; a scale-out cooldown of 60 minutes and a scale-in cooldown of 40:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Time</th><th>What happens</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>10:00</td><td>A CPU spike triggers a scale-out</td></tr>
+          <tr><td>10:30</td><td>CPU returns to normal and meets the scale-in condition. Deferred &mdash; the scale-in rule's own 40-minute cooldown has not elapsed</td></tr>
+          <tr><td>10:40</td><td>The scale-in rule becomes eligible and <strong>can scale in, even though the scale-out rule's cooldown runs until 11:00</strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>So the effective quiet period after a scale action is the <em>shortest</em> cooldown among the rules that might fire next, not the cooldown of the rule that just fired. A long scale-out cooldown does not hold the fleet steady if a scale-in rule has a short one.</p>
+    <div class="callout red">
+      <p><strong>And editing the setting releases every brake at once.</strong> &ldquo;Updating an autoscale setting resets the scale action timestamp and clears the cooldown state for all rules. The rules can become eligible during the next evaluation cycle.&rdquo;</p>
+      <p>Which means adjusting a threshold during an incident &mdash; the most likely moment for anyone to touch these settings &mdash; also removes whatever damping was in place, with the next evaluation arriving within 30 to 60 seconds.</p>
+    </div>
+    <p>One related behaviour sits outside the cooldown system entirely. If an update changes the minimum or maximum and current capacity falls outside the new range, autoscale moves capacity to the boundary, and that &ldquo;isn't a metric-triggered scale action and isn't subject to metric-rule cooldowns.&rdquo;</p>
+
+    <h3>Because the default instance count is a failure mode, not a starting value</h3>
+    <p>Of the three capacity numbers, two are self-explanatory and the third is not. Minimum and maximum bound every action. The default does something else: it is what autoscale falls back to when it cannot see.</p>
+    <p>&ldquo;If there's a problem reading the resource metric, and the current capacity is below the default, autoscale scales out to the default. This action ensures the availability of the resource. If the current capacity is already higher than the default capacity, autoscale doesn't scale in.&rdquo;</p>
+    <p>Read as a policy rather than a setting, that is: <em>on blindness, grow to the default and never shrink past it.</em> The bias is toward availability again, and the cost of a carelessly low default is a fleet that collapses to it during a metrics outage. Hence the guidance to &ldquo;always select a safe default instance count&rdquo;. It is also one of the six conditions autoscale writes to the activity log, alongside metric recovery &mdash; so a fleet that resized itself for no visible reason has a log entry explaining that the engine went blind.</p>
+    <p>Two smaller traps live in the same block. If minimum and maximum are equal and current capacity matches, &ldquo;no scale action can occur&rdquo; &mdash; the limits are inclusive and a range of one is a lock. And manual intervention does not survive: &ldquo;If you manually update the instance count to a value outside the minimum and maximum range, the autoscale engine automatically scales back to the minimum or maximum,&rdquo; with the documented example of a 3&ndash;6 range pulling a manual 8 back to 6 and a manual 1 up to 3 on the next run. &ldquo;Manual scaling is temporary unless you also reset the autoscale rules.&rdquo; Manually scaling up for a known event, without touching the profile, buys you under a minute.</p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Choose</th><th>Because</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Which metric controls scale-out and scale-in</td>
+            <td>The same one for both</td>
+            <td>&ldquo;Ideally use the same metric to control both. Otherwise, it's possible that the scale-in and scale-out conditions could be met at the same time and result in some level of flapping&rdquo;</td>
+          </tr>
+          <tr>
+            <td>Threshold margin</td>
+            <td>Wide enough that the post-scale reading stays inside it</td>
+            <td>The documented loop comes from 56% becoming 28% on a single scale-out. Compute the per-instance value at <em>n+1</em> and <em>n&minus;1</em> before committing the numbers</td>
+          </tr>
+          <tr>
+            <td>A queue-depth rule</td>
+            <td>Set the threshold as messages <em>per instance</em>, and work out the totals</td>
+            <td>&ldquo;The threshold is the average number of messages available per current number of instances.&rdquo; A threshold of 50 fires at 100 total, then 150, then 200</td>
+          </tr>
+          <tr>
+            <td>A rule on a <code>Sum</code> or <code>Count</code> metric</td>
+            <td>Decide <code>dividePerInstance</code> explicitly</td>
+            <td>It is &ldquo;useful for metrics aggregated by <code>Sum</code> and <code>Count</code> but not for <code>Average</code> aggregations.&rdquo; Fleet total and per-instance share diverge as the fleet grows</td>
+          </tr>
+          <tr>
+            <td><code>statistic</code> and <code>timeAggregation</code></td>
+            <td>Write down which combines across instances and which across time</td>
+            <td>They are two stages, not two spellings. <code>statistic</code> combines &ldquo;across instances for each sample&rdquo;; <code>timeAggregation</code> &ldquo;combines those samples over the rule's time window&rdquo;</td>
+          </tr>
+          <tr>
+            <td>Number of scale-in rules</td>
+            <td>As few as possible &mdash; ideally one</td>
+            <td>Scale-in &ldquo;requires <em>all</em> rules to be met.&rdquo; Each extra condition makes shrinking harder, which is how a fleet ends up never scaling in</td>
+          </tr>
+          <tr>
+            <td>Scaling by more than one instance at a time</td>
+            <td>Expect the engine to override it</td>
+            <td>&ldquo;Autoscale may scale by less than the number of instances specified in the rule.&rdquo; The documented case turns a &minus;10 rule into a &minus;3 action</td>
+          </tr>
+          <tr>
+            <td>Before writing any rule</td>
+            <td>Enumerate the emitted metrics</td>
+            <td>Host metrics come free; guest-OS metrics need the Diagnostics extension, and &ldquo;if you don't see a particular metric listed, it's likely <em>disabled</em> in your Diagnostics extension.&rdquo; Use <code>az monitor metrics list-definitions</code></td>
+          </tr>
+          <tr>
+            <td>Scaling a VM fleet on memory</td>
+            <td>Confirm the Diagnostics extension is deployed and the counter enabled</td>
+            <td>The memory counters appear in the guest-OS metric tables, which the extension emits &mdash; unlike App Service, whose telemetry &ldquo;comes directly from the Azure infrastructure&rdquo;</td>
+          </tr>
+          <tr>
+            <td>Default instance count</td>
+            <td>A number you would accept running on indefinitely</td>
+            <td>On a metric read failure autoscale scales out to the default and &ldquo;doesn't scale in&rdquo; below it. It is the blind-mode floor, not an initial value</td>
+          </tr>
+          <tr>
+            <td>Minimum and maximum</td>
+            <td>Keep a real gap between them</td>
+            <td>With &ldquo;minimum=2, maximum=2, and the current instance count is 2, no scale action can occur&rdquo; &mdash; the limits are inclusive</td>
+          </tr>
+          <tr>
+            <td>Pre-scaling for a known event</td>
+            <td>A fixed-date or recurrence profile, not manual scaling</td>
+            <td>&ldquo;Manual scaling is temporary unless you also reset the autoscale rules&rdquo;, and the engine re-evaluates every 30 to 60 seconds</td>
+          </tr>
+          <tr>
+            <td>Cooldown values</td>
+            <td>Set every rule's, and reason from the shortest</td>
+            <td>Cooldown is per rule and &ldquo;isn't applied globally.&rdquo; A 40-minute scale-in cooldown fires at 10:40 regardless of a 60-minute scale-out cooldown</td>
+          </tr>
+          <tr>
+            <td>Editing autoscale during an incident</td>
+            <td>Know that it clears all damping</td>
+            <td>&ldquo;Updating an autoscale setting resets the scale action timestamp and clears the cooldown state for all rules&rdquo;</td>
+          </tr>
+          <tr>
+            <td>&ldquo;Autoscale isn't working&rdquo;</td>
+            <td>Check Run history and the activity log before changing thresholds</td>
+            <td>A deferred scale-in produces no event at all. <code>Flapping</code> means the attempt was aborted &mdash; &ldquo;consider whether your thresholds are too narrow&rdquo;; <code>FlappingOccurred</code> means it scaled to an adjusted count and &ldquo;no action required&rdquo;</td>
+          </tr>
+          <tr>
+            <td>Monitoring autoscale itself</td>
+            <td>An activity log alert, plus email or webhook notifications</td>
+            <td>Every scale action is logged, including metric unavailability and recovery. Without an alert, the blind-mode scale-out is invisible</td>
+          </tr>
+          <tr>
+            <td>A capacity problem that is &ldquo;this instance is too small&rdquo;</td>
+            <td>Not autoscale</td>
+            <td>&ldquo;Autoscale does not support vertical scaling&rdquo; &mdash; it changes instance count only</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>The reason autoscale is harder than its interface suggests is that it is a control loop whose measurement is a function of its own output. A thermostat does not cool the room by changing what a degree means; an autoscale rule does exactly that, because the threshold is per instance and the action changes the instance count. Every documented oddity in this post &mdash; the queue that fires at double, the scale-in that is deferred, the &minus;10 that becomes &minus;3 &mdash; is the platform compensating for a loop you opened by writing two numbers that looked independent and were not.</p>
+    <p>Which suggests a different habit from threshold-tuning. Before committing a rule, compute what the metric will read immediately <em>after</em> the action fires, at one instance more and one instance fewer. If that value crosses the opposite threshold, the rule is already wrong and no amount of adjusting the window will fix it. That is the same arithmetic the engine does on your behalf, and doing it first is the difference between margin you chose and margin the platform imposed while logging that it had to.</p>
+    <p>The second habit is smaller and saves more time: when autoscale appears to be doing nothing, read the run history before touching a number. Doing nothing is one of the things it is designed to do, and it says so in the log.</p>
+    <div class="callout">
+      <p><strong>The one-line version.</strong> A threshold is a per-instance fraction, scaling changes its denominator, and the engine will quietly refuse, defer or shrink any scale-in that would restart the loop &mdash; while executing every scale-out exactly as written.</p>
+    </div>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official Azure Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official Azure Reference</h2>
+    <ul>
+      <li><a href="https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-understanding-settings" target="_blank" rel="noopener">Understand autoscale settings in Azure Monitor &mdash; the one-setting-per-resource rule, the profile and rule containment with its 20-profile and 10-rule limits, the one-profile-per-run execution model, the three profile types with the single default profile constraint, the fixed-date single-run behaviour and its 365-day span limit, the recurrence profile's absent end date and the portal's automatic default-profile rewrite, the fixed-date then recurring then default evaluation order with first-match-wins, the setting location differing from the resource location, the metricResourceUri pointing at a different resource, the full metricTrigger field descriptions for timeGrain, statistic, timeWindow and timeAggregation with their allowed values and the transient-spike rationale, the dividePerInstance flag with its Sum-and-Count-but-not-Average guidance, the scaleAction direction, value and cooldown fields, the highest-capacity resolution for multiple scale-out rules with the three-versus-five and percentage examples, the all-rules requirement and fewest-instances-removed resolution for scale-in with the five-versus-seven example, the pre-evaluation of scale-in for flapping, the per-rule independent cooldown with the explicit statement that cooldown is not global, the 60-and-40-minute worked example with its 10:00, 10:30, 10:40 and 11:00 timeline, the cooldown reset on settings update, the profile-boundary adjustment exempt from metric-rule cooldowns, the concurrent-operation note, the 30-to-60-second job interval, and the capacity minimum, maximum and default semantics including the metric-read-failure behaviour</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-best-practices" target="_blank" rel="noopener">Best practices for autoscale &mdash; the statement that thresholds are calculated at the instance level and that every scale action is written to the activity log, the equal-minimum-and-maximum lock with the inclusive-limits note, the manual scaling reset with its 3-to-6 range example and the temporary-unless-you-reset statement, the always-pair-scale-out-and-scale-in guidance with the single-direction consequence, the same-metric recommendation and the CPU-90-memory-90-CPU-45 anti-pattern, the statistic versus timeAggregation stage explanation with its allowed-values table and the Average-then-Maximum worked example, the queue-length per-instance threshold warning and the full five-step worked sequence with its 50, 25, 100, 150 and 30 figures, the any-rule and all-rules table for scale-out and scale-in, the four-rule example with the 76/50, 50/76 and 25/51 outcomes and the 29-and-49 requirement, the safe-default-instance-count guidance with the metric-read-failure behaviour, the six activity log conditions, and the Flapping versus FlappingOccurred log types with their recommended actions</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-flapping" target="_blank" rel="noopener">Autoscale flapping &mdash; the definition of flapping as a loop of opposing scale events, the pre-evaluation of pending scale-in actions with the skip-or-scale-less outcomes, the 30-to-60-second evaluation interval, the explicit statement that flapping checks do not occur for scale-out events and that only scale-in is deferred, the three named causes, the CPU worked example with its 56 and 28 percent table across T0 to T3 and the defer-until-below-30-percent resolution, the thread-count example with its 1250, 625 and 417 figures and the 1250-divided-by-2 pre-check, the skip-and-reevaluate behaviour, the statement that it looks like autoscale isn't working and the direction to the Run history tab, the adequate-margin example with the 600 and 400 thresholds and the below-1200 total, the scale-by-less behaviour with the 30-instance, 3000-request, 65-percent example and the minus-10-becomes-minus-3 outcome, the search for an instance count where all metrics are within thresholds, the Scale down will occur with updated instance count to avoid flapping log description, the skip-if-no-suitable-count fallback, the note on trying lower intermediate counts, the sample activity log record with its 6, 1 and 4 counts, and the KQL query for finding flapping</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-common-metrics" target="_blank" rel="noopener">Autoscale common metrics &mdash; the scale-on-any-metric statement with the firewall-traffic example, the PowerShell and CLI metric-definition commands, the host-level-by-default statement and the collected-from-the-host-rather-than-an-agent definition, the likely-disabled-in-your-Diagnostics-extension diagnostic and the update-the-configuration remedy, the statement that the extension emits metrics taken from inside the VM enabling autoscale on metrics not emitted by default, the full Windows and Linux guest-OS metric tables including the memory and processor counters, the Web Apps metric list, the Storage and Service Bus queue-length per-instance threshold with the two-instances-and-100-threshold-fires-at-200 example, and the ApproximateMessageCount and ActiveMessageCount metricName configuration for scale sets</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-overview" target="_blank" rel="noopener">Autoscale in Azure Monitor &mdash; the definition of autoscale, the horizontal-versus-vertical distinction and the explicit statement that vertical scaling is unsupported with its hardware-limit, regional-availability and restart reasoning, the note that availability sets are an older scaling feature with limited support and the recommendation to migrate to scale sets, the OR-for-scale-out against AND-for-scale-in logic statement, the metric-based and time-based rule types, the scale, email and webhook actions, custom metrics via Application Insights, predictive autoscale's CPU forecasting, the diagnostics-agent versus Azure-infrastructure telemetry contrast between scale sets and App Service, the settings terminology table with its 20-profile and 10-rule limits, and the supported services list</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machine-scale-sets/virtual-machine-scale-sets-autoscale-overview" target="_blank" rel="noopener">Overview of autoscale with Virtual Machine Scale Sets &mdash; the scale-set-side view of the same mechanism (no claims drawn from it)</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/azure-monitor/autoscale/autoscale-predictive" target="_blank" rel="noopener">Use predictive autoscale to scale out before load demands begin &mdash; the forecasting mode mentioned above (no claims drawn from it)</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">Azure</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">Azure Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/aws-architecture-preview-instance-types-from-requirements/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">AWS Architecture Series #142 — The preview does not run the filters</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/azure-architecture-autoscale-rules-and-what-a-metric-really-measures/';
+      this.page.identifier = 'azure-architecture-autoscale-rules-and-what-a-metric-really-measures';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=2446f502"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>
