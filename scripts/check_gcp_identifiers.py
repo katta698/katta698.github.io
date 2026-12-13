@@ -193,6 +193,28 @@ def main():
     if args.self_test:
         return self_test()
 
+    # Determine scope before loading the private lab configuration. A
+    # targeted AWS article check must not require a GCP lab checkout.
+    posts = []
+    matched = 0
+    for fn in sorted(os.listdir(POSTS)):
+        if not fn.endswith(".html"):
+            continue
+        if args.posts and not any(a in fn for a in args.posts):
+            continue
+        matched += 1
+        with open(os.path.join(POSTS, fn), encoding="utf-8") as fh:
+            text = fh.read()
+        if SERIES_LABEL not in front_matter(text):
+            continue
+        posts.append((fn, text))
+    if args.posts and matched and not posts:
+        print(f"Not applicable: none of the {matched} matched posts are in {SERIES_LABEL}.")
+        return 0
+    if not posts:
+        print("No matching posts to check.")
+        return 2
+
     try:
         values = derive_values()
     except Exception as e:
@@ -206,15 +228,7 @@ def main():
           f"{len(SHAPE_PATTERNS)} shape pattern(s).")
 
     failures, checked = 0, 0
-    for fn in sorted(os.listdir(POSTS)):
-        if not fn.endswith(".html"):
-            continue
-        if args.posts and not any(a in fn for a in args.posts):
-            continue
-        with open(os.path.join(POSTS, fn), encoding="utf-8") as fh:
-            text = fh.read()
-        if SERIES_LABEL not in front_matter(text):
-            continue
+    for fn, text in posts:
         checked += 1
         hits = scan(text, values)
         if hits:
