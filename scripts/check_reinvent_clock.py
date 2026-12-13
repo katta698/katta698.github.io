@@ -127,9 +127,7 @@ try:
               "finished" in after)
         fresh = pg2.inner_text("#fresh")
         print("  freshness:", fresh.replace("\n", " ")[:120])
-        check("freshness goes stale and says so",
-              "stale" in pg2.locator("#fresh").get_attribute("class")
-              or "days ago" in fresh)
+        check("archive identifies the end date and snapshot", "archive" in fresh and "December 4" in fresh)
         check("no errors after the event", not e2, str(e2)[:80])
         ctx2.close()
 

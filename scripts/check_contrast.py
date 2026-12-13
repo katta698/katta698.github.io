@@ -148,6 +148,9 @@ JS = r"""() => {
     if (el.children.length) continue;                    // leaves only
     const txt = (el.textContent || '').trim();
     if (!txt) continue;
+    // This aria-hidden seasonal glyph is decoration. Keep measuring actual
+    // copy even if someone accidentally marks a text container aria-hidden.
+    if (txt === '❄' && el.matches('#snowfall[aria-hidden="true"] > .snowflake')) continue;
     const r = el.getBoundingClientRect();
     if (r.width < 4 || r.height < 4) continue;           // not rendered
     const s = getComputedStyle(el);

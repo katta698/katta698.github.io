@@ -2225,7 +2225,7 @@
       'anything else that reads feeds. Nothing is shared with me.</p>' +
       '<ul class="sub-list">' +
       FEEDS.map(function (f) {
-        return '<li><a href="' + f[1] + '" target="_blank" rel="noopener">' +
+        return '<li><a href="/feed-reader.html?feed=' + f[1] + '" target="_blank" rel="noopener">' +
                '<span class="sub-name">' + f[0] +
                '</span>' + (f[2] ? '<span class="sub-note">' + f[2] + '</span>' : '') +
                '</a><button class="sub-copy" data-url="' + f[1] +

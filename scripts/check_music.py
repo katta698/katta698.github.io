@@ -1,38 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""The music button actually plays something, on every page.
-
-    python scripts/check_music.py
-    python scripts/check_music.py --live
-
-Why this exists
----------------
-Reported as: "your music icon doesn't work. When I click it, it doesn't make
-any sound." It had been broken on two of the five pages and nothing said so --
-no error, no failed request, no console message. The button pressed, the glyph
-changed, and the audio element sat there with no src and readyState 0.
-
-The cause was position in the document. hero-media.js wires #beach-audio, and
-that element is at the FOOT of every page. The script used to be loaded at the
-foot too, so it always found it. Then the script was moved up beside the hero
-<video> on the portfolio and the blog -- the video ships with no src and this
-file sets it, and loading at the foot left the hero a flat rectangle until it
-got there. The video got better and the audio silently stopped.
-
-Live status kept working, because it still loads the file at the foot. Two
-pages broken, three fine, no error anywhere: it looked like a per-page problem
-rather than an ordering one, which is the most expensive way for a bug to look.
-
-hero-media.js now waits for its element if it is not there yet, so it is safe
-to load from anywhere in the document. This checks the property that actually
-matters to a reader: press the button, and a second later the audio is playing
-and its clock is moving.
-
-Checking currentTime rather than just paused is deliberate. A media element
-reports paused=false the instant play() is called, before it has any data --
-the broken pages reported paused=false and made no sound. Only a clock that
-has advanced proves audio is really running.
-"""
+"""Check playback on Portfolio and the absence of active media on reading pages."""
 import argparse
 import http.server
 import os
@@ -44,7 +12,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAGES = ["/", "/blog/", "/intelligence/", "/intelligence/whats-new/",
-         "/intelligence/status/"]
+         "/intelligence/status/", "/data/", "/observability/"]
 
 STATE = """() => {
   const a = document.getElementById('beach-audio');
@@ -124,6 +92,13 @@ def main():
                 pg.goto(base + p, wait_until="load", timeout=60000)
                 pg.wait_for_timeout(2600)
 
+                if p != "/":
+                    if pg.locator("#audio-toggle:visible").count() or pg.evaluate(
+                        "() => [...document.querySelectorAll('#hero-video,#beach-audio')].some(m => !m.paused || m.currentSrc || m.getAttribute('src'))"
+                    ):
+                        problems.append("%s: unexpected Portfolio media" % p)
+                    ctx.close()
+                    continue
                 if pg.locator("#audio-toggle").count() == 0:
                     problems.append("%s: no music button on the page" % p)
                     ctx.close()
@@ -197,7 +172,7 @@ def main():
         print("\n  A button that presses, changes its glyph and makes no sound")
         print("  looks like it worked. Nothing else here reports it.")
         return 1
-    print("  The music button plays on all %d pages." % len(PAGES))
+    print("  Portfolio plays and %d reading pages stay silent." % (len(PAGES)-1))
     return 0
 
 

@@ -58,6 +58,7 @@ feed still remembers".
 """
 import argparse
 import concurrent.futures as futures
+import gzip
 import html
 import io
 import json
@@ -156,7 +157,12 @@ HEADLINE = ["OpenAI", "Anthropic", "Google", "xAI", "Meta", "Microsoft",
 def fetch(url, cap=2_500_000, timeout=30):
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.status, r.read(cap).decode("utf-8", "replace")
+        # Some feeds send gzip even when the request asks for identity.
+        raw = r.read(cap)
+        if raw.startswith(b"\x1f\x8b"):
+            with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
+                raw = stream.read(cap)
+        return r.status, raw.decode("utf-8", "replace")
 
 
 def when(text):

@@ -19,7 +19,7 @@ from:
   fewer sessions   the page is given a store with 100 removed. Every
                    number on it must say so -- header, scheduled subset,
                    callout, "Everything" tab, each lane, the prose total
-                   and the percentage of AWS's planned 2,200.
+                   and the percentage with a scheduled time.
 
   a reshuffled service table
                    lanes are defined as indices into the Services facet,
@@ -96,11 +96,6 @@ def main():
     smaller["sessions"] = smaller["sessions"][:-DROP]
     want = built - DROP
     want_sched = sum(1 for s in smaller["sessions"] if s.get("when"))
-    planned = int(re.search(r"var AWS_PLANNED = (\d+)",
-                            io.open(os.path.join(ROOT, "reinvent-2026",
-                                                 "app.js"),
-                                    encoding="utf-8").read()).group(1))
-
     srv = subprocess.Popen([sys.executable, "-m", "http.server", str(PORT)],
                            cwd=ROOT, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL)
@@ -129,7 +124,7 @@ def main():
                                         ("prose", want),
                                         ("scheduled", want_sched),
                                         ("pct", int(round(
-                                            100.0 * want / planned)))):
+                                            100.0 * want_sched / want)))):
                         seen = num(got[key])
                         ok = seen == expect
                         print("     %-10s %-7s expected %-7s %s"

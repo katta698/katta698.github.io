@@ -666,6 +666,7 @@ def build():
     body.append('<p class="ev-lede" id="ev-aws-links" hidden>More from AWS &middot; '
                 '<a href="https://aws.amazon.com/events/explore-aws-events/">Explore AWS events</a> &middot; '
                 '<a href="https://aws.amazon.com/events/community-day/">Community Days</a> &middot; '
+                '<a href="/reinvent-2026/">re:Invent 2026 archive</a> &middot; '
                 '<a href="https://aws.amazon.com/events/online-tech-talks/">Tech talks and webinars</a></p>')
     body.append('<p class="ev-none" id="ev-none" hidden>Nothing matches '
                 'those filters.</p>')

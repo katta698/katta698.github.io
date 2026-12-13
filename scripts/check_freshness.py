@@ -228,7 +228,11 @@ def audit(check_network=True):
             stale.append(p)
         for c in p["claims"]:
             if isinstance(c, dict) and c.get("source"):
-                jobs.append((p, c["source"]))
+                source = str(c["source"]).strip()
+                if not host_of(source):
+                    unchecked.append((p["name"], source, "Non-URL evidence requires manual review"))
+                    continue
+                jobs.append((p, source))
 
     # Fetch each DISTINCT url once. A post cites the same page from several
     # claims -- az-014 cited get-compliance-data five times -- so fetching per
@@ -303,6 +307,8 @@ def audit(check_network=True):
 
 
 def report(posts, broken, moved, stale, unchecked, batch, offlist=()):
+    manual = sorted({(name, source) for name, source, _ in unchecked if not host_of(source)})
+    unchecked = [row for row in unchecked if host_of(row[1])]
     L = []
     add = L.append
     add("# Documentation freshness report")
@@ -316,6 +322,7 @@ def report(posts, broken, moved, stale, unchecked, batch, offlist=()):
     add("| Cited outside the vendor's own docs | %d |" % len(offlist))
     add("| Moved (redirecting) | %d |" % len(moved))
     add("| Badges older than %d days | %d |" % (STALE_DAYS, len(stale)))
+    add("| Non-URL sources for manual review | %d |" % len(manual))
     add("| Could not check (throttled / bot-blocked) | %d |" % len(unchecked))
     add("")
 
@@ -376,6 +383,13 @@ def report(posts, broken, moved, stale, unchecked, batch, offlist=()):
             "post prints still matches, update `verified:` to today, and fix "
             "any figure that moved. Do not just bump the date — that is the "
             "auto-stamping the badge rules forbid.")
+        add("")
+
+    if manual:
+        add("## Evidence for manual review")
+        add("")
+        for name, source in manual:
+            add("- **%s** — %s" % (name, source))
         add("")
 
     if unchecked:
