@@ -29,6 +29,8 @@ import hashlib
 import io
 import math
 import os
+import json
+from html import escape, unescape
 import re
 import sys
 from datetime import datetime
@@ -196,7 +198,16 @@ def build(src_path, prev_slug=None, prev_title=None):
                  "DECISIONS_CONTENT", "CLOSING_CONTENT"):
         tpl = tpl.replace("<p>{{%s}}</p>" % slot, "{{%s}}" % slot)
 
+    # A search snippet can differ from the lead paragraph readers see.
+    with open(os.path.join(ROOT, "scripts", "architecture_descriptions.json"),
+              encoding="utf-8") as descriptions:
+        overrides = json.load(descriptions)
+    snippet = fm.get("seo_description") or overrides.get(slug) or fm.get("problem")
+    if not snippet or not snippet.strip():
+        raise SystemExit(f"{slug}: supply seo_description or problem in front matter")
+
     repl = {
+        "{{META_DESCRIPTION}}": escape(unescape(snippet.strip())),
         "{{FULL_TITLE}}": title,
         "{{SHORT_TITLE}}": short_title,
         "{{DESCRIPTION}}": fm.get("problem", ""),

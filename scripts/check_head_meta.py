@@ -69,14 +69,6 @@ SKIP_PAT = re.compile(r"(^|/)(.*-(demo|preview|mockup|mockups\d?)"
 #
 # Each entry is (path pattern, the problems that are accepted on it).
 KNOWN = [
-    # 110 of the 121 Azure Architecture pages carry no description and no
-    # og:description. The other 11 do, and every AWS and GCP arch page does,
-    # so this is the Azure template as it stood for most of that series.
-    # These pages are externally_built -- sync never regenerates them -- so
-    # the fix is a one-off pass writing each post's own excerpt into its
-    # head, not a builder change. Tracked, not waved away.
-    (re.compile(r"blog[\\/]azure-architecture-[^\\/]+[\\/]index\.html$"),
-     ("no meta description", "no og:description")),
 
     # Two stale copies of the connect page, dated 22 November, sitting in the
     # published tree and serving to anyone who finds them. They are backups,
@@ -157,6 +149,11 @@ def audit(rel):
     for name, pat in REQUIRED:
         if not re.search(pat, head):
             bad.append("no %s" % name)
+    if rel.replace(os.sep, "/").startswith("blog/azure-architecture-"):
+        for field in ("description", "og:description", "twitter:description"):
+            values = re.findall(r'<meta (?:name|property)="' + field + r'" content="([^"]*)"', head)
+            if len(values) != 1 or not values[0].strip():
+                bad.append(f"expected one nonempty {field}")
     og = _OG_URL.search(head)
     canon = _CANON.search(head)
     if og and canon and og.group(1) != canon.group(1):
