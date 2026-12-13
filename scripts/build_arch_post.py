@@ -123,7 +123,7 @@ def previous_post(src_path):
     return fm["slug"], short
 
 
-def build(src_path, prev_slug=None, prev_title=None):
+def build(src_path, prev_slug=None, prev_title=None, *, defer_nav=False):
     # Derive the predecessor unless a caller deliberately overrode it.
     if prev_slug is None:
         prev_slug, prev_title = previous_post(src_path)
@@ -301,13 +301,14 @@ def build(src_path, prev_slug=None, prev_title=None):
     # these pages are externally_built, so sync_blog.py never regenerates them.
     # Without this step a series can only be read backwards, which is how 15
     # pages across the three clouds ended up with no forward link at all.
-    try:
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-        import fix_series_nav
-        fix_series_nav.backfill_all(quiet=True)
-    except Exception as exc:                                  # noqa: BLE001
-        print("  WARNING: could not back-fill the previous post's next link (%s)."
-              "  Run scripts/fix_series_nav.py by hand." % exc)
+    if not defer_nav:
+        try:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import fix_series_nav
+            fix_series_nav.backfill_all(quiet=True)
+        except Exception as exc:                                  # noqa: BLE001
+            print("  WARNING: could not back-fill the previous post's next link (%s)."
+                  "  Run scripts/fix_series_nav.py by hand." % exc)
 
     print("wrote %s" % out_path)
     print("  %s | %s | css v=%s" % (date_display, read_time, css_version))
@@ -327,6 +328,13 @@ def build(src_path, prev_slug=None, prev_title=None):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--batch"]:
+        if len(sys.argv) < 3:
+            raise SystemExit("Supply architecture sources after --batch")
+        # The queue performs one checked navigation pass after sync.
+        for source in sys.argv[2:]:
+            build(source, defer_nav=True)
+        raise SystemExit(0)
     if len(sys.argv) < 2:
         print(__doc__)
         sys.exit(2)

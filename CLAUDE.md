@@ -1,5 +1,16 @@
 # Claude Code Instructions — katta698.github.io
 
+## Publishing new HTML articles from site worktrees
+
+This section supersedes the manual push instructions below for new HTML
+articles with a unique slug. Keep all editorial, evidence and lab standards.
+When authorized to publish, use `python scripts/submit_post.py submit posts/FILE.html`.
+For review only use `preview`. The worker owns the build, checks, commit and push.
+Do not also run sync, stage generated pages or push HEAD:main for that article.
+Report the request ID and status. Stop on held or paused requests. Consult
+[the queue and rollback guide](docs/ARTICLE_QUEUE.md) for recovery.
+The manual path below remains for other changes and deliberate fallback.
+
 ## The lab documentation standard — ALL THREE CLOUDS
 
 **Read `docs/MASTER_STANDARD.md` before writing or restructuring any weekly lab

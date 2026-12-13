@@ -387,11 +387,14 @@ def git_state_is_clean_enough():
 
 
 def run(script, args):
+    import time
+    started = time.monotonic()
     print("\n" + "=" * 74)
     print("  %s %s" % (script, " ".join(args)))
     print("=" * 74)
     proc = subprocess.run([sys.executable, os.path.join(HERE, script)] + args,
                           cwd=ROOT)
+    print("  %s took %.1fs" % (script, time.monotonic()-started), flush=True)
     return proc.returncode
 
 

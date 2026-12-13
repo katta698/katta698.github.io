@@ -907,7 +907,8 @@ def check_source(slug, spec):
     """The posts/ file is what the RAG indexer reads."""
     pattern = '%s*.html' % spec['file_prefix']
     matches = [p for p in glob.glob(os.path.join(POSTS, pattern))
-               if ('slug: %s' % slug) in io.open(p, encoding='utf-8').read()]
+               if re.search(r"""^slug:\s*['"]?%s['"]?\s*(?:#.*)?$""" % re.escape(slug),
+                            io.open(p, encoding='utf-8').read(), re.M)]
     if not matches:
         err(slug, 'no posts/%s source file declares slug: %s '
                   '(RAG will not index it)' % (pattern, slug))
@@ -1334,7 +1335,17 @@ def main():
             return 2
         args = args[:i] + args[i + 2:]
 
-    slugs = [a for a in args if not a.startswith('--')]
+    # publish.py, preflight and CI supply source stems, but series_for_slug
+    # matches public URLs. Resolve exact filenames before testing the series.
+    slugs = []
+    for name in (a for a in args if not a.startswith('--')):
+        src = os.path.join(POSTS, name + '.html')
+        if os.path.basename(name) == name and os.path.isfile(src):
+            import yaml
+            raw = io.open(src, encoding='utf-8-sig').read()
+            fm = yaml.safe_load(raw.split('---', 2)[1]) if raw.startswith('---') else {}
+            name = fm.get('slug') or name
+        slugs.append(name)
     if not slugs:
         for key, spec in sorted(SERIES.items()):
             if only and key != only:
