@@ -4611,6 +4611,10 @@ def main():
             d.mkdir(parents=True, exist_ok=True)
             (d / "index.html").write_text(html, encoding="utf-8")
 
+    # Include externally built articles once the public card list is final.
+    from check_search_metadata import update_articles
+    update_articles(write=True)
+
     # Stale page directories from a shrinking archive would otherwise linger and
     # keep answering 200 with posts that have moved to another page.
     page_root = BLOG_DIR / "page"

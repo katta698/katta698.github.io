@@ -42,7 +42,12 @@ SKIP_DIRS = {".git", "node_modules", "_archive", "_templates", "scripts",
              # Reachable is not the same as worth indexing.
              "admin", "schedule"}
 SKIP_PATHS = {"offline.html", "404.html", "blog/simulator/index.html",
-              "palette-preview.html"}
+              "palette-preview.html",
+              "connect/conference-demo.html", "connect/contact-vs-connect-preview.html",
+              "connect/desktop-preview.html", "connect/index.before-iphone-fix.html",
+              "connect/index.paper.html", "connect/nav-embed-preview.html",
+              "connect/qa-preview.html", "how-this-was-made/caption-demo.html",
+              "subtitle-demo.html", "reports/aws-monthly-2026-08-analysis.html"}
 
 # How often each kind of page actually changes, as a hint rather than a claim.
 PRIORITY = [
@@ -212,11 +217,8 @@ def main():
         "User-agent: *",
         "Allow: /",
         "",
-        "# Not worth indexing: a toy, a service-worker fallback, and the",
-        "# paginated indexes, which are the same posts a second time.",
         "Disallow: /blog/simulator/",
         "Disallow: /offline.html",
-        "Disallow: /blog/page/",
         "Disallow: /admin/",
         "Disallow: /schedule/",
         "Disallow: /palette-preview.html",
