@@ -23,6 +23,8 @@
 // Themes without their own clips yet fall back to ocean, so the hero is
 // never blank while a theme is still being filled in.
 (function () {
+  // Only Portfolio opts into loading video, posters and sound.
+  if (!document.documentElement.hasAttribute("data-portfolio")) return;
   // Seasonal, India-leaning: mountains in the clear winter air, forest
   // greening through spring, ocean in summer, rain through the monsoon,
   // sunset in the autumn light, boho warmth from Diwali into December.
