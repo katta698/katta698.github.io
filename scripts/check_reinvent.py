@@ -379,6 +379,8 @@ def main():
                     "in the future. Every age the page computes from that is "
                     "wrong, and wrong in the direction that looks current"
                     % (captured, -age))
+            elif "re:Invent 2026 archive" in html:
+                print("  Archived snapshot from %s, with no scheduled refresh." % captured)
             elif age >= STALE_DAYS:
                 print("  NOTE: the catalog is %d days old. The page tells "
                       "readers so, but a refresh is overdue -- run "

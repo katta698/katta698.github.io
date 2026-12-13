@@ -1,51 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""The music button is drawn once, and the sound carries between tabs.
-
-    python scripts/check_audio_glyph.py
-    python scripts/check_audio_glyph.py --live
-
-Why this exists
----------------
-Two faults reported together, both about the same control:
-
-  "When I'm in portfolio, when I turn on music icon, the sound plays. But
-   when I shift to blog, the sound stops... rest of the tabs work fine."
-
-  "When I click on these tabs the music icon gonna flash. It goes back and
-   forth with the speaker symbol and the music icon."
-
-The sound. The <audio> element ships with no src; hero-media.js chooses the
-track and sets it. Three pages load that file at the FOOT, after the element,
-so the src is set during parsing. The blog loads it early, beside the hero
-video, so it defers to DOMContentLoaded and sets the src after the resume has
-already run. Measured at DOMContentLoaded:
-
-    /intelligence/   src=/blog/assets/audio/boho-3.mp3
-    /blog/           src=(none)
-
-play() on an element with no source neither throws nor warns, and the src
-assignment that follows resets the element and discards it. Silence, with the
-button correctly showing not-playing and nothing in the console.
-
-The glyph. It was painted three times per load -- the markup's hardcoded
-violin, then the instrument for today, then the speaker if sound was on:
-
-    243ms  the markup                 violin
-    331ms  paintInstrument            guitar
-    414ms  the resume, sound is on    speaker
-
-Neither script was wrong; the glyph depends on today's date and on a choice
-in localStorage, so a server cannot know it. The head script reads both
-before the first frame -- it already reads the theme there -- and CSS draws
-the glyph from what it leaves behind.
-
-So this checks the two things a reader experiences: how many DIFFERENT glyphs
-the button shows between navigation and settling (one, whatever it is), and
-whether sound turned on at the portfolio is still playing after walking every
-tab. It samples from commit, because both faults are finished within 500ms and
-invisible to anything that waits for the page to settle first.
-"""
+"""Check Portfolio sound state before and after visiting silent pages."""
 import argparse
 import http.server
 import os
@@ -150,7 +105,7 @@ def main():
 
             print("  the glyph is drawn once")
             for want in ("off", "on"):
-                for name, path in PAGES:
+                for name, path in PAGES[:1]:
                     ctx = b.new_context(viewport={"width": 1440, "height": 900})
                     ctx.add_init_script(
                         "try{localStorage.setItem('beachAudio','%s');}"
@@ -170,7 +125,20 @@ def main():
                     except Exception:                       # noqa: BLE001
                         pass
                     pg.wait_for_timeout(3000)
-                    seq = pg.evaluate("() => window.__v")
+                    # A play request clears paused before decoding starts.
+                    # Compare the glyph with actual clock progress.
+                    if want == "on":
+                        try:
+                            pg.wait_for_function("() => document.querySelector('#beach-audio')?.currentTime > 0", timeout=20000)
+                        except Exception:
+                            problems.append(name + ": saved sound did not start")
+                    seq = pg.evaluate("""() => {
+                      const seq = window.__v.slice();
+                      const b = document.querySelector('#audio-toggle');
+                      const last = b && getComputedStyle(b, '::before').content;
+                      if (last && seq[seq.length-1] !== last) seq.push(last);
+                      return seq;
+                    }""")
                     # Read BEFORE closing the context, or the evaluate below
                     # runs against a dead page.
                     playing = pg.evaluate(STATE)["playing"]
@@ -220,7 +188,7 @@ def main():
             # see it.
             blocked = pw.chromium.launch()
             print("  and with autoplay refused, as on a phone")
-            for name, path in PAGES:
+            for name, path in PAGES[:1]:
                 ctx = blocked.new_context(**pw.devices["iPhone 13"])
                 ctx.add_init_script(
                     "try{localStorage.setItem('beachAudio','on');}catch(e){}")
@@ -246,7 +214,7 @@ def main():
                         name, g, "playing" if st["playing"] else "silent"))
             blocked.close()
 
-            print("  the sound carries between tabs")
+            print("  the sound preference survives silent pages")
             ctx = b.new_context(viewport={"width": 1440, "height": 900})
             pg = ctx.new_page()
             pg.goto(base + "/", wait_until="load", timeout=90000)
@@ -260,6 +228,12 @@ def main():
                 pg.goto(base + path, wait_until="load", timeout=90000)
                 pg.wait_for_timeout(3000)
                 s = pg.evaluate(STATE)
+                if path != "/":
+                    if s["playing"] or s["t"] or pg.locator("#audio-toggle:visible").count():
+                        problems.append("%s: unexpected playback or visible sound control" % name)
+                    if pg.evaluate("localStorage.getItem('beachAudio')") != "on":
+                        problems.append("%s: playback preference lost" % name)
+                    continue
                 if not s["playing"] or s["t"] <= 0:
                     problems.append(
                         "%s: sound was on and this page is silent "
@@ -281,8 +255,7 @@ def main():
         print("\n  A glyph repainted after the first frame is a flash, and")
         print("  play() on a source-less element fails without saying so.")
         return 1
-    print("  One glyph per load on %d pages in both states, and the sound "
-          "survives the whole walk." % len(PAGES))
+    print("  Portfolio glyph and playback preference verified across navigation.")
     return 0
 
 

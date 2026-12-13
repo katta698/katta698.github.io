@@ -20,7 +20,7 @@ What the page asserts, and how it knows
 RESERVE vs open seating is not a guess and not a convention remembered from
 a previous year. The catalogue's own `scheduleAccess` field lists the
 registration groups allowed to put a session on their schedule, and across
-all 2,177 sessions it splits perfectly clean by format -- every session of a
+the archived sessions it splits perfectly clean by format -- every session of a
 type is either gated or open, with no mixed cases:
 
     gated (reserve)   Chalk talk, Workshop, Builders' session, Code talk,
@@ -254,7 +254,7 @@ def build():
     import page_head as ph
     head = ph.set_head_meta(
         head,
-        "re:Invent 2026 &mdash; the four days, as booked | Jayanth Katta",
+        "re:Invent 2026 archive &mdash; the four days, as booked | Jayanth Katta",
         "A worked re:Invent 2026 plan for an EC2 fleet, observability and "
         "FinOps engineer: four days, venue-anchored, with which formats can "
         "actually be reserved and which are walk-up.",
@@ -271,17 +271,17 @@ def build():
     # and none of the header markup it styles, so it rendered as a bare
     # document with no way back to the rest of the site.
     body = ['<body>', bep.nav_html(), '<main class="pl">',
-            '<h1>re:Invent 2026 &mdash; the four days</h1>',
+            '<h1>re:Invent 2026 archive &mdash; the four days</h1>',
             '<p class="pl-lede">Monday 30 November to Thursday 3 December, '
             'from a mid-Strip hotel. Built for a large EC2 estate: '
             'fleet and capacity, EBS and snapshots, observability '
             'and log analytics, FinOps, and where agents genuinely help with '
-            'any of it. <a href="/reinvent-2026/planner/">Build your own plan '
-            '&rarr;</a> &middot; <a href="/reinvent-2026/">all 2,177 sessions '
+            'any of it. <a href="/reinvent-2026/planner/">Open the archived planner '
+            '&rarr;</a> &middot; <a href="/reinvent-2026/">the archived sessions '
             '&rarr;</a></p>',
             '<p class="pl-lede">Every time, room and seat count on this page '
             'is read from the session catalogue when the page is built, not '
-            'typed in — AWS retimes sessions daily. A pick whose details '
+            'typed in — this is a historical snapshot. A pick whose details '
             'have changed since it was chosen is marked <span class="pl-tag '
             'pl-moved">moved</span> and shows both.</p>']
 
@@ -336,7 +336,7 @@ def build():
     body.append('</table>')
     body.append('<p class="pl-note">Which formats can be reserved is read from '
                 'the catalogue\'s own <code>scheduleAccess</code> field, not '
-                'from last year\'s habits. Across all 2,177 sessions it splits '
+                'from last year\'s habits. Across the archived sessions it splits '
                 'perfectly by format — every session of a type is either '
                 'gated or open, with no mixed cases. The registration site is '
                 'still the authority on its own rules: if it offers a Reserve '
