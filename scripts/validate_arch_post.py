@@ -429,7 +429,12 @@ SERIES = {
         'ref_heading': 'References',
         'first_section': '<h2>',
         'vendor': 'Azure',
-        'doc_hosts': ('learn.microsoft.com', 'azure.microsoft.com'),
+        # prices.azure.com is the Retail Prices API -- Microsoft's own price
+        # feed, and the only place a per-day figure can be read rather than
+        # transcribed from a marketing page. The lab reads prices from it by
+        # rule, so a price claim has nowhere else honest to point.
+        'doc_hosts': ('learn.microsoft.com', 'azure.microsoft.com',
+                      'prices.azure.com'),
         'shell_hosts': (),
         # First-party docs for the *tooling* this series is explicitly about.
         # Every lab series carries 'Terraform' in its own labels, and a lab that
