@@ -220,6 +220,8 @@ def main():
                                     ("the feed", "/intelligence/status/feed.xml"),
                                     ("the blog feed", "/blog/rss.xml")):
                     pg = b.new_page(viewport={"width": 900, "height": 900})
+                    if path.endswith(".xml"):
+                        path = "/feed-reader.html?feed=" + path
                     pg.goto("http://127.0.0.1:%d%s" % (port2, path),
                             wait_until="commit", timeout=60000)
                     pg.wait_for_timeout(2500)

@@ -1386,15 +1386,15 @@ document.documentElement.setAttribute("data-palette",p);})();
        below the map, the timeline and the sources -- where essentially nobody
        reached it. -->
   <p class="om-sub-line">Rather than checking: these are
-     <a href="/intelligence/status/feed.xml">feeds</a>. Put one in a feed reader
+     <a href="/feed-reader.html?feed=/intelligence/status/feed.xml">feeds</a>. Put one in a feed reader
      or in Slack and you will hear once when a cloud breaks and once when it
      clears. No sign-up and no email address &mdash; you are not on a list,
      because there is no list.</p>
   <p class="om-feeds">
-    <a href="/intelligence/status/feed.xml">All three clouds</a>
-    <a href="/intelligence/status/feed-aws.xml">AWS only</a>
-    <a href="/intelligence/status/feed-azure.xml">Azure only</a>
-    <a href="/intelligence/status/feed-gcp.xml">Google Cloud only</a>
+    <a href="/feed-reader.html?feed=/intelligence/status/feed.xml">All three clouds</a>
+    <a href="/feed-reader.html?feed=/intelligence/status/feed-aws.xml">AWS only</a>
+    <a href="/feed-reader.html?feed=/intelligence/status/feed-azure.xml">Azure only</a>
+    <a href="/feed-reader.html?feed=/intelligence/status/feed-gcp.xml">Google Cloud only</a>
   </p>
   __BODY__
   <h2>Last 90 days</h2>

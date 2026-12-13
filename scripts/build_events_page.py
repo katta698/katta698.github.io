@@ -195,6 +195,7 @@ STYLE = """
      and should be told plainly that AWS has not published the dates. */
   .ev-tbd { opacity: .82; }
   .ev-tbd .ev-when { color: var(--mut, var(--text-muted, #9C9A94)); }
+  #ev-aws-links a { color: var(--acc-ink, var(--acc, #C4A484)); }
   .ev-none { color: var(--mut, var(--text-muted, #9C9A94)); font-size: .9rem;
              padding: 1.5rem 0; }
   .ev-note { font-size: .78rem; color: var(--mut, var(--text-muted, #9C9A94));
@@ -202,6 +203,8 @@ STYLE = """
   @media (max-width: 600px) {
     .ev-when { min-width: 0; }
     .ev-group-label { min-width: 100%; }
+    .ev-pill { padding: .35rem .55rem; }
+    .ev-group { margin-bottom: .25rem; }
     /* The first event was 1.2 screens down on an iPhone: two paragraphs of
        lede plus three rows of filter pills filled the viewport, so the page
        opened with none of the thing it exists for. The second paragraph is
@@ -361,12 +364,19 @@ FILTER_JS = """<script>
  */
 (function () {
   var rows = [].slice.call(document.querySelectorAll('.ev-row'));
-  var state = { cloud: 'all', type: 'all', region: 'all' };
+  var state = { period: 'upcoming', cloud: 'all', type: 'all', region: 'all' };
 
   function apply() {
-    var shown = 0;
+    var shown = 0, total = 0, awsCount = 0;
+    var past = state.period === 'past';
+    document.getElementById('ev-archive').hidden = !past;
     rows.forEach(function (r) {
-      var ok = (state.cloud === 'all' || r.dataset.cloud === state.cloud) &&
+      var inPeriod = Boolean(r.closest('#ev-archive')) === past;
+      if (inPeriod) {
+        total++;
+        if (r.dataset.cloud === 'aws') awsCount++;
+      }
+      var ok = inPeriod && (state.cloud === 'all' || r.dataset.cloud === state.cloud) &&
                (state.type === 'all' || r.dataset.type === state.type) &&
                (state.region === 'all' || r.dataset.region === state.region);
       r.style.display = ok ? '' : 'none';
@@ -385,12 +395,13 @@ FILTER_JS = """<script>
     });
     var c = document.getElementById('ev-count');
     if (c) {
-      c.textContent = shown === rows.length
-        ? shown + ' events'
-        : shown + ' of ' + rows.length + ' events';
+      c.textContent = (shown === total ? shown : shown + ' of ' + total) +
+        (past ? ' past' : ' upcoming') + (total === 1 ? ' event' : ' events');
     }
-    var none = document.getElementById('ev-none');
-    if (none) none.hidden = shown > 0;
+    var awsEmpty = !past && state.cloud === 'aws' && !awsCount;
+    document.getElementById('ev-none').hidden = shown > 0 || awsEmpty;
+    document.getElementById('ev-aws-empty').hidden = !awsEmpty;
+    document.getElementById('ev-aws-links').hidden = state.cloud !== 'aws';
   }
 
   /* The chosen filters live in the URL, not only in memory.
@@ -409,8 +420,8 @@ FILTER_JS = """<script>
    */
   function toUrl() {
     var q = [];
-    ['cloud', 'type', 'region'].forEach(function (k) {
-      if (state[k] && state[k] !== 'all') {
+    ['period', 'cloud', 'type', 'region'].forEach(function (k) {
+      if (state[k] && state[k] !== (k === 'period' ? 'upcoming' : 'all')) {
         q.push(k + '=' + encodeURIComponent(state[k]));
       }
     });
@@ -421,9 +432,9 @@ FILTER_JS = """<script>
   function fromUrl() {
     var p;
     try { p = new URLSearchParams(location.search); } catch (e) { return; }
-    ['cloud', 'type', 'region'].forEach(function (k) {
+    ['period', 'cloud', 'type', 'region'].forEach(function (k) {
       var v = p.get(k);
-      if (!v) return;
+      if (!v || !/^[a-z-]+$/.test(v)) return;
       // Only a value this page actually offers. A hand-edited URL asking for
       // ?cloud=oracle should show everything, not nothing.
       var pill = document.querySelector(
@@ -543,22 +554,12 @@ def sources_html(events):
         '<div class="tw"><table class="src-tbl"><thead><tr><th>Cloud</th>'
         '<th>Source</th><th>Last read</th><th class="num">Held</th>'
         '<th>How it is read</th></tr></thead><tbody>%s</tbody></table></div>'
-        '<p class="note"><b>How it stays current.</b> Two scheduled jobs run '
-        'every morning, and neither needs anybody to remember them. At '
-        '05:40&nbsp;UTC the clouds’ directories are re-imported, so an event '
-        'they add or move appears here the same day. At 06:20&nbsp;UTC every '
-        'link on this page is opened in a real browser and has to still be '
-        'the page it claims to be — a dead or redirected link fails the run '
-        'rather than sitting here looking fine — and the list is reconciled '
-        'against what the clouds are advertising, so an event that exists and '
-        'is <i>missing</i> here fails too. That second question is the one a '
-        'valid-looking page cannot answer about itself.</p>'
-        '<p class="note">%d of the %d entries come from a machine-readable '
-        'directory and update without anyone touching them. The other %d are '
-        'the big announcements — re:Invent, Ignite, Next — which the clouds '
-        'publish as prose rather than as data; those are read by hand, carry '
-        'a note saying where the wording came from, and are never given a '
-        'date the cloud has not published.</p>'
+        '<p class="note">Daily checks compare the calendar with AWS Summits '
+        'and Microsoft’s tour directory. The importer also reads AWS Community '
+        'Days. A date or location that needs confirmation can delay a listing.</p>'
+        '<p class="note">%d of %d listings come from structured directories. '
+        'The other %d were checked by hand against vendor announcements. '
+        'Past events include only the listings kept in this calendar.</p>'
         % (rows, n_api, n_api + n_read, n_read))
 
 
@@ -570,8 +571,7 @@ def build():
     events = data.get("events", [])
     today = dt.date.today()
 
-    # Past events are not deleted from the store -- that is the record of what
-    # was verified -- but they do not belong on a page about what is coming.
+    # Keep confirmed history separate from the default upcoming list.
     upcoming = []
     for e in events:
         if not e.get("start"):
@@ -587,21 +587,20 @@ def build():
                    key=lambda x: x["start"])
     undated = [e for e in upcoming if not e.get("start")]
 
-    clouds = [c for c in ("aws", "azure", "gcp")
-              if any(e.get("cloud") == c for e in upcoming)]
-    types = sorted({e.get("type") for e in upcoming if e.get("type")})
+    past = sorted([e for e in events if e not in upcoming],
+                  key=lambda e: e["start"], reverse=True)
+    clouds = ["aws", "azure", "gcp"]
+    types = sorted({e.get("type") for e in events if e.get("type")})
     regions = [r for r in ("north-america", "europe", "apac", "latam",
                            "middle-east", "africa", "online")
-               if any(e.get("region") == r for e in upcoming)]
+               if any(e.get("region") == r for e in events)]
 
     body = []
     body.append('<div class="ev-wrap"><div class="ev-head">')
     body.append("<h1>Cloud events</h1>")
     body.append(
-        '<p class="ev-lede">Conferences, tours and summits across AWS, '
-        'Microsoft Azure and Google Cloud. Every entry links to the cloud’s '
-        'own page — nothing here is second-hand — and every link is '
-        're-read from that page each morning.</p>')
+        '<p class="ev-lede">Conferences, community days, tours and summits across AWS, '
+        'Microsoft Azure and Google Cloud. Each listing links to an official source.</p>')
     body.append(
         '<p class="ev-lede ev-lede-2">Where a cloud has announced an event '
         'but not its dates, it is listed without them. A date nobody '
@@ -624,17 +623,19 @@ def build():
         '<p class="ev-lede ev-lede-links">'
         '<a class="lede-go" href="#sources">Where this comes from &darr;</a>'
         '</p>')
-    body.append('<p class="ev-checked">All %d links checked %s'
-                ' &middot; re-read every morning</p>'
-                % (len(events), esc(data.get("verified", "—"))))
+    body.append('<p class="ev-checked">Latest source check &middot; %s</p>'
+                % esc(max((e.get("verified") or "" for e in events), default="—")))
     body.append("</div>")
 
     body.append('<div class="ev-filters">')
+    body.append('<div class="ev-group"><span class="ev-group-label">When</span>'
+                '<button type="button" class="ev-pill" data-group="period" data-value="upcoming" aria-pressed="true">Upcoming</button>'
+                '<button type="button" class="ev-pill" data-group="period" data-value="past" aria-pressed="false">Past events</button></div>')
     body.append(pills("cloud", "Cloud", clouds, CLOUD_NAME))
     body.append(pills("type", "Type", types, TYPE_NAME))
     body.append(pills("region", "Region", regions, REGION_NAME))
     body.append("</div>")
-    body.append('<p class="ev-count" id="ev-count">%d events</p>'
+    body.append('<p class="ev-count" id="ev-count" aria-live="polite">%d events</p>'
                 % len(upcoming))
 
     month = None
@@ -652,6 +653,21 @@ def build():
         for e in undated:
             body.append(row_html(e))
 
+    body.append('<div id="ev-archive" hidden>')
+    month = None
+    for e in past:
+        if e["start"][:7] != month:
+            month = e["start"][:7]
+            body.append('<div class="ev-month">%s</div>'
+                        % dt.date.fromisoformat(e["start"]).strftime("%B %Y"))
+        body.append(row_html(e))
+    body.append('</div>')
+    body.append('<p class="ev-none" id="ev-aws-empty" hidden>No upcoming AWS events are confirmed in this calendar yet.</p>')
+    body.append('<p class="ev-lede" id="ev-aws-links" hidden>More from AWS &middot; '
+                '<a href="https://aws.amazon.com/events/explore-aws-events/">Explore AWS events</a> &middot; '
+                '<a href="https://aws.amazon.com/events/community-day/">Community Days</a> &middot; '
+                '<a href="/reinvent-2026/">re:Invent 2026 archive</a> &middot; '
+                '<a href="https://aws.amazon.com/events/online-tech-talks/">Tech talks and webinars</a></p>')
     body.append('<p class="ev-none" id="ev-none" hidden>Nothing matches '
                 'those filters.</p>')
     body.append('<p class="ev-tail-note">Where a cloud has announced an event '

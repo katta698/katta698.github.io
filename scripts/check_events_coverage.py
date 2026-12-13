@@ -156,6 +156,21 @@ def main():
         problems.append("could not read AWS's directory: %s" % str(exc)[:60])
         print("     ??  %s" % str(exc)[:60])
 
+    print("  AWS Community Days")
+    try:
+        from import_aws_events import fetch_community
+        for event in fetch_community(today):
+            date = event["start"]
+            if date < today.isoformat():
+                continue
+            if not any(e.get("cloud") == "aws" and e.get("start") == date
+                       and e.get("name") == event["name"] for e in have):
+                problems.append("Missing AWS listing %s on %s" % (event["name"], date))
+            else:
+                print("     ok       %s  %s" % (date, event["name"]))
+    except Exception as exc:
+        problems.append("Could not verify AWS Community Days: %s" % str(exc)[:100])
+
     print("  Microsoft AI Tour")
     try:
         tour, seen = aitour_upcoming(today)

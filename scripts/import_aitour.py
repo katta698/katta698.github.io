@@ -228,12 +228,18 @@ def main():
     # twice.
     TOUR_HOSTS = ("https://aitour.microsoft.com/",
                   "https://frontiertour.microsoft.com/")
-    others = [e for e in data["events"]
-              if not (e.get("url") or "").startswith(TOUR_HOSTS)]
+    current = {(e["name"], e.get("start")) for e in rows}
+    others = []
+    for e in data["events"]:
+        if (e.get("url") or "").startswith(TOUR_HOSTS):
+            end = e.get("end") or e.get("start")
+            if not end or end >= today or (e["name"], e.get("start")) in current:
+                continue
+        others.append(e)
     data["events"] = others + rows
     data["verified"] = today
     with io.open(STORE, "w", encoding="utf-8", newline="\n") as fh:
-        json.dump(data, fh, indent=2, ensure_ascii=False)
+        json.dump(data, fh, indent=1, ensure_ascii=False)
         fh.write("\n")
     print("\n  wrote %d AI Tour row(s), kept %d other row(s)"
           % (len(rows), len(others)))

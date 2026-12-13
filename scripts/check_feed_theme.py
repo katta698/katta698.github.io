@@ -1,38 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""A feed opens in the theme the reader is already in.
-
-    python scripts/check_feed_theme.py
-    python scripts/check_feed_theme.py --live
-
-Why this exists
----------------
-Reported as: "I'm in light mode. So when I click on it, it goes to dark mode."
-
-The feeds are XML with an XSLT stylesheet, and they load status.css, which
-declares the dark palette on :root and the light one on body.light. Nothing
-put that class on, so every feed opened dark whatever the reader had chosen.
-
-This sat as "XSLT can't read the saved theme, OS-preference is the only
-workable option" for a long time, and that was simply wrong. It was never
-tested. A script in the XSLT output does run -- measured in both Chromium
-and WebKit -- and the feed is same-origin, so localStorage holds the same
-'theme' key the rest of the site uses. The feed can match the site exactly
-rather than approximately, which matters because prefers-color-scheme would
-have been wrong for precisely the reader who reported this: light site, and
-whatever the OS happens to say.
-
-So this checks the three states that exist, on every feed:
-
-    saved 'light'  -> body.light, light ground
-    saved 'dark'   -> no class, dark ground
-    nothing saved  -> dark, which is the site default
-
-Firefox is not driven here. Playwright's Firefox times out loading an XML
-document in this harness -- the same class of quirk as WebKit hanging on
-wait_until="load" -- and a check that cannot load the page cannot report
-anything useful about it. That is a gap in the check, not a claim about the
-browser, and it is written down rather than left implied.
+"""Check that the HTML reader renders all five XML feeds in the saved theme.
+The subscription URLs stay XML. Browser visits use the HTML reader because
+some browsers no longer apply XSL stylesheets. Test both saved themes and
+the default in Chromium and WebKit.
 """
 import argparse
 import datetime as dt
@@ -102,7 +73,7 @@ LIGHT_BG = _ground(_DAY, True)
 DARK_BG = _ground(_DAY, False)
 
 STATE = """() => ({
-  transformed: !!document.querySelector('h1'),
+  transformed: !!document.querySelector('#intro h1') && !!document.querySelector('#source[href]'),
   cls: document.body ? document.body.className.trim() : '(no body)',
   bg: document.body ? getComputedStyle(document.body).backgroundColor : '-'
 })"""
@@ -184,7 +155,7 @@ def main():
                                 "catch(e){}" % saved)
                         pg = ctx.new_page()
                         try:
-                            pg.goto(base + f, wait_until="domcontentloaded",
+                            pg.goto(base + "/feed-reader.html?feed=" + f, wait_until="domcontentloaded",
                                     timeout=60000)
                             pg.wait_for_timeout(1500)
                             s = pg.evaluate(STATE)
@@ -211,8 +182,8 @@ def main():
                         ctx.close()
                         if not s["transformed"]:
                             problems.append(
-                                "%s %s: the stylesheet did not run -- this is "
-                                "raw XML to a reader" % (engine, f))
+                                "%s %s: feed reader failed to render "
+                                "the XML feed" % (engine, f))
                             bad.append(f)
                             continue
                         want_bg = LIGHT_BG if want_light else DARK_BG

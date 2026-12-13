@@ -28,7 +28,7 @@
  */
 
 const VERSION = 'd3b5b0ff';
-const JS_VERSION = '0e914123';
+const JS_VERSION = '2446f502';
 const CACHE = 'jk-site-' + VERSION;
 const OFFLINE_URL = '/offline.html';
 

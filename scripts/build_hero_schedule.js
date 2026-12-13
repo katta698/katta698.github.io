@@ -62,7 +62,9 @@ function hero(y, m, d) {
                       getElementById: id => id === 'hero-video' ? v : (id === 'beach-audio' ? a : null),
                       addEventListener() {}, hidden: false };
   global.location = { search: '' };
-  global.window = { addEventListener() {}, location: global.location };
+  // Model a desktop viewport so the schedule records the primary video.
+  global.window = { addEventListener() {}, location: global.location,
+    matchMedia() { return { matches: false }; } };
   return withClock(y, m, d, () => {
     eval(heroSrc);
     return { theme: global.window.__heroTheme.theme, week: global.window.__heroTheme.week,

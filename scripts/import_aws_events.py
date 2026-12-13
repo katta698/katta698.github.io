@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Read AWS Summits from AWS's own directory API into events.json.
+"""Read AWS Community Days and Summits from AWS's own directory API into events.json.
 
     python scripts/import_aws_events.py          # show what it would write
     python scripts/import_aws_events.py --write
@@ -30,11 +30,11 @@ Both are the same mistake: I proved a negative from one probe and wrote it
 into three files as a fact. Checking "is there an API" is not the same as
 checking "did I ask it the right question".
 
-Only events from today onward are imported. The store's whole discipline is
-that every row is re-verified within 30 days, and rows for summits that
-happened in April cannot be kept honest and are of no use to a reader.
+Keep previous listings once they finish. Import only confirmed dates and
+locations from the official directories.
 """
 import argparse
+import gzip
 import datetime as dt
 import io
 import json
@@ -116,6 +116,52 @@ def city_of(title):
     return c
 
 
+COMMUNITY = "https://aws.amazon.com/events/community-day/"
+# The directory uses both city-first and country-first labels.
+COMMUNITY_PLACES = {
+    "Timisoara, Romania": ("Timisoara", "Romania", "europe"),
+    "Port Harcourt, Nigeria": ("Port Harcourt", "Nigeria", "africa"),
+    "Brazil, Belém": ("Belém", "Brazil", "latam"),
+    "Japan, Akita": ("Akita", "Japan", "apac"),
+}
+
+
+def community_days(page, today):
+    rows = {}
+    found = False
+    for block in re.findall(r'<script type="application/json">(.*?)</script>', page, re.S):
+        if "itemMetaDate" not in block:
+            continue
+        for item in json.loads(block).get("data", {}).get("items", []):
+            f = item.get("fields", {})
+            name = f.get("itemTitle", "")
+            if not name or not f.get("itemMetaDate"):
+                continue
+            found = True
+            date = dt.date.fromisoformat(f["itemMetaDate"]).isoformat()
+            location = f.get("itemMetaLocation", "").strip()
+            if location not in COMMUNITY_PLACES:
+                print("::warning::Review AWS Community Day location", location)
+                continue
+            city, country, region = COMMUNITY_PLACES[location]
+            rows[name, date] = dict(cloud="aws", name=name, type="community",
+                                    start=date, end=date, city=city, country=country,
+                                    region=region, online=False, url=COMMUNITY,
+                                    verified=today.isoformat(), announced=True, source="api")
+    if not found:
+        raise ValueError("AWS Community Day directory format changed")
+    return list(rows.values())
+
+
+def fetch_community(today):
+    req = urllib.request.Request(COMMUNITY, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=40) as response:
+        raw = response.read()
+    if raw.startswith(b"\x1f\x8b"):
+        raw = gzip.decompress(raw)
+    return community_days(raw.decode("utf-8"), today)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--write", action="store_true")
@@ -123,6 +169,8 @@ def main():
 
     data = fetch()
     items = data.get("items", [])
+    if not items:
+        raise ValueError("Empty AWS Summit directory. Keeping the existing calendar.")
     today = dt.date.today()
     print("  %s summit(s) in AWS's directory"
           % data.get("metadata", {}).get("totalHits"))
@@ -174,18 +222,28 @@ def main():
     if unmapped:
         print("  no country mapped for: %s" % ", ".join(sorted(set(unmapped))))
 
+    community = fetch_community(today)
+    print("  %d AWS Community Days" % len(community))
     if not args.write:
         print("\n  nothing written; pass --write")
         return 0
 
     store = json.load(io.open(STORE, encoding="utf-8"))
-    # Drop the old placeholder row and any summit previously imported.
-    keep = [e for e in store["events"]
-            if not (e.get("cloud") == "aws" and e.get("type") == "summit")]
-    store["events"] = keep + rows
-    store["verified"] = today.isoformat()
+    # Preserve past listings even when they rotate out of the directory.
+    keys = {(e["name"], e["start"]) for e in community}
+    keep = []
+    for event in store["events"]:
+        if event.get("cloud") == "aws":
+            if (event["name"], event.get("start")) in keys:
+                continue
+            managed = event.get("type") == "summit" or event.get("url") == COMMUNITY
+            end = event.get("end") or event.get("start")
+            if managed and (not end or end >= today.isoformat()):
+                continue
+        keep.append(event)
+    store["events"] = keep + rows + community
     with io.open(STORE, "w", encoding="utf-8", newline="\n") as fh:
-        json.dump(store, fh, indent=2, ensure_ascii=False)
+        json.dump(store, fh, indent=1, ensure_ascii=False)
         fh.write("\n")
     print("\n  wrote %d summit row(s), kept %d other row(s)"
           % (len(rows), len(keep)))

@@ -534,89 +534,10 @@ def build():
     }
 
     html = PAGE.replace("__CONFIG__", json.dumps(config, separators=(",", ":")))
-    # The countdown, rendered for first paint. Mirrors the "days to go"
-    # branch of renderCountdown() in app.js; the script overwrites it on
-    # load, so the only thing this has to get right is the SHAPE.
-    import datetime as _dt
-    _cd_num, _cd_unit, _cd_note, _cd_marks = "&nbsp;", "", "", ""
-    try:
-        _first = _dt.date(*[int(x) for x in days[0].split("-")])
-        _to = (_first - _dt.date.today()).days
-        if _to > 0:
-            _cd_num = "{:,}".format(_to)
-            _cd_unit = "day to go" if _to == 1 else "days to go"
-            if _to <= 14:
-                _shape, _n = "", _to
-            else:
-                _w, _r = divmod(_to, 7)
-                _shape = ("%d %s%s. " % (_w, "week" if _w == 1 else "weeks",
-                          (" and %d %s" % (_r, "day" if _r == 1 else "days"))
-                          if _r else ""))
-                _n = _w
-            _lab = _first.strftime("%A, %B ") + str(_first.day)
-            _cd_note = (_shape + "Doors open " + _lab + ", and the catalog is "
-                        "still filling &mdash; a plan made today is a first "
-                        "draft.")
-            _cd_marks = "".join('<i></i>' for _ in range(min(_n, 30)))
-    except Exception:                                       # noqa: BLE001
-        # A countdown that cannot be computed must not stop the page being
-        # built; the script fills it a moment later either way.
-        pass
-    html = html.replace("__CDNUM__", _cd_num)
-    html = html.replace("__CDUNIT__", _cd_unit)
-    html = html.replace("__CDNOTE__", _cd_note)
-    html = html.replace("__CDMARKS__", _cd_marks)
-
     html = html.replace("__TOTAL__", "{:,}".format(len(sessions)))
     html = html.replace("__SCHEDULED__", "{:,}".format(scheduled))
     html = html.replace("__CAPTURED__", esc(store.get("captured", "")))
 
-    # The freshness line, rendered at build time purely so it occupies the
-    # right number of lines. Mirrors the shipped-copy branch of
-    # renderFreshness() -- the same thresholds, the same sentences. Those two
-    # must agree in LENGTH, not in wording: if they drift apart the only cost
-    # is that the first paint is a line out, which is what this is here to
-    # prevent, so keep them together.
-    _cap = store.get("captured", "")
-    _capu = store.get("captured_utc") or _cap
-    _cat = ('<a href="https://registration.awsevents.com/flow/awsevents/'
-            'reinvent2026/eventcatalog/page/eventcatalog" target="_blank" '
-            'rel="noopener">official catalog</a>.')
-    _fresh, _freshcls = "", "good"
-    try:
-        _then = _dt.date(*[int(x) for x in str(_capu)[:10].split("-")])
-        _age = (_dt.date.today() - _then).days
-        _how = ("earlier today" if _age == 0 else "yesterday" if _age == 1
-                else "%d days ago" % _age)
-        _lead = "<b>Catalog checked %s</b>" % esc(_how)
-        if _age >= 5:                                   # STALE_DAYS
-            _freshcls = "stale"
-            _fresh = (_lead + " (" + esc(_cap) + "). That is old enough that "
-                      "sessions have probably been added, moved or cancelled "
-                      "since. Confirm anything you are relying on &mdash; "
-                      "every card links to its entry in the " + _cat)
-        elif _age >= 2:                                 # AGING_DAYS
-            _freshcls = "aging"
-            _fresh = (_lead + " (" + esc(_cap) + "). Sessions move as the "
-                      "event gets closer, so check anything you are relying "
-                      "on against the " + _cat)
-        else:
-            _fresh = (_lead + " (" + esc(_cap) + "), against "
-                      + "{:,}".format(len(sessions)) + " sessions. Seat "
-                      "reservations and last-minute changes still live in "
-                      "the " + _cat)
-        # The live-check note, in its pending wording. Must stay the same
-        # words as the `else` branch of appendLive() in app.js: the point is
-        # that the first paint already has the line the script will have.
-        _fresh += ('<span class="livenote"> Checking this copy against the '
-                   'AWS catalog just now&hellip;</span>')
-    except Exception:                                       # noqa: BLE001
-        # Same rule as the countdown: an unparseable date must not stop the
-        # page being built. The script fills it a moment later either way --
-        # only the first-paint geometry is lost.
-        _fresh, _freshcls = "Checking how current this is&hellip;", "good"
-    html = html.replace("__FRESHCLS__", _freshcls)
-    html = html.replace("__FRESH__", _fresh)
     html = html.replace("__VENUES__", esc(", ".join(sorted(store["venues"]))))
     html = html.replace("__SERVICES__", str(len(store["facets"]["Services"])))
     html = html.replace("__LANETABS__", lane_tabs(config))
@@ -628,10 +549,7 @@ def build():
         moved = metres(VENUE_POINTS_FALLBACK[venue], VENUE_POINTS[venue])
         worst_fix = max(worst_fix, int(round(moved)))
     html = html.replace("__WORSTFIX__", str(worst_fix))
-    # AWS's stated final size, from its own catalog page. Kept as a named
-    # constant so the percentage below can never drift from the count.
-    html = html.replace("__PCT__",
-                        str(int(round(100.0 * len(sessions) / AWS_PLANNED))))
+    html = html.replace("__PCT__", str(round(100 * scheduled / len(sessions))))
     html = html.replace("__OVERHEAD__", str(OVERHEAD_MIN))
     html = html.replace("__PACE__", str(int(PACE_M_PER_MIN)))
     html = html.replace("__DETOUR__", "%.2f" % DETOUR)
@@ -659,10 +577,8 @@ def build():
     import page_head as _ph
     _head = _ph.set_head_meta(
         _head,
-        "re:Invent 2026 \u2014 every session | Jayanth Katta",
-        "Every AWS re:Invent 2026 session, searchable by service and venue, "
-        "with a planner that checks whether you can actually get between "
-        "buildings in time.",
+        "AWS re:Invent 2026 archive | Jayanth Katta",
+        "Search the December 1 snapshot of the 2026 AWS re:Invent session catalog by service and venue. Revisit saved sessions and notes.",
         "/reinvent-2026/")
     html = html.replace('__SHAREDHEAD__', _head)
     html = html.replace('__SHAREDNAV__', bep.nav_html())
@@ -789,13 +705,12 @@ __SHAREDNAV__
 <main class="page">
 
  <header class="header">
-  <h1>re:Invent 2026</h1>
-  <p class="lede">Every session in the official catalog, searchable by service
-   and grouped the way our teams actually split &mdash; with one thing the
-   catalog will not do for you: tell you when two sessions you picked are at
-   opposite ends of the Strip.</p>
-  <p class="lede"><a href="/reinvent-2026/planner/">Build a plan from your own
-   interests &rarr;</a></p>
+  <h1>re:Invent 2026 archive</h1>
+  <p class="lede" id="fresh">The conference ended on December 4, 2026. This archive
+   preserves the AWS session catalog as it appeared on <time datetime="__CAPTURED__">December 1, 2026</time>.
+   Changes made later in the week may be missing.</p>
+  <p class="lede"><a href="/intelligence/events/">Upcoming cloud events &rarr;</a>
+   &middot; <a href="/reinvent-2026/planner/">Explore the archived planner</a></p>
   <ul class="facts">
    <li><span>When</span><strong>Nov 29 &ndash; Dec 4, 2026</strong></li>
    <li><span>Where</span><strong>Las Vegas, NV</strong></li>
@@ -803,54 +718,12 @@ __SHAREDNAV__
    <li><span>Venues</span><strong>__VENUES__</strong></li>
   </ul>
 
-  <!-- Painted by the page from the event dates in the config, never
-       written in at build time: a countdown baked at build time is wrong
-       by one the next morning, which is the one number a reader checks
-       against their own calendar. Hidden until it has something true to
-       say. -->
-  <!-- Rendered at build time and NOT hidden. It used to ship hidden and
-       be revealed by renderCountdown(), which runs only after the 2 MB
-       catalog has loaded -- so the box arrived late and pushed the page
-       down, which is what read as a blink on refresh. The script still
-       owns the truth and overwrites all of this on load; this is here so
-       the box is the right size in the right place at first paint. -->
-  <section id="countdown" class="cd" aria-live="polite">
-   <p class="cd-n"><b id="cd-num">__CDNUM__</b><span id="cd-unit"><span
-     class="cd-live" aria-hidden="true"></span><span
-     class="cd-words">__CDUNIT__</span></span></p>
-   <div class="cd-side">
-    <div id="cd-marks" class="cd-marks" aria-hidden="true">__CDMARKS__</div>
-    <p id="cd-note" class="cd-note">__CDNOTE__</p>
-   </div>
-  </section>
- </header>
-
- <!-- The script owns the truth here and overwrites all of this on load,
-      from the capture timestamp in the store, in the reader's browser. A
-      build-time age IS the number that is always reassuring and never true,
-      which is why it is not trusted.
-      But it used to SHIP as the one-line placeholder "Checking how current
-      this is..." and be replaced by three lines, so the page moved 42px
-      under the reader on every load. That is the same fault the countdown
-      above had and was fixed for, and the same fix applies: ship it rendered
-      so the box is the right size in the right place at first paint, and let
-      the script correct the words. The build is the moment the data was
-      captured against, so in practice the two agree; when they do not, the
-      script wins and the geometry was still right. -->
- <p id="fresh" class="fresh __FRESHCLS__" role="status">__FRESH__</p>
-
- <!-- Shown only until the planner has been used or something is
-      starred. A banner that keeps selling a feature to somebody already
-      using it is nagging, not signposting. -->
  <section id="cta" class="cta" hidden>
   <div>
-   <strong><b id="n-cta">__TOTAL__</b> sessions is the problem, not the feature.</strong>
-   <span>Tell <b>Plan a day</b> which day you are on and where you will be
-    standing, and it builds an itinerary you can actually walk &mdash;
-    travel between buildings counted, a real break in the middle, and the
-    small rooms flagged before they fill.</span>
+   <strong><b id="n-cta">__TOTAL__</b> sessions in the archive</strong>
+   <span>Explore the schedule by topic, day and venue.</span>
   </div>
-  <button id="cta-go" class="ctabtn">Plan a day &rarr;</button>
+  <button id="cta-go" class="ctabtn">Revisit a day &rarr;</button>
  </section>
 
  <nav class="lanes" aria-label="Team lanes">
@@ -898,7 +771,6 @@ __SHAREDNAV__
   <div id="planbody"></div>
   <div class="planfoot">
    <button id="share" class="ghost">Copy a link to this plan</button>
-   <button id="verify" class="ghost">Re-check against AWS</button>
    <button id="ics" class="ghost">Add to calendar (.ics)</button>
    <button id="md" class="ghost">Export notes as Markdown</button>
    <button id="backup" class="ghost">Back up notebook</button>
@@ -1036,43 +908,11 @@ __SHAREDNAV__
    facet. Role is too broad to filter on &mdash; &ldquo;Solution / Systems
    Architect&rdquo; alone returns hundreds of sessions. Each lane is a set of
    services, and every lane is one tap from the full catalog.</p>
-  <p><strong>The catalog is not finished yet.</strong> AWS's own catalog
-   page says it &ldquo;will include more than 2,200 sessions&rdquo;, and it
-   currently publishes <strong id="n-prose">__TOTAL__</strong> &mdash; so roughly
-   <strong id="n-pct">__PCT__%</strong> of the final programme exists so far. Expect
-   sessions to keep arriving right up to the event. That is what the
-   scheduled refresh is for, and why a plan built today is a first
-   draft.</p>
-  <p><strong>Where the room comes from.</strong> Each session carries its
-   location in AWS's own catalog data &mdash;
-   <code>MGM&nbsp;Grand | Level&nbsp;3 | Room&nbsp;301</code> &mdash; along
-   with a venue and a seat count, and this page has one for every scheduled
-   session. AWS's catalog <em>page</em> does not currently display the room,
-   though it does offer Venue as a filter. Nothing here is inferred: it is
-   the field AWS publishes, shown rather than hidden. Room assignments this
-   far out should be treated as provisional.</p>
-  <p><strong>How current this is, and how you can tell.</strong> The catalog
-   is re-fetched from AWS <strong>every three hours</strong> by a scheduled
-   job, and <strong>every hour</strong> from the fortnight before the event
-   through to the last day &mdash; the cadence follows how fast the catalog
-   actually moves, and on 23 September it moved twice in a day. The line at
-   the
-   top of this page works out its own age <em>in your browser</em> from the
-   capture timestamp &mdash; so if the job ever stops running, the page says
-   how old it is rather than quietly implying it is current. Three things
-   guard the refresh: a fetch that comes back more than a fifth smaller than
-   the stored catalog is refused rather than written, so a partial fetch
-   cannot overwrite good data; the checks run before the commit, not after;
-   and every session code on this page links to that session in AWS's own
-   catalog, so nothing here has to be taken on trust. If a session you
-   starred disappears from the catalog, your plan says so instead of quietly
-   dropping it.</p>
-  <p class="src">Session data captured from the official catalog on
-   <time datetime="__CAPTURED__">__CAPTURED__</time>. This page is not
-   affiliated with AWS and is not the system of record: sessions get added,
-   moved and cancelled, and reserved seating happens in the
-   <a href="https://registration.awsevents.com/flow/awsevents/reinvent2026/eventcatalog/page/eventcatalog" target="_blank" rel="noopener">official catalog</a>,
-   not here.</p>
+  <p>The snapshot contains <strong id="n-prose">__TOTAL__</strong> sessions.
+   <strong id="n-pct">__PCT__%</strong> had a scheduled time. Rooms and times reflect
+   the published schedule and may differ from what happened on the day.</p>
+  <p class="src">Source &middot; <a href="https://registration.awsevents.com/flow/awsevents/reinvent2026/eventcatalog/page/eventcatalog">AWS session catalog</a>
+   captured on __CAPTURED__. This independent archive is not affiliated with AWS.</p>
  </details>
 
  <!-- A NOTE, not a <footer>. site-footer.js adopts the first <footer> on
@@ -1983,113 +1823,6 @@ APP = r"""/* Generated by scripts/build_reinvent_page.py -- do not edit by hand.
       { weekday: "long", day: "numeric", month: "long" });
   }
 
-  /* ---- the countdown -------------------------------------------------
-     Four states, because a countdown that only knows how to count down is
-     wrong for a week either side of the thing it counts to:
-
-       far off      the number of days, with one mark per whole week
-       the last     the number of days, with one mark per day, so the
-       fortnight    row itself shows the week closing
-       during       which conference day it is, out of five, and a way
-                    into the Now view rather than a number
-       afterwards   it is over, and says so
-
-     Everything comes from CFG.cdays -- the five conference days, not the
-     wider data window CFG.days, which also holds the Sunday. The
-     rest of the page runs on -- and is recomputed every minute, so a page
-     left open overnight does not still say yesterday's number. */
-  function isoOf(d) {
-    return d.getFullYear() + "-"
-         + String(d.getMonth() + 1).padStart(2, "0") + "-"
-         + String(d.getDate()).padStart(2, "0");
-  }
-
-  function daysBetween(isoA, isoB) {
-    /* Both parsed as UTC noon: a day difference computed from local
-       midnights is off by one on the days either side of a DST change,
-       and this number is the one a reader checks against their calendar. */
-    var a = Date.parse(isoA + "T12:00:00Z"), b = Date.parse(isoB + "T12:00:00Z");
-    return Math.round((b - a) / 86400000);
-  }
-
-  function marks(host, total, done, cap) {
-    host.textContent = "";
-    if (!total || total > cap) return;
-    for (var i = 0; i < total; i++) {
-      var m = el("i", i < done ? "on" : (i === done ? "now" : null));
-      host.appendChild(m);
-    }
-  }
-
-  function renderCountdown() {
-    var box = $("#countdown");
-    var CD = (CFG.cdays && CFG.cdays.length) ? CFG.cdays : CFG.days;
-    if (!box || !CFG.event || !CD || !CD.length) return;
-    var num = $("#cd-num"), note = $("#cd-note"), row = $("#cd-marks");
-    /* The pulsing dot lives inside the unit line, so the words go in a
-       span of their own -- setting textContent on the line itself would
-       delete the dot on the first repaint, which is the kind of thing
-       that works until the minute tick runs. */
-    var unitBox = $("#cd-unit"), unit = unitBox.querySelector(".cd-words");
-    if (!unit) {
-      unit = el("span", "cd-words");
-      unitBox.appendChild(unit);
-    }
-    var today = isoOf(new Date());
-    var first = CD[0], last = CD[CD.length - 1];
-    var to = daysBetween(today, first);
-    box.hidden = false;
-    box.classList.remove("is-live");
-    note.textContent = "";
-    row.textContent = "";
-
-    if (today >= first && today <= last) {
-      var n = CD.indexOf(today) + 1;
-      box.classList.add("is-live");
-      num.textContent = n;
-      unit.textContent = "of " + CD.length + " — happening now";
-      marks(row, CD.length, n - 1, 14);
-      note.appendChild(document.createTextNode(
-        dayLabel(today) + ". "));
-      var a = el("a", null, "What is on right now");
-      a.href = "#now";
-      a.addEventListener("click", function (e) {
-        e.preventDefault(); view("now", { scroll: true });
-      });
-      note.appendChild(a);
-      note.appendChild(document.createTextNode("."));
-      return;
-    }
-
-    if (today > last) {
-      var since = daysBetween(last, today);
-      num.textContent = "—";
-      unit.textContent = "that is a wrap";
-      note.textContent = "re:Invent 2026 finished " + (
-        since === 1 ? "yesterday" : since + " days ago")
-        + ". Every session is still here to look back over.";
-      return;
-    }
-
-    num.textContent = to.toLocaleString();
-    unit.textContent = to === 1 ? "day to go" : "days to go";
-    if (to <= 14) {
-      marks(row, to, 0, 14);
-    } else {
-      marks(row, Math.floor(to / 7), 0, 30);
-    }
-    var weeks = Math.floor(to / 7), rest = to % 7, shape;
-    if (to <= 14) {
-      shape = "";
-    } else {
-      shape = weeks + (weeks === 1 ? " week" : " weeks")
-            + (rest ? " and " + rest + (rest === 1 ? " day" : " days") : "")
-            + ". ";
-    }
-    note.textContent = shape + "Doors open " + dayLabel(first) + ", and the "
-      + "catalog is still filling — a plan made today is a first draft.";
-  }
-
   /* ---- the venue-hop rule -------------------------------------------
      The gap is a fact from AWS's own times. The distance is a fact from
      the venues' coordinates. Only the PACE is an assumption, and it is
@@ -2198,7 +1931,7 @@ APP = r"""/* Generated by scripts/build_reinvent_page.py -- do not edit by hand.
     put("n-scheduled", scheduled.toLocaleString());
     put("n-cta", n.toLocaleString());
     put("n-prose", n.toLocaleString());
-    put("n-pct", Math.round(100 * n / AWS_PLANNED) + "%");
+    put("n-pct", Math.round(100 * scheduled / n) + "%");
 
     var all = document.querySelector('[data-count="all"]');
     if (all) all.textContent = n.toLocaleString();
@@ -2396,404 +2129,6 @@ APP = r"""/* Generated by scripts/build_reinvent_page.py -- do not edit by hand.
     }
   }
 
-
-  /* ---- the live check -------------------------------------------------
-     The snapshot is what makes this page fast and usable on conference
-     wifi; it is not what makes it true. On load the page asks the catalog
-     itself -- one request -- how many sessions it currently has, and says
-     so if that disagrees with the copy being shown.
-
-     Measured 2026-09-22 before building this: the catalog reflects any
-     Origin back in Access-Control-Allow-Origin, its preflight names
-     rfApiProfileId and rfWidgetId in Access-Control-Allow-Headers, and a
-     real browser on another origin fetched all 1,582 sessions. So this
-     needs no proxy and no server.
-
-     Every failure path is silent and falls back to the snapshot, because
-     the snapshot is already correct and a red banner about a CORS error
-     helps nobody standing in a corridor. The only thing a failure costs
-     is the live confirmation, and the age line still tells the truth.
-
-     One request, not thirty-two: counting is cheap, and pulling the whole
-     catalog on every page view would be rude to AWS and slow for the
-     reader. The full pull happens only if they ask for it. */
-  /* Two independent facts, kept apart because they were one field and
-     that field was being overwritten. `source` is which copy is on screen
-     -- what shipped, one pulled now, or one kept from an earlier visit.
-     `state` is what the one-request check against AWS found. The live
-     check finishes AFTER a kept copy is adopted, so folding them together
-     meant the answer to "where did these numbers come from" was replaced
-     by the answer to "is AWS listing the same number", a second later and
-     silently. */
-  var live = { state: "idle", source: "shipped", total: null,
-               checkedAt: null, at: null, kept: false };
-
-  /* What "Load the live catalog" leaves behind.
-     ---------------------------------------------------------------------
-     Reported as: "when I load live catalog the number changes to 1,599,
-     and when I close the session and come back it still shows 1,581. I
-     really don't understand."
-
-     Fairly. The pull lived in memory for one visit, so closing the tab
-     threw it away and the shipped snapshot came back -- the page looked
-     like it had forgotten something it had just been told. This site is
-     static: a visitor's browser cannot write to it, and the copy in the
-     repository is refreshed by a job every few hours. What the browser CAN
-     do is keep the pull for itself, which is what this does.
-
-     Kept beside the plan and the notes, in the same localStorage the rest
-     of the page uses, and discarded as soon as the shipped copy is newer
-     -- a stale live pull outliving the daily refresh would be the same
-     bug pointing the other way. */
-  var LIVE_KEY = "ri2026.live";
-  var LIVE_MAX_DAYS = 3;
-
-  function keepLive(data, when) {
-    /* Not save(): that swallows a quota error, and here the difference
-       between "kept" and "not kept" is the sentence the reader is about
-       to be shown. A slimmed catalog is about 1.5 MB, which fits the
-       usual 5 MB budget -- but private windows and a full origin do
-       refuse, and the honest thing is to say so rather than to promise
-       it will still be here. */
-    try {
-      localStorage.setItem(LIVE_KEY, JSON.stringify(
-        { at: when, n: data.sessions.length, d: data }));
-      return true;
-    } catch (e) {
-      try { localStorage.removeItem(LIVE_KEY); } catch (e2) {}
-      return false;
-    }
-  }
-
-  function adoptCachedLive() {
-    var c = load(LIVE_KEY, null);
-    if (!c || !c.d || !c.at) return false;
-    var age = (Date.now() - Date.parse(c.at)) / 86400000;
-    /* captured_utc, not captured: the latter is a date, so it parses as
-       midnight and would make a pull from lunchtime look newer than a
-       snapshot taken that evening -- the kept copy would then outlive the
-       refresh that superseded it. */
-    var shipped = Date.parse(DATA.captured_utc
-                             || ((DATA.captured || "1970-01-01") + "T23:59:59Z"));
-    /* age < 0 is a device whose clock runs ahead, which is common enough
-       that treating it as corruption would throw away good copies. A day
-       of slack, and beyond that the timestamp is not a time. */
-    if (!(age > -1) || age > LIVE_MAX_DAYS
-        || Date.parse(c.at) <= shipped) {
-      /* The morning job has caught up, or the pull is old enough that it
-         is no longer the better answer. Either way the shipped copy wins
-         and this one goes. */
-      try { localStorage.removeItem(LIVE_KEY); } catch (e) {}
-      return false;
-    }
-    DATA = c.d;
-    live.source = "cached";
-    live.at = c.at;
-    live.kept = true;
-    return true;
-  }
-
-  function liveHeaders() {
-    var api = DATA.api;
-    if (!api || !api.headers) return null;
-    var h = { "Content-Type":
-                "application/x-www-form-urlencoded; charset=UTF-8" };
-    for (var k in api.headers) if (api.headers.hasOwnProperty(k))
-      h[k] = api.headers[k];
-    return h;
-  }
-
-  function liveFetch(extra) {
-    var h = liveHeaders();
-    if (!h) return Promise.reject(new Error("no api details in the store"));
-    var body = new URLSearchParams({
-      type: "session", browserTimezone: "America/Chicago",
-      catalogDisplay: "list" });
-    for (var k in (extra || {})) body.set(k, extra[k]);
-    return fetch(DATA.api.url,
-                 { method: "POST", headers: h, body: body.toString() })
-      .then(function (r) {
-        if (!r.ok) throw new Error("HTTP " + r.status);
-        return r.json();
-      });
-  }
-
-  function checkLive() {
-    if (!DATA.api) return;
-    live.state = "checking";
-    liveFetch().then(function (d) {
-      var total = parseInt(d.totalSearchItems, 10);
-      if (isNaN(total)) throw new Error("no total in the response");
-      live.total = total;
-      live.checkedAt = Date.now();
-      live.state = (total === DATA.sessions.length) ? "same" : "drift";
-      renderFreshness();
-    }).catch(function () {
-      /* Silent on purpose. The snapshot stands, and the age line already
-         tells the reader how old it is. */
-      live.state = "unreachable";
-      renderFreshness();
-    });
-  }
-
-  function pullLive() {
-    var btn = $("#live-pull");
-    if (btn) { btn.disabled = true; btn.textContent = "Loading…"; }
-    var all = [], PAGE = 50;
-
-    function items(d) {
-      if (d.items && d.items.length) return d.items;
-      var sl = d.sectionList || [];
-      return sl.length ? (sl[0].items || []) : [];
-    }
-    var expected = 0;
-
-    /* Paced, because the catalog throttles a burst. Without the pause this
-       stopped dead after two pages and handed back 100 sessions -- and the
-       page then displayed those 100 as "live data", having thrown away a
-       complete snapshot for a partial pull. That is the same failure the
-       fetcher's shrink guard exists to prevent, so it gets the same
-       answer: reconcile against the catalog's own total, and if the pull
-       is short, keep the snapshot and say the pull failed. */
-    function page(from) {
-      return liveFetch(from ? { from: String(from) } : null)
-        .then(function (d) {
-          var got = items(d);
-          all = all.concat(got);
-          expected = parseInt(d.totalSearchItems, 10) || expected;
-          if (got.length && all.length < expected)
-            return new Promise(function (go) { setTimeout(go, 250); })
-              .then(function () { return page(from + PAGE); });
-          return all;
-        });
-    }
-    page(0).then(function (raw) {
-      if (!expected || raw.length < expected) {
-        throw new Error("short pull: " + raw.length + " of " + expected);
-      }
-      DATA = reslim(raw, DATA);
-      live.state = "same";
-      live.source = "live";
-      live.checkedAt = Date.now();
-      live.at = new Date().toISOString();
-      live.kept = keepLive(DATA, live.at);
-      indexLanes(); renderCounts();
-      buildFilters();
-      renderFreshness();
-      render();
-      if (!$("#plan").hidden) renderPlan();
-      if (!$("#map").hidden) { fillMapDays(); renderMap(); }
-    }).catch(function () {
-      /* The snapshot is untouched and still on screen. */
-      live.state = "pullfailed";
-      renderFreshness();
-    });
-  }
-
-  /* The browser's own copy of the slimming the fetcher does, so live data
-     and stored data are exactly the same shape downstream. Facet tables are
-     rebuilt from scratch rather than reusing the snapshot's, because an
-     index into the wrong table renders as the wrong service name -- which
-     would look like data rather than like a bug. */
-  function reslim(raw, prev) {
-    var FACETS = ["Type", "Level", "Role", "Services", "Topic",
-                  "Area of Interest", "Industry"];
-    var KEY = { "Type": "ty", "Level": "lv", "Role": "ro", "Services": "sv",
-                "Topic": "tp", "Area of Interest": "ai", "Industry": "in" };
-    var SINGLE = { "Type": 1, "Level": 1 };
-    var tables = {}, venues = [], rooms = [];
-    FACETS.forEach(function (f) { tables[f] = []; });
-
-    function intern(list, v) {
-      var i = list.indexOf(v);
-      if (i === -1) { list.push(v); i = list.length - 1; }
-      return i;
-    }
-    var out = raw.map(function (s) {
-      var f = {};
-      (s.attributevalues || []).forEach(function (av) {
-        if (FACETS.indexOf(av.attribute) === -1 || !av.value) return;
-        (f[av.attribute] = f[av.attribute] || []);
-        if (f[av.attribute].indexOf(av.value) === -1)
-          f[av.attribute].push(av.value);
-      });
-      var when = [];
-      (s.times || []).forEach(function (t) {
-        if (t.startTimeMin == null || t.endTimeMin == null) return;
-        var b = t.startTimeMin | 0, e = t.endTimeMin | 0;
-        var room = t.room || "";
-        when.push({ d: t.date || "", b: b, e: e <= b ? null : e,
-                    v: intern(venues, room.split("|")[0].trim()),
-                    r: intern(rooms, room),
-                    cap: /^\d+$/.test(String(t.capacity)) ? +t.capacity : null });
-      });
-      var rec = { c: s.code || "", t: (s.title || "").trim(),
-                  a: (s.abstract || "").replace(/\s+/g, " ").trim(),
-                  len: s.length ? (s.length | 0) : null, when: when };
-      FACETS.forEach(function (name) {
-        var idx = (f[name] || []).map(function (v) {
-          return intern(tables[name], v); });
-        rec[KEY[name]] = SINGLE[name] ? (idx.length ? idx[0] : null) : idx;
-      });
-      return rec;
-    });
-
-    var facets = {};
-    FACETS.forEach(function (f) { facets[f] = tables[f]; });
-    return { sessions: out, facets: facets, venues: venues, rooms: rooms,
-             captured: prev.captured, captured_utc: prev.captured_utc,
-             api: prev.api, live: true };
-  }
-
-  /* ---- how old is this, really ---------------------------------------
-     Computed here rather than written in at build time, because the
-     honest number is the one the reader is looking at now. A page built
-     in September and opened in November has not got fresher, and a
-     baked-in "captured 22 Sep" invites it to be read as if it had. */
-  /* Two days and five, not ten and twenty-one. Those were the right
-     thresholds for a job that ran once a day and might miss a few; with a
-     refresh every three hours, a copy two days old does not mean the
-     catalog is quiet, it means the job has stopped -- and the whole point
-     of the line is to say so before a reader plans a week on it. */
-  var AGING_DAYS = 2, STALE_DAYS = 5;
-
-  function daysSince(iso) {
-    if (!iso) return null;
-    var then = new Date(iso);
-    if (isNaN(then.getTime())) return null;
-    return Math.floor((Date.now() - then.getTime()) / 86400000);
-  }
-
-  function renderFreshness() {
-    var box = $("#fresh");
-    var age = daysSince(DATA.captured_utc || DATA.captured);
-    var when = DATA.captured || "an unrecorded date";
-    box.textContent = "";
-
-    /* Pulled live this session: the snapshot's age is no longer the
-       interesting number, so it stops being the headline. */
-    if (live.source !== "shipped") {
-      var justNow = live.source === "live";
-      box.className = "fresh good";
-      box.appendChild(el("b", null, justNow
-        ? "Showing the live catalog"
-        : "Showing the live catalog you loaded " + agoWords(live.at)));
-      box.appendChild(el("span", null,
-        (justNow ? ", pulled from AWS a moment ago — " : " — ")
-        + DATA.sessions.length.toLocaleString() + " sessions. "));
-      /* The bit that was missing, and the reason this was confusing: a
-         reader has no way to know whether a button labelled "load" wrote
-         anything anywhere, or for how long. Say it. */
-      box.appendChild(el("span", "livenote", live.kept
-        ? "Kept in this browser, so it is still here when you come back. "
-          + "The site's own copy refreshes every few hours by itself, "
-          + "so this is only for the gap between a change at AWS and the "
-          + "next run. "
-        : "This browser would not store it, so a reload brings back the "
-          + "site's saved copy. "));
-      box.appendChild(el("span", null, "Seat reservations still live in the "));
-      addCatalogLink(box);
-      /* And if AWS has moved again since this copy was pulled, say so
-         here too -- a kept copy goes stale exactly the way a shipped one
-         does, and hiding that would make this worse than what it
-         replaced. */
-      appendLive(box);
-      return;
-    }
-
-    if (age === null) {
-      box.className = "fresh stale";
-      box.appendChild(el("span", null,
-        "This copy of the catalog carries no capture date, so there is no "
-        + "way to tell how old it is. Treat every time and room here as "
-        + "unconfirmed and check the official catalog."));
-      addCatalogLink(box);
-      return;
-    }
-
-    var howLong = age === 0 ? "earlier today"
-                : age === 1 ? "yesterday"
-                : age + " days ago";
-    var b = el("b", null, "Catalog checked " + howLong);
-    box.appendChild(b);
-
-    if (age >= STALE_DAYS) {
-      box.className = "fresh stale";
-      box.appendChild(el("span", null,
-        " (" + when + "). That is old enough that sessions have probably "
-        + "been added, moved or cancelled since. Confirm anything you are "
-        + "relying on — every card links to its entry in the "));
-      addCatalogLink(box);
-    } else if (age >= AGING_DAYS) {
-      box.className = "fresh aging";
-      box.appendChild(el("span", null,
-        " (" + when + "). Sessions move as the event gets closer, so check "
-        + "anything you are relying on against the "));
-      addCatalogLink(box);
-    } else {
-      box.className = "fresh good";
-      box.appendChild(el("span", null,
-        " (" + when + "), against " + DATA.sessions.length.toLocaleString()
-        + " sessions. Seat reservations and last-minute changes still live "
-        + "in the "));
-      addCatalogLink(box);
-    }
-    appendLive(box);
-  }
-
-  /* What the one live request found, appended to whatever the age line
-     already said. Drift is the case worth shouting about: it means the
-     catalog has moved under this copy, and the reader can pull it now. */
-  function appendLive(box) {
-    if (live.state === "drift") {
-      box.className = "fresh aging";
-      box.appendChild(el("span", null,
-        " AWS is currently listing " + live.total.toLocaleString()
-        + " sessions against this copy's "
-        + DATA.sessions.length.toLocaleString() + ". "));
-      var btn = el("button", "livebtn", "Load the live catalog");
-      btn.id = "live-pull";
-      btn.title = "Fetches the whole catalog from AWS in this browser and "
-                + "keeps it on this device. The site's own copy refreshes "
-                + "every few hours by itself.";
-      btn.addEventListener("click", pullLive);
-      box.appendChild(btn);
-    } else if (live.state === "same") {
-      box.appendChild(el("span", "livenote",
-        " Confirmed against AWS just now — same session count."));
-    } else if (live.state === "pullfailed") {
-      box.className = "fresh aging";
-      box.appendChild(el("span", null,
-        " The live catalog did not come back complete, so this is still "
-        + "the stored copy rather than a half-loaded one. "));
-      var again = el("button", "livebtn", "Try again");
-      again.id = "live-pull";
-      again.addEventListener("click", pullLive);
-      box.appendChild(again);
-    } else if (live.state === "unreachable") {
-      box.appendChild(el("span", "livenote",
-        " (Could not reach AWS to confirm just now; showing the stored "
-        + "copy.)"));
-    } else {
-      /* Still in flight. This branch used to be absent, so the line said
-         nothing until the check landed and then grew by two lines --
-         42px of the page moving under the reader, which is what a blink
-         on this page was. Deliberately close in length to the sentences
-         above so that landing does not change the wrap. Kept in step with
-         LIVE_PENDING in the builder, which ships the same words. */
-      box.appendChild(el("span", "livenote",
-        " Checking this copy against the AWS catalog just now…"));
-    }
-  }
-
-  function addCatalogLink(box) {
-    var a = el("a", null, "official catalog");
-    a.href = CATALOG_URL;
-    a.target = "_blank";
-    a.rel = "noopener";
-    box.appendChild(a);
-    box.appendChild(document.createTextNode("."));
-  }
 
   /* The whole cost table, visible. A number a reader cannot inspect is a
      number they have to take on faith, and this one changes their day. */
@@ -3609,8 +2944,6 @@ APP = r"""/* Generated by scripts/build_reinvent_page.py -- do not edit by hand.
       if (r.gone) { host.appendChild(goneCard(r.gone)); prev = null; return; }
       if (prev && prev.w && r.w) host.appendChild(gapRow(prev, r));
       var c = card(r.s, r.w);
-      var vr = verdictRow(r.s.c);
-      if (vr) c.appendChild(vr);
       c.appendChild(noteBox(r.s.c));
       host.appendChild(c);
       prev = r;
@@ -3880,108 +3213,6 @@ APP = r"""/* Generated by scripts/build_reinvent_page.py -- do not edit by hand.
     return out.join("\n");
   }
 
-
-  /* ---- verifying the plan against AWS --------------------------------
-     The load-time live check compares session COUNTS, which catches an
-     addition or a cancellation and misses a move. Six sessions were
-     re-roomed in two hours on 2026-09-22 without the count changing at
-     all, so the count check would have said "same" while a plan quietly
-     pointed at the wrong building.
-
-     This closes that, on the only sessions it matters for: the ones you
-     starred. Measured first -- the API honours search=<code> and returns
-     exactly one row -- so a plan costs one small request per session
-     rather than a full catalog pull. Paced, because the catalog throttles
-     a burst; that was found the hard way when a burst returned 100
-     sessions and the page displayed them as live data. */
-  var verified = {};      // code -> {state, was, now}
-
-  function slotSig(d, b, e, room) {
-    return [d, b, e == null ? "?" : e, room].join("|");
-  }
-
-  function verifyPlan() {
-    var btn = $("#verify");
-    var codes = plan.slice();
-    if (!codes.length || !DATA.api) return;
-    var done = 0;
-
-    function setLabel(t) { if (btn) btn.textContent = t; }
-    if (btn) btn.disabled = true;
-
-    function step(i) {
-      if (i >= codes.length) {
-        setLabel("Re-check against AWS");
-        if (btn) btn.disabled = false;
-        renderPlan();
-        return;
-      }
-      var code = codes[i];
-      setLabel("Checking " + (i + 1) + " of " + codes.length + "…");
-      liveFetch({ search: code }).then(function (d) {
-        var items = d.items && d.items.length ? d.items
-                  : ((d.sectionList || [{}])[0].items || []);
-        var hit = null;
-        items.forEach(function (it) { if (it.code === code) hit = it; });
-        var mine = null;
-        DATA.sessions.forEach(function (x) { if (x.c === code) mine = x; });
-
-        if (!hit) {
-          verified[code] = { state: "gone" };
-        } else {
-          var t = (hit.times || [])[0];
-          if (!t || t.startTimeMin == null) {
-            verified[code] = { state: "unscheduled" };
-          } else {
-            var liveEnd = (t.endTimeMin != null
-                           && t.endTimeMin > t.startTimeMin)
-                        ? (t.endTimeMin | 0) : null;
-            var liveSig = slotSig(t.date, t.startTimeMin | 0, liveEnd,
-                                  t.room || "");
-            var w = mine && mine.when.length ? mine.when[0] : null;
-            var mineSig = w ? slotSig(w.d, w.b, w.e, roomName(w)) : "none";
-            verified[code] = (liveSig === mineSig)
-              ? { state: "ok" }
-              : { state: "changed",
-                  now: { d: t.date, b: t.startTimeMin | 0, e: liveEnd,
-                         room: t.room || "" } };
-          }
-        }
-        done += 1;
-        setTimeout(function () { step(i + 1); }, 220);
-      }).catch(function () {
-        verified[code] = { state: "unchecked" };
-        setTimeout(function () { step(i + 1); }, 220);
-      });
-    }
-    step(0);
-  }
-
-  function verdictRow(code) {
-    var v = verified[code];
-    if (!v) return null;
-    var row = el("div", "vrow");
-    if (v.state === "ok") {
-      row.className = "vrow ok";
-      row.textContent = "✓ Confirmed against AWS just now.";
-    } else if (v.state === "changed") {
-      row.className = "vrow bad";
-      row.textContent = "⚠ AWS now has this at "
-        + hhmm(v.now.b) + (v.now.e == null ? "" : "–" + hhmm(v.now.e))
-        + " on " + v.now.d + ", " + v.now.room
-        + ". The card above is the stored copy.";
-    } else if (v.state === "gone") {
-      row.className = "vrow bad";
-      row.textContent = "⚠ AWS no longer returns this session code.";
-    } else if (v.state === "unscheduled") {
-      row.className = "vrow warn";
-      row.textContent = "AWS currently lists this with no time.";
-    } else {
-      row.className = "vrow";
-      row.textContent = "Could not reach AWS to check this one.";
-    }
-    return row;
-  }
 
   /* ---- what is on now, near me ---------------------------------------
      The catalog is least usable at exactly the moment you need it most:
@@ -5070,7 +4301,6 @@ APP = r"""/* Generated by scripts/build_reinvent_page.py -- do not edit by hand.
       else { prompt("Copy this link", url); }
     });
 
-    $("#verify").addEventListener("click", verifyPlan);
 
     $("#ics").addEventListener("click", function () {
       var cal = buildICS();
@@ -5315,13 +4545,9 @@ APP = r"""/* Generated by scripts/build_reinvent_page.py -- do not edit by hand.
       window.addEventListener("hashchange", function () {
         if (adoptSharedPlan()) { syncStars(); renderPlan(); view("plan"); }
       });
-      adoptCachedLive();
-      indexLanes(); renderCounts(); renderCountdown();
-      /* Recomputed on the minute rather than on load only: the page is
-         left open, and a countdown that is right when you open it and
-         wrong by morning is worse than none. */
-      setInterval(renderCountdown, 60000);
-      buildFilters(); wire(); renderFreshness(); renderMatrix();
+      // Keep personal plans, but always use the published archive snapshot.
+      indexLanes(); renderCounts();
+      buildFilters(); wire(); renderMatrix();
       showCta();
       if (!storageOK) {
         var wn = $("#storagewarn");
@@ -5334,7 +4560,6 @@ APP = r"""/* Generated by scripts/build_reinvent_page.py -- do not edit by hand.
           wn.hidden = false;
         }
       }
-      checkLive();
       render();
       if (shared) view("plan");
       /* The document is its full height now, which is the first moment a

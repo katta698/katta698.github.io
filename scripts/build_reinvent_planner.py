@@ -103,7 +103,7 @@ body.light .pq-open{color:#4C6340}
 """
 
 BODY = """<main class="pq">
-<h1>Plan your re:Invent</h1>
+<h1>re:Invent 2026 archive · session planner</h1>
 <p class="pq-lede">Tick what you care about and this builds a day-by-day plan
 from the official catalogue: every session scored against your interests,
 repeats collapsed, sponsored sessions dropped, and anything you could not
@@ -164,7 +164,7 @@ def build():
     import page_head as ph
     head = ph.set_head_meta(
         head,
-        "Plan your re:Invent 2026 | Jayanth Katta",
+        "re:Invent 2026 archive · session planner | Jayanth Katta",
         "Pick your interests and get a day-by-day re:Invent 2026 plan built "
         "from the official catalogue, in your browser. Venue-aware, "
         "repeat-free, and it tells you which sessions can actually be "

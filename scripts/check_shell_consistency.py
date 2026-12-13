@@ -116,6 +116,9 @@ PROBE = r"""() => {
     bannerH: banner ? banner.getBoundingClientRect().height : null,
     bannerFont: font(banner),
     linkFont: font(link),
+    portfolioMedia: !!(video && (video.currentSrc || video.getAttribute('src'))),
+    audioVisible: !!document.querySelector('#audio-toggle') &&
+      document.querySelector('#audio-toggle').checkVisibility({visibilityProperty:true}),
     hasHero: !!hero,
     hasVideo: !!video,
     /* Where the page's first heading lands. The chrome above was
@@ -281,15 +284,11 @@ def compare(w, ref_page, ref, page, cur, problems):
             if abs(a[f] - b[f]) > TOL:
                 note("%s %s" % (label, f), "%.1f" % a[f], "%.1f" % b[f])
 
-    # The hero is page CONTENT, not shell. The four tabs and the portfolio all
-    # open with one; the three re:Invent pages open with a title block and a
-    # stat row instead, which is a deliberate difference and not drift. Only
-    # the hero keys are skipped for them -- nav height, position, colours,
-    # border, wordmark, banner, fonts and controls all still apply, which is
-    # the half that was actually wrong.
+    # Only Portfolio has active media. Compare every shared control and
+    # validate media separately against each page's intended state.
     hero_keys = {"hasHero", "hasVideo", "videoSrc", "videoPoster"}
     for key, label in EXACT:
-        if key in hero_keys and page in HERO_EXEMPT:
+        if key in hero_keys and (page in HERO_EXEMPT or key != "hasHero"):
             continue
         if cur.get(key) != ref.get(key):
             note(label, repr(cur.get(key)), repr(ref.get(key)))
@@ -303,6 +302,8 @@ def compare(w, ref_page, ref, page, cur, problems):
                 note("%s %s" % (label, f), repr(a.get(f)), repr(b.get(f)))
 
     for key, label in CONTROLS:
+        if key == "ctlAudio" and not cur["audioVisible"]:
+            continue
         a, b = cur.get(key), ref.get(key)
         if (a is None) != (b is None):
             note("%s present" % label, bool(a), bool(b))
@@ -353,6 +354,11 @@ def main():
                     pg.goto(base + p, wait_until="load", timeout=60000)
                     pg.wait_for_timeout(3000)
                     rows[p] = pg.evaluate(PROBE)
+                    for field in ("portfolioMedia", "audioVisible"):
+                        if rows[p][field] != (p == "/"):
+                            problems.append("%dpx %s: unexpected %s" % (w, p, field))
+                    if p == "/" and not rows[p]["videoPoster"]:
+                        problems.append("Portfolio poster missing")
                     ctx.close()
                 ref_page = PAGES[0]
                 ref = rows[ref_page]
