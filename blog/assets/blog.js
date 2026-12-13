@@ -396,6 +396,7 @@
     a.dataset.title = c.title;
     a.dataset.excerpt = c.excerpt;
     a.dataset.tags = c.tags;
+    if (c.tagKeys) a.dataset.tagKeys = c.tagKeys;
     a.dataset.date = c.date;
     a.dataset.services = '|' + (c.services || '') + '|';
     a.dataset.topics = '|' + (c.topics || '') + '|';
@@ -515,7 +516,11 @@
       }
       const tags = (card.dataset.tags || '').toLowerCase();
       const d = card.dataset.date || '';
-      const tagMatch = activeTag === 'all' || tags.includes(activeTag.toLowerCase());
+      // Keep multi-word categories intact. Cached cards may predate tagKeys.
+      const key = activeTag.toLowerCase();
+      const tagMatch = key === 'all' || (card.dataset.tagKeys
+        ? card.dataset.tagKeys.split('|').includes(key)
+        : (' ' + tags + ' ').includes(' ' + key + ' '));
       // Delimited on both sides so "s3" cannot match inside "s3 express".
       const svcMatch = activeService === 'all' ||
         (card.dataset.services || '').includes('|' + activeService + '|');
@@ -643,6 +648,10 @@
       setService('all');
     }
     activeTag = tag;
+    if (topicSel) {
+      topicSel.value = tag;
+      if (topicSel.selectedIndex < 0) topicSel.value = 'all';
+    }
     pills.forEach(p => p.classList.toggle('active', p.dataset.tag === tag));
     sbTags.forEach(t => t.classList.toggle('active', t.dataset.tag === tag));
     applyFilters();
@@ -651,6 +660,7 @@
   function setYear(year) {
     if (activeDay !== 'all' && !activeDay.startsWith(year)) { activeDay = 'all'; }
     activeYear = year;
+    if (yearSel) yearSel.value = year;
     activeMonth = 'all';
     yearPills.forEach(p => p.classList.toggle('active', p.dataset.year === year));
     rebuildMonthRow();

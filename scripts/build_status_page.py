@@ -65,9 +65,7 @@ HUMAN = {
     "gcp":   "https://status.cloud.google.com/",
 }
 
-# How old the data may be before the page says so out loud. The workflow runs
-# every 15 minutes, so anything past an hour means several runs have failed
-# and the reader should not trust the green ticks.
+# How old the data may be before the page warns readers.
 # Two and a half missed hourly runs. This was 60, calibrated for a
 # 15-minute cron that turned out never to fire at all -- on an hourly
 # schedule 60 minutes is one ordinary interval, so the page would have

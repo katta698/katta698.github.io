@@ -873,6 +873,11 @@ def build():
         with open(os.path.join(ROOT, "scripts", "database_comparisons.html"), encoding="utf-8") as notes:
             marker = "<details><summary>Would a real"
             content = lab.read().replace(marker, notes.read() + marker, 1)
+        # Render the evidence as readable GitHub files with history. Keep
+        # the tested template and evidence fingerprints unchanged.
+        evidence = "https://github.com/katta698/katta698.github.io/blob/main/data/evidence/"
+        content = content.replace('href="/data/evidence/', 'href="' + evidence)
+        content = content.replace('py" download>Download Python', 'py">View Python')
         b.append(content.replace("__DUCK_CHECK__", duck_summary())
                  .replace("__ENGINE_LABELS__", json.dumps(engine_labels())))
 

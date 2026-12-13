@@ -115,13 +115,11 @@ def main():
 
         # 2. A filter still covers everything.
         #
-        # The index has no search box of its own -- the magnifier in the bar is
-        # the site-wide search -- so the pills are the way in.
-        pill = pg.query_selector('.filter-pill[data-tag="aws architecture series"]')
-        if not pill:
-            problems.append("no filter pill to click; this check cannot run")
+        topic = pg.locator('#f-topic')
+        if not topic.count():
+            problems.append("missing topic selector")
         else:
-            pill.click()
+            topic.select_option("aws architecture series")
             pg.wait_for_timeout(3000)
             built = pg.eval_on_selector_all(".post-card", "els => els.length")
             shown = pg.evaluate(
@@ -134,8 +132,18 @@ def main():
                     "a filter searched %d of %d posts -- the rest were never "
                     "fetched, so the result is quietly short" % (built, total))
 
+        # Validate every selectable count, including AI versus Daily.
+        for opt in topic.locator("option").all():
+            value = opt.get_attribute("value")
+            if value == "all":
+                continue
+            expected = int(opt.inner_text().rsplit("(", 1)[1].rstrip(")"))
+            topic.select_option(value)
+            shown = pg.locator(".post-card:visible").count()
+            if shown != expected:
+                problems.append(f"{value}: label promises {expected}, got {shown}")
         # 3. Sorting oldest-first has to reach the actual oldest post.
-        pg.click('.filter-pill[data-tag="all"]')
+        topic.select_option("all")
         pg.wait_for_timeout(800)
         sort = pg.query_selector(".sort-btn")
         if sort:
@@ -165,6 +173,8 @@ def main():
             problems.append(
                 "a ?tag= link filtered %d of %d posts -- a shared link returns "
                 "matches from the newest page only" % (built2, total))
+        if pg2.input_value('#f-topic') != 'aws architecture series':
+            problems.append("the shared URL did not restore the visible topic")
         pg2.close()
 
         # 5. One year at a time.
@@ -185,21 +195,18 @@ def main():
         pg3.goto(base, wait_until="load", timeout=90000)
         pg3.wait_for_timeout(4000)
         years = pg3.eval_on_selector_all(
-            ".year-filters .filter-pill[data-year]",
-            "els => els.map(e => e.dataset.year).filter(y => y !== 'all')")
+            "#f-year option",
+            "els => els.map(e => e.value).filter(y => y !== 'all')")
         if not years:
             print("  no year pills to test")
         else:
             print("  year pills: %s" % ", ".join(years))
             counts = {}
             for y in years:
-                pg3.click(".year-filters .filter-pill[data-year='%s']" % y,
-                          timeout=8000)
+                pg3.select_option("#f-year", y)
                 pg3.wait_for_timeout(1200)
                 state = pg3.evaluate(
-                    "() => ({lit: [].slice.call(document.querySelectorAll("
-                    "'.year-filters .filter-pill.active')).map("
-                    "e => e.dataset.year), shown: [].slice.call("
+                    "() => ({lit: [document.querySelector('#f-year').value], shown: [].slice.call("
                     "document.querySelectorAll('.post-card')).filter("
                     "c => c.style.display !== 'none').length})")
                 counts[y] = state["shown"]
@@ -238,8 +245,7 @@ def main():
         if not big:
             print("  no year to test the month row against")
         else:
-            pg4.click(".year-filters .filter-pill[data-year='%s']" % big,
-                      timeout=8000)
+            pg4.select_option("#f-year", big)
             pg4.wait_for_timeout(3000)
             m = pg4.evaluate(
                 """() => {

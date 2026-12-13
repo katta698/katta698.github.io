@@ -84,7 +84,7 @@ FEEDS = [
     ("Google", "feed", "https://blog.google/technology/ai/rss/"),
     ("Google DeepMind", "feed", "https://deepmind.google/blog/rss.xml"),
     ("Microsoft", "feed",
-     "https://www.microsoft.com/en-us/microsoft-365/blog/feed/"),
+     "https://www.microsoft.com/en-us/copilot/blog/feed/"),
     ("Microsoft Azure", "feed", "https://azure.microsoft.com/en-us/blog/feed/"),
     ("Hugging Face", "feed", "https://huggingface.co/blog/feed.xml"),
     ("AWS", "feed", "https://aws.amazon.com/about-aws/whats-new/recent/feed/"),

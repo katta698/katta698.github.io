@@ -2773,12 +2773,13 @@ def build_index_page(posts, page_posts=None, page=1, total_pages=1):
     for p in (posts if page_posts is None else page_posts):
         tag1 = p["tags"][0] if p["tags"] else "Tech"
         tags_data = " ".join(p["tags"]).lower()
+        tag_keys = "|".join(p["tags"]).lower()
         cards_html.append(
             f'<a href="/blog/{p["slug"]}/" class="post-card{cloud_class(p["tags"])}"'
             f' data-slug="{p["slug"]}"'
             f' data-title="{escape(p["title"])}"'
             f' data-excerpt="{escape(p["excerpt"])}"'
-            f' data-tags="{escape(tags_data)}"'
+            f' data-tags="{escape(tags_data)}" data-tag-keys="{escape(tag_keys)}"'
             f' data-date="{p["date"].strftime("%Y-%m-%d")}"'
             f' data-services="|{post_services.get(p["slug"], "")}|"'
             f' data-topics="|{"|".join(x.lower() for x in topics_for(p["title"], p["tags"], post_texts[posts.index(p)]))}|">'
@@ -2852,7 +2853,7 @@ def build_index_page(posts, page_posts=None, page=1, total_pages=1):
 
     # ── Live cloud status ─────────────────────────────────────
     # Read at build time from intelligence/status.json, which the status
-    # workflow refreshes every 15 minutes. The blog index is rebuilt far less
+    # workflow is scheduled hourly. The blog index is rebuilt far less
     # often than that, so this strip is a POINTER, not a live readout -- it
     # says whether anything was wrong at build time and sends the reader to
     # the page that is actually current. Presenting a build-time snapshot as
@@ -2921,6 +2922,7 @@ def build_index_page(posts, page_posts=None, page=1, total_pages=1):
                 "title": p["title"],
                 "excerpt": p["excerpt"],
                 "tags": " ".join(p["tags"]).lower(),
+                "tagKeys": "|".join(p["tags"]).lower(),
                 "tag1": p["tags"][0] if p["tags"] else "Tech",
                 "date": p["date"].strftime("%Y-%m-%d"),
                 "date_fmt": p["date_fmt"],

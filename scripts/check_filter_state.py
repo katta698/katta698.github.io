@@ -80,19 +80,17 @@ PAGES = [
         "path": "/intelligence/whats-new/",
         "settle": 2600,
         "steps": [
-            ('#clouds .pill[data-cloud="aws"]', "cloud"),
-            ('#clouds .pill[data-days="7"]', "date range"),
+            ('#f-cloud', 'cloud', 'aws'),
+            ('#f-when', 'date range', 'd7'),
+            ('#svcsum', 'service list'),
             ('#svcs .pill[data-svc]:not([data-svc=""])', "service"),
         ],
         "search": "#q",
         "row": "#list .item .title",
         "state": """() => {
-          const lit = s => [...document.querySelectorAll(s)]
-              .filter(b => b.classList.contains('on'))
-              .map(b => b.textContent.replace(/^\\u00d7\\s*/, '').trim());
           return {
-            controls: [ ...lit('#clouds .pill[data-cloud]'),
-                        ...lit('#clouds .pill[data-days]'),
+            controls: [ document.querySelector('#f-cloud').value,
+                        document.querySelector('#f-when').value,
                         ...[...document.querySelectorAll('#svcs .pill.on')]
                              .map(b => b.textContent
                                   .replace(/^\\u00d7\\s*/, '').trim()) ],
@@ -128,8 +126,7 @@ PAGES = [
         "path": "/blog/",
         "settle": 4000,
         "steps": [
-            ('.year-filters .filter-pill[data-year]:not([data-year="all"])',
-             "year"),
+            ('#f-year', 'year', 1),
             (".sort-btn", "sort order"),
         ],
         # The blog index has no search box of its own -- the magnifier in
@@ -139,10 +136,7 @@ PAGES = [
         "row": None,
         "state": """() => ({
           controls: [
-            ...[...document.querySelectorAll(
-                 '.year-filters .filter-pill.active')]
-                 .map(b => 'year ' + b.dataset.year)
-                 .filter(t => t !== 'year all'),
+            document.querySelector('#f-year').value,
             ...[...document.querySelectorAll(
                  '.month-filters .filter-pill.active')]
                  .map(b => 'month ' + b.dataset.month)
@@ -192,14 +186,19 @@ def main():
                 unfiltered = pg.evaluate(spec["state"])["rows"]
 
                 used = []
-                for sel, label in spec["steps"]:
+                for sel, label, *choice in spec["steps"]:
                     el = pg.query_selector(sel)
                     if not el:
                         problems.append(
                             "%s: no %s control to click (%s) -- this check "
                             "cannot exercise it" % (spec["name"], label, sel))
                         continue
-                    el.click()
+                    if choice and isinstance(choice[0], int):
+                        el.select_option(index=choice[0])
+                    elif choice:
+                        el.select_option(choice[0])
+                    else:
+                        el.click()
                     pg.wait_for_timeout(1100)
                     used.append(label)
 

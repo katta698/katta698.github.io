@@ -63,7 +63,7 @@ OFFICIAL = {
     "azure": ["microsoft.com", "azure.com", "aitour.microsoft.com",
               "ignite.microsoft.com", "build.microsoft.com"],
     "gcp": ["google.com", "cloud.google.com", "withgoogle.com",
-            "cloud.withgoogle.com", "gdg.community.dev"],
+            "cloud.withgoogle.com", "reg.googlecloudevents.com", "gdg.community.dev"],
 }
 REGIONS = {"apac", "europe", "north-america", "latam", "middle-east",
            "africa", "online"}

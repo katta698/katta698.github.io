@@ -6,8 +6,8 @@
  * Output: schedule/hero-schedule.html
  *
  * The point of this script is that it *runs* the real code rather than
- * re-implementing it. blog/assets/hero-media.js and the occasion-banner block
- * inside index.html are evaluated against a stubbed DOM with the clock moved
+ * re-implementing it. blog/assets/hero-media.js and the occasion-banner.js calendar
+ * logic are evaluated against a stubbed DOM with the clock moved
  * to each date in turn, so the page cannot drift from what the site actually
  * does. A hand-maintained schedule would be wrong the first time a clip count
  * or a plan entry changed.
@@ -29,11 +29,14 @@ const LIVE = 'https://jayanthkatta.com';
 
 const heroSrc = fs.readFileSync(path.join(ROOT, 'blog', 'assets', 'hero-media.js'), 'utf8');
 
-// The banner still lives inline in index.html; pull just that IIFE out.
-const indexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-const bStart = indexHtml.indexOf('<div id="occasion-banner"');
-const bannerSrc = indexHtml.slice(indexHtml.indexOf('<script>', bStart) + 8,
-                                 indexHtml.indexOf('</script>', bStart));
+// Evaluate the shared calendar up to the start of DOM rendering. The
+// schedule used to scrape a script that no longer lives in index.html.
+const bannerSrc = fs.readFileSync(path.join(ROOT, 'blog', 'assets', 'occasion-banner.js'), 'utf8');
+const calendarStart = bannerSrc.indexOf('var FIXED');
+const renderStart = bannerSrc.indexOf('if (match) {', calendarStart);
+if (calendarStart < 0 || renderStart < 0) throw new Error('Cannot locate the shared occasion calendar');
+const readBanner = new Function(bannerSrc.slice(calendarStart, renderStart)
+    + '\nreturn match ? (match.text || match.html) : null;');
 
 // Noon, so the output is reproducible whenever this runs. The hour used to
 // matter more than that: a dusk rule turned every row of the schedule to
@@ -55,7 +58,8 @@ function hero(y, m, d) {
                       dataset: {}, addEventListener() {}, load() {},
                       play() { return Promise.resolve(); }, paused: false });
   const v = el(), a = el();
-  global.document = { getElementById: id => id === 'hero-video' ? v : (id === 'beach-audio' ? a : null),
+  global.document = { documentElement: { hasAttribute: name => name === "data-portfolio" },
+                      getElementById: id => id === 'hero-video' ? v : (id === 'beach-audio' ? a : null),
                       addEventListener() {}, hidden: false };
   global.location = { search: '' };
   global.window = { addEventListener() {}, location: global.location };
@@ -67,16 +71,9 @@ function hero(y, m, d) {
 }
 
 function banner(y, m, d) {
-  let shown = null;
-  const el = { style: {}, offsetHeight: 30,
-               set textContent(t) { shown = t; }, get textContent() { return shown; } };
-  global.document = { getElementById: () => el,
-                      createElement: () => ({ style: {}, setAttribute() {}, appendChild() {}, classList: { add() {} } }),
-                      body: { appendChild() {} }, documentElement: { style: { setProperty() {} } },
-                      head: { appendChild() {} } };
-  global.window = { addEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }) };
-  withClock(y, m, d, () => { eval(bannerSrc); });
-  return shown;
+  const result = withClock(y, m, d, readBanner);
+  if (result && result.err) throw new Error(result.err);
+  return result;
 }
 
 const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
@@ -115,6 +112,7 @@ for (const d of days) {
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 const counts = {}; days.forEach(d => counts[d.theme] = (counts[d.theme] || 0) + 1);
 const bannerDays = days.filter(d => d.banner).length;
+if (!bannerDays) throw new Error('No occasion banners found in a full year');
 
 const rows = weeks.map(w => `<tr>
     <td class="wk">${w.week}</td>
