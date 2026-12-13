@@ -1,0 +1,271 @@
+---
+title: 'GCP Architecture Series #122 — Persistent Disk Types and Their Performance Envelopes'
+date: '2026-12-13T09:00:00'
+slug: gcp-architecture-persistent-disk-performance
+labels:
+- GCP
+- GCP Architecture Series
+verified: '2026-12-13'
+verified_claims:
+- claim: Uses standard hard disk drives (HDD).
+  source: https://docs.cloud.google.com/compute/docs/disks/persistent-disks
+- claim: Lets you provision the target IOPS.
+  source: https://docs.cloud.google.com/compute/docs/disks/persistent-disks
+- claim: Available with a limited number of machine types
+  source: https://docs.cloud.google.com/compute/docs/disks/persistent-disks
+- claim: Uses solid-state drives (SSD).
+  source: https://docs.cloud.google.com/compute/docs/disks/persistent-disks
+- claim: Baseline performance is the same for all disk sizes and doesn't scale based on the number of disks of the same type that are attached to an instance.
+  source: https://docs.cloud.google.com/compute/docs/disks/performance
+- claim: they share a baseline performance of 3,000 IOPS
+  source: https://docs.cloud.google.com/compute/docs/disks/performance
+- claim: The combined disk size is the total size (in GiB) of all disks of the same type that are attached to the instance
+  source: https://docs.cloud.google.com/compute/docs/disks/performance
+- claim: Baseline IOPS per instance 3,000 6,000
+  source: https://docs.cloud.google.com/compute/docs/disks/performance
+- claim: Baseline Throughput (MiB/s) per instance 140 240
+  source: https://docs.cloud.google.com/compute/docs/disks/performance
+- claim: Throughput per GiB (MiB/s) 0.12 0.28 0.48
+  source: https://docs.cloud.google.com/compute/docs/disks/performance
+- claim: 500 6,000 280 280
+  source: https://docs.cloud.google.com/compute/docs/disks/performance
+- claim: 1,000 9,000 420 420
+  source: https://docs.cloud.google.com/compute/docs/disks/performance
+- claim: 2-7 15,000 15,000 240 240
+  source: https://docs.cloud.google.com/compute/docs/disks/performance
+- claim: The instance_limit —the Balanced Persistent Disk throughput limit for a 4-vCPU N2 instance is 240 MiB/s.
+  source: https://docs.cloud.google.com/compute/docs/disks/performance
+- claim: Use a high I/O queue depth
+  source: https://docs.cloud.google.com/compute/docs/disks/optimizing-pd-performance
+- claim: Read IOPS per GiB 0.75 6 30
+  source: https://docs.cloud.google.com/compute/docs/disks/performance
+- claim: 8-15 15,000 15,000 800
+  source: https://docs.cloud.google.com/compute/docs/disks/performance
+- claim: 500 21,000 480
+  source: https://docs.cloud.google.com/compute/docs/disks/performance
+- claim: use Flexible I/O tester (FIO)
+  source: https://docs.cloud.google.com/compute/docs/disks/benchmarking-pd-performance-linux
+- claim: Two 500 GiB zonal balanced disks on one instance allow 9,000 IOPS before instance limits
+  derive: 3000+6*1000
+  expect: '9000'
+  source: https://docs.cloud.google.com/compute/docs/disks/performance
+- claim: Their throughput limit is 420 MiB/s before instance limits
+  derive: 140+0.28*1000
+  expect: '420'
+  source: https://docs.cloud.google.com/compute/docs/disks/performance
+- claim: At 256 KiB per read, 240 MiB/s takes 960 IOPS
+  derive: 240*1024/256
+  expect: '960'
+  source: https://docs.cloud.google.com/compute/docs/disks/performance
+- claim: Reading 120 GiB at 240 MiB/s takes 512 seconds
+  derive: 120*1024/240
+  expect: '512'
+  source: https://docs.cloud.google.com/compute/docs/disks/performance
+problem: The overnight report reads 120 GiB. The change request doubles the size of the disk and allows seven minutes for the read. I would give the space to the team that asked for it and send the seven minutes back.
+builds: How to read the Persistent Disk tables twice, once for the disks attached to the instance and once for the instance they are attached to. What a second disk buys the database, what it buys the report and where the two answers part company.
+catch: The first 500 GiB buys 6,000 IOPS. The next 500 GiB buys 3,000. On a four-vCPU N2 the first disk has already bought more throughput than the instance will let the report use.
+---
+<div id="jk-post">
+<style>#jk-post{}</style>
+
+<div class="post-header">
+  <div class="post-eyebrow">GCP Architecture Series &middot; #122 &middot; Compute</div>
+  <h1 class="post-title">Persistent Disk Types and Their Performance Envelopes</h1>
+  <p class="post-subtitle">Double the disk, get half as much again in IOPS, and finish the morning report at exactly the same time.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Dec 2026</span>
+    <span>Google Cloud &middot; Compute &middot; Platform Engineering</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      I would like the person who wrote the change request to leave one fairly uninteresting detail in it. What time does the file arrive?
+    </p>
+    <p>
+      Say it arrives at 5:53 in the morning. It is 120 GiB, the report is due at six and, for the sake of being generous to the proposal, the report does absolutely nothing. It reads the file once and goes home. No sort, no join, no writing the result out. The file is already on disk and none of it is in memory.
+    </p>
+    <p>
+      The proposal is to take the 500 GiB zonal Balanced Persistent Disk on a four-vCPU N2 to 1,000 GiB. The two rows in the Google table say 280 MiB/s and 420 MiB/s. At 280 the read takes a little over seven minutes. At 420 it takes a little under five. I can see exactly how the change got approved.
+    </p>
+    <p>
+      There is a second table on the same page. At the best the second table will allow, the report that does nothing finishes at 6:01:32.
+    </p>
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">1</div>
+        <strong>"Can we have the other 500 GiB as a separate disk?"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>The database team would quite reasonably like to be able to take its disk away without taking the report with it. The capacity calculation survives that change. The calculation that gives each disk 6,000 IOPS does not.</p>
+      </div>
+    </div>
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">2</div>
+        <strong>"The database got quicker. How can the disk still be the problem?"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>A page read and a scan can both be reads against the same disk and run out of quite different things. It helps to put a size against the word read.</p>
+      </div>
+    </div>
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">3</div>
+        <strong>"What if we move the report to a machine of its own?"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>I like this suggestion. I would like it a good deal more if the request said which of the two disks was going with it.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <p>
+      #121 left the useful copy of the data somewhere other than Local SSD. Persistent Disk is one of the places it can live. It is network block storage. You can detach a disk, keep it and attach it to another suitable instance. What makes that particularly interesting here is how much of the performance calculation you have to do over again when you do.
+    </p>
+    <figure class="screenshot">
+      <img style="width:100%;max-width:860px" src="/blog/assets/diagrams/gcp-122-persistent-disk-performance.svg" alt="Diagram: A four-vCPU N2 caps both disk layouts at 240 MiB/s. An eight-vCPU N2 with 1,000 GiB allows 420 MiB/s. The report needs about 293 MiB/s.">
+      <figcaption>The same 120 GiB read. Each bar stops at the lower of the disk and instance limits. The dotted line marks the minimum rate for a six o’clock finish.</figcaption>
+    </figure>
+    <h3>The four entries under Persistent Disk</h3>
+    <p>
+      Standard (<code>pd-standard</code>) is the hard disk. Large sequential I/O is a perfectly sensible reason to consider it. Small random reads are a particularly good reason to do the arithmetic first. At 0.75 read IOPS per GiB, 1,000 GiB gives you 750 read IOPS. It is quite a large disk on which to be able to do so few little reads.
+    </p>
+    <p>
+      Balanced (<code>pd-balanced</code>) and SSD (<code>pd-ssd</code>) are both SSDs. I mention it because if you put “move from Balanced to SSD” in a change record, somebody reading it a year later is entitled to think you got off spinning disks that weekend. You were off them already.
+    </p>
+    <p>
+      Extreme (<code>pd-extreme</code>) lets you provision the target IOPS. There is a fairly short list of machines it will go on. I would start with that list before spending time sizing one for a database. The four-vCPU N2 in this example is going to make that a very short meeting.
+    </p>
+    <h3>The first 500 GiB is a particularly unfortunate size to pick</h3>
+    <p>
+      Google says of Balanced and SSD, <em>Baseline performance is the same for all disk sizes and doesn’t scale based on the number of disks of the same type that are attached to an instance.</em> Here is what that does to the order for the second disk. Everything below is zonal, reads only, with the boot disk of a different type and idle. There are no other Balanced disks on the machine.
+    </p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Zonal Balanced on one VM</th><th>Read IOPS, disk side</th><th>Read MiB/s, disk side</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>One 500 GiB</td><td>3,000 + 6 × 500 = 6,000</td><td>140 + 0.28 × 500 = 280</td></tr>
+          <tr><td>Two of 500 GiB</td><td>3,000 + 6 × 1,000 = 9,000</td><td>140 + 0.28 × 1,000 = 420</td></tr>
+          <tr><td>One 1,000 GiB</td><td>3,000 + 6 × 1,000 = 9,000</td><td>140 + 0.28 × 1,000 = 420</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      At precisely 500 GiB the part you got for attaching a Balanced disk and the part you got for its size happen to be identical. Cover the left half of either sum in the first row and you are looking at what the next disk buys you. That is true in both columns. I rather like that example because it makes it possible to be wrong by exactly the same proportion twice.
+    </p>
+    <p>
+      For zonal SSD the corresponding sums start at 6,000 IOPS and 240 MiB/s and add 30 IOPS and 0.48 MiB/s per GiB. At 500 GiB that is 21,000 IOPS and 480 MiB/s. I would be very careful about putting either number in the approval.
+    </p>
+    <h3>The row I would attach to the change</h3>
+    <p>
+      Find N2 on the performance page, then <code>pd-balanced</code>, then the row for 2 to 7 vCPUs. The maximum read IOPS is 15,000. Maximum read throughput is 240 MiB/s. Go down to <code>pd-ssd</code> and read the same row. It says 15,000 and 240 again.
+    </p>
+    <p>
+      So the SSD change can take the 500 GiB disk from 6,000 to at most 15,000 read IOPS on this machine. The report gets precisely as much additional read throughput out of that change as it got out of doubling the Balanced disk. None.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why I Asked What Time the File Arrives</h2>
+    <p>
+      Seven minutes is 420 seconds. Dividing 120 × 1,024 MiB by 420 seconds gives 292.57 MiB/s, rounded to two places. I would put that number above the tables. It disposes of the entire four-vCPU proposal in one line. At 240 MiB/s the read alone needs 512 seconds, which accounts for the rather specific time at the beginning of this post.
+    </p>
+    <h3>The same machine can be short of IOPS before breakfast</h3>
+    <p>
+      Suppose the database is doing 4 KiB random reads. At 6,000 of them a second that is 23.4375 MiB/s. At 9,000 it is a little over 35 MiB/s. There is room under 240 for either. If the database has enough reads outstanding and was up against the first IOPS limit, the extra space has bought it something it can use.
+    </p>
+    <p>
+      Now let the scan issue 256 KiB reads. Four make a MiB. It takes all of 960 reads a second to get to 240 MiB/s. Imagine trying to explain to the person looking after that job why you have just spent money taking the allowance from 6,000 to 9,000.
+    </p>
+    <p>
+      Those are two separate passes. I would not add the results together and promise them to two applications running at the same time. I would also want the I/O size at the device. A row fetched by a query is a very poor unit in which to size a block device.
+    </p>
+    <h3>Give the report its own machine, and take the wrong disk with it</h3>
+    <p>
+      Move one 500 GiB Balanced disk to an eight-vCPU N2. The instance read throughput limit for Balanced goes up to 800 MiB/s. The disk, now the only Balanced disk there, allows 280. The earliest finish is about 6:00:19. It is quite an achievement to more than treble the instance allowance and still miss by nineteen seconds.
+    </p>
+    <p>
+      Take the 1,000 GiB disk instead and the lower number is 420 MiB/s. The read could finish at about 5:57:53. That leaves a little over two minutes to do all the work I very obligingly took out of the report in the example. I would like to see the real report run before giving those two minutes away.
+    </p>
+    <h3>What I would ask for with the timings</h3>
+    <p>
+      On a disposable copy I would run the read tests separately, against a populated file, with direct I/O so the second run does not become a test of memory. Use <code>fio</code> for the controlled reads. Keep the file and the block size the same while changing the machine. Record the outstanding I/O, completed reads, bytes read and latency together. A single reader waiting for each request to come back may never find either limit. Increase the queue depth in steps and watch what happens to latency as the completed work levels off.
+    </p>
+    <p>
+      Then run the query. If the device read 30 GiB during a report against a 120 GiB file, I owe you a new calculation. I would sooner find that out from the bytes read than spend the afternoon trying to get the disk to reproduce an estimate for four times the work.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Design Decisions</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Situation</th><th>Decision</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Two owners need separate disks</td><td>Split them for ownership</td><td>Count the Balanced baseline once on the shared instance.</td></tr>
+          <tr><td>Page reads are queuing at 6,000 IOPS</td><td>Compare more Balanced capacity with SSD on the existing N2</td><td>The instance still has IOPS to spare. Check latency under load.</td></tr>
+          <tr><td>The scan needs 293 MiB/s</td><td>Check the instance first</td><td>No size of Balanced disk clears 240 MiB/s on this four-vCPU N2.</td></tr>
+          <tr><td>The report gets its own eight-vCPU N2</td><td>Size the disk again after the move</td><td>A lone 500 GiB Balanced disk stops at 280 MiB/s.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h3>How I would put this into the morning run</h3>
+    <p>
+      I would give the reporting team a second destination for the same export and leave the existing delivery alone. Have the producer write the next few mornings’ files to both destinations, including the busiest morning you have. Start the clock when the producer starts the export. It would be a shame to save two minutes reading a file and spend three getting a second copy of it there.
+    </p>
+    <figure class="screenshot">
+      <img style="width:100%;max-width:860px" src="/blog/assets/diagrams/gcp-122-reporting-trial.svg" alt="Diagram: One export feeds the current four-vCPU report and an isolated eight-vCPU trial. Only the existing job delivers. Compare both outputs before switching.">
+      <figcaption>One business date, two runs and still only one email to Finance.</figcaption>
+    </figure>
+    <p>
+      Give the trial job its own output directory and no permission to send the report. Match the business date and the input checksum first, then compare the row counts and the totals by account. Two reports can agree to the penny in the last line and have the money in different accounts.
+    </p>
+    <p>
+      For each run I would keep the time the file was complete, the time the last row was written and the cost of that run, including the extra copy and the time the instance sat waiting. Compare the additional monthly cost with what it costs to miss the opening of business. If moving the export forward meets the same deadline reliably for less, retire the trial.
+    </p>
+    <p>
+      If the trial wins, switch the delivery job to pick up the new output. Keep the old run available through the first busy period. On a mismatch, hold delivery and select the checked original for that business date. Keep the record of what has already gone out in one place. A second copy of the disk is useful. A second copy of the morning report with a different total is rather less so.
+    </p>
+    <h3>The one to look at today</h3>
+    <p>
+      Pick a machine on which somebody has put the database files and the logs on separate Balanced disks. Open the sizing sheet and search for 3,000. If it occurs once against each volume, find out whether the two rows are ever added together. While you are there, have a look at the boot disk. I had to go to the trouble of specifying a different type for mine to keep it out of the example.
+    </p>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      There is one other change that makes the original arithmetic work. Have the file there at 5:51. At the same 240 MiB/s the read could be over at 5:59:32. I would not undertake to finish a report in the remaining twenty-eight seconds, but I would certainly ask who decided on 5:53.
+    </p>
+    <p>
+      It is the only number in the change request for which Google has no table. It is also the one I would have been most likely to leave out.
+    </p>
+    <div class="callout">
+      <strong>Next in this series</strong>
+      <p>#123 takes up Hyperdisk and provisioned IOPS. What do you order when you can ask for the performance separately from the space?</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official Google Cloud Reference</h2>
+    <ul>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/persistent-disks" target="_blank" rel="noopener">About Persistent Disk</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/performance" target="_blank" rel="noopener">Persistent Disk performance and instance limits</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/optimizing-pd-performance" target="_blank" rel="noopener">Optimize Persistent Disk performance</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/benchmarking-pd-performance-linux" target="_blank" rel="noopener">Benchmark Persistent Disk performance on Linux</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
