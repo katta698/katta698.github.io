@@ -1,0 +1,410 @@
+---
+title: 'Week 17 — Change a Setting, Not a Deployment: Config Without Redeploy, and No Secret in the Store'
+date: '2026-12-13T09:00:00'
+draft: true
+labels:
+- Azure
+- Terraform
+- Azure Weekly Lab
+slug: week-17-config-without-redeploy
+verified: '2026-12-13'
+verified_claims:
+  - claim: "App Configuration Free tier stores are limited to 1,000 requests per day and return HTTP 429 for all requests until midnight UTC once that is reached; each subscription is limited to three stores per region in the Free tier"
+    source: "https://learn.microsoft.com/en-us/azure/azure-app-configuration/faq"
+  - claim: "Free and Developer tiers keep seven days of key revision history, Standard and Premium keep thirty; the Free and Developer tiers have no SLA"
+    source: "https://learn.microsoft.com/en-us/azure/azure-app-configuration/faq"
+  - claim: "App Configuration lets you dynamically change application settings without the need to redeploy or restart an application, and applications read settings through provider libraries, the Azure SDKs or the REST API"
+    source: "https://learn.microsoft.com/en-us/azure/azure-app-configuration/overview"
+  - claim: "Key Vault is the recommended place for application secrets, and App Configuration key-values can reference secrets stored in Key Vault rather than holding them"
+    source: "https://learn.microsoft.com/en-us/azure/azure-app-configuration/faq"
+  - claim: "App Configuration Standard is priced at 1.20 per day, Developer at 0.12 per day and Free at 0.00 per day in South Central US"
+    source: "https://prices.azure.com/api/retail/prices"
+---
+<div id="jk-post">
+
+<div class="meta">
+  <span class="stack-badge">App Configuration</span>
+  <span class="stack-badge">Key Vault</span>
+  <span class="stack-badge">Container Apps</span>
+  <span class="stack-badge">Managed Identity</span>
+  <span class="stack-badge">Terraform</span>
+</div>
+
+<div class="post-eyebrow">Azure Platform Engineering Lab &middot; Week 17 of 53</div>
+
+<h1>Week 17 &mdash; Change a Setting, Not a Deployment</h1>
+
+<p class="post-subtitle">A one-word change to a page title normally costs a
+rebuild, a push and a release. This week it cost 24 seconds and no deployment
+at all &mdash; and the password stayed out of the config store entirely.</p>
+
+<h2>&#128203; In This Post</h2>
+<ul>
+  <li><a href="#overview">Lab Overview</a></li>
+  <li><a href="#services">Cloud Services and Concepts</a></li>
+  <li><a href="#architecture">Architecture and Workflow</a></li>
+  <li><a href="#prerequisites">Prerequisites</a></li>
+  <li><a href="#implementation">Implementation</a></li>
+  <li><a href="#validation">Validation and Evidence</a></li>
+  <li><a href="#security-cost">Security and Cost</a></li>
+  <li><a href="#troubleshooting">Troubleshooting and Lessons</a></li>
+  <li><a href="#cleanup">Cleanup and Key Takeaways</a></li>
+</ul>
+
+<h2 id="overview">Lab Overview</h2>
+
+<p><strong>The problem.</strong> Every app has settings. A page title. A
+timeout. A feature switch. A database password.</p>
+
+<p>Normally those live inside the app &mdash; in a config file, in the image,
+or in environment variables. Changing one means a rebuild and a redeploy. For a
+one-word change that is a build, a push and a release.</p>
+
+<p>It gets worse with more than one service. Ten services sharing a setting
+means ten places to change it, and they drift.</p>
+
+<p><strong>The objective.</strong> Move the settings out of the app, prove a
+change takes effect with nothing redeployed, and keep the one setting that is a
+password out of the config store too.</p>
+
+<p><strong>The outcome.</strong> A setting changed in the portal reached the
+running app in <strong>24 seconds</strong>, on the <strong>same
+revision</strong>. A feature flag did the same. And when the app's Key Vault
+permission was removed, that one line failed within
+<strong>21 seconds</strong> while everything else kept working.</p>
+
+<h2 id="services">Cloud Services and Concepts</h2>
+
+<table>
+<thead><tr><th>Service</th><th>Purpose here</th><th>What it is</th></tr></thead>
+<tbody>
+<tr><td><strong>Azure App Configuration</strong></td>
+    <td>Holds the settings</td>
+    <td>A managed key-value store for application settings and feature flags, with labels and change history. The app reads it at runtime</td></tr>
+<tr><td><strong>Key Vault reference</strong></td>
+    <td>Holds the pointer to the password</td>
+    <td>A key-value whose content is a vault URI rather than a value. Reading it gives you a location, not a secret</td></tr>
+<tr><td><strong>Azure Key Vault</strong></td>
+    <td>Holds the password itself</td>
+    <td>A secret store with its own access control, audit trail and rotation</td></tr>
+<tr><td><strong>User-assigned managed identity</strong></td>
+    <td>Lets the app read both</td>
+    <td>An Azure identity with no password attached. It holds two read roles and nothing else</td></tr>
+<tr><td><strong>Container Apps</strong></td>
+    <td>Runs the app</td>
+    <td>Serverless containers. A <em>revision</em> is one immutable version of the app &mdash; and the revision name is this week's proof</td></tr>
+</tbody>
+</table>
+
+<p><strong>One thing to be clear about.</strong> App Configuration does not
+push anything to your app and has no agent. The app reads from it. Microsoft's
+own wording is narrower than it first sounds: you can change settings without
+redeploying <em>if the application was written to re-read them</em>. The
+service gives a dynamic app somewhere to read from; it does not make a static
+app dynamic.</p>
+
+<h2 id="architecture">Architecture and Workflow</h2>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-17-config-without-redeploy/docs/blog/diagrams/week-17-architecture.svg" alt="Architecture diagram. A container app runs in Azure with a user-assigned managed identity attached. On each request it reads its settings from an Azure App Configuration store on the Free tier, which holds an ordinary value, the same key labelled dev and prod, a feature flag, and a Key Vault reference whose value is a vault URI. The app then makes a second call to Azure Key Vault, using the same identity, to turn that reference into the actual secret. The identity holds App Configuration Data Reader on the store and Key Vault Secrets User on the vault, and nothing else. No connection string or password exists anywhere in the image, the repository or the config store." style="width:100%;max-width:900px" />
+  <figcaption><strong>Two reads, one identity.</strong> The config store hands
+  back a pointer; a second call turns it into a value.</figcaption>
+</figure>
+
+<ol>
+  <li>A request arrives at the container app.</li>
+  <li>The app reads its settings from App Configuration, using its managed
+      identity and asking for the <code>dev</code> label.</li>
+  <li>One of those settings is a Key Vault reference, so the app calls Key
+      Vault with the same identity to resolve it.</li>
+  <li>The page renders. Nothing it displays came from the image.</li>
+  <li>Change a value in Azure, and the next request after the cache expires
+      shows the new one.</li>
+</ol>
+
+<p><strong>Two design decisions.</strong></p>
+
+<p><em>Read on demand, not on a timer.</em> The usual pattern polls a sentinel
+key every 30 seconds. That is 2,880 requests a day from one replica, and the
+Free tier allows 1,000 before it starts returning errors until midnight UTC.
+Reading per request with a short cache means an idle app spends nothing, which
+also suits a container that scales to zero. A busy app would need the Developer
+tier at $0.12/day.</p>
+
+<p><em>Resolve the reference explicitly.</em> The provider libraries resolve
+Key Vault references invisibly. Doing it by hand is six lines and makes the
+two-step visible &mdash; which is exactly what the control in figure 8
+depends on.</p>
+
+<h2 id="prerequisites">Prerequisites</h2>
+
+<ul>
+  <li>A subscription where <code>Microsoft.AppConfiguration</code>,
+      <code>Microsoft.KeyVault</code>, <code>Microsoft.App</code> and
+      <code>Microsoft.ContainerRegistry</code> are registered.</li>
+  <li><strong>Data-plane roles for whoever runs Terraform.</strong> Subscription
+      Owner is not enough &mdash; see Troubleshooting.</li>
+  <li>Terraform 1.10+, <code>azurerm</code> ~&gt; 5.2, Azure CLI 2.86+.</li>
+  <li>No Docker needed. The image builds in Azure.</li>
+</ul>
+
+<h2 id="implementation">Implementation</h2>
+
+<h3>Step 1 &mdash; Price it before building it</h3>
+
+<figure class="screenshot" data-prereq>
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-17-config-without-redeploy/docs/blog/screenshots/01-price-check.png" alt="Terminal card listing every flat recurring meter for App Configuration, Key Vault, Container Registry and Container Apps in South Central US, with Free at 0.00 per day, Developer at 0.12, Standard at 1.20 and Premium at 9.60, and a note that every meter is acknowledged in meters.json." style="width:100%;max-width:900px" />
+  <figcaption><strong>The tier is the only cost decision here.</strong> Standard
+  is $1.20/day and bills for existing. This is a terminal figure because the
+  portal has no screen that enumerates the meters a service can charge.</figcaption>
+</figure>
+
+<h3>Step 2 &mdash; Deploy</h3>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-17-config-without-redeploy/docs/blog/screenshots/02-terraform-apply.png" alt="Terminal card showing the apply across three attempts: a first failure because the Microsoft.AppConfiguration resource provider was not registered, a second failure because the container app pointed at an image tag that did not exist yet, and a third attempt creating nineteen resources successfully." style="width:100%;max-width:900px" />
+  <figcaption><strong>Three attempts, and both failures were mine.</strong> The
+  portal shows resources after the fact; it has no screen that shows a
+  deployment happening.</figcaption>
+</figure>
+
+<h3>Step 3 &mdash; Create the store on the Free tier</h3>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-17-config-without-redeploy/docs/blog/screenshots/03-config-store-free.png" alt="Azure portal overview of the App Configuration store. Callout 1 marks Pricing tier Free. Callout 2 marks soft-delete, purge protection and geo-replication all showing N slash A. Callout 3 marks the request count metric reading 63." style="width:100%;max-width:900px" />
+  <figcaption><strong>1</strong> Free. <strong>2</strong> what Free does not get
+  &mdash; no soft delete, no purge protection, no geo-replication.
+  <strong>3</strong> 63 requests so far, against a ceiling of 1,000 a
+  day.</figcaption>
+</figure>
+
+<h3>Step 4 &mdash; Turn off access keys</h3>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-17-config-without-redeploy/docs/blog/screenshots/13-access-keys-disabled.png" alt="Azure portal Access settings blade for the store. Callout 1 marks the sentence Access keys have been disabled for this App configuration resource. Callout 2 marks the Enable access keys toggle, off. Callout 3 marks the Azure Resource Manager authentication mode, set to Local, with Pass-through described as recommended." style="width:100%;max-width:900px" />
+  <figcaption><strong>1</strong> no connection string exists to leak.
+  <strong>2</strong> the toggle that does it &mdash; Entra ID is always on,
+  access keys are the conditional part. <strong>3</strong> worth noticing: ARM
+  authentication mode is still <em>Local</em>, and Microsoft recommends
+  <em>Pass-through</em>.</figcaption>
+</figure>
+
+<p>In Terraform that is one line, and it changes how Terraform itself talks to
+the store:</p>
+
+<pre><code>resource "azurerm_app_configuration" "config" {
+  sku                = "free"
+  local_auth_enabled = false   # no access keys at all
+}</code></pre>
+
+<h3>Step 5 &mdash; Put the settings in, including the one that is a pointer</h3>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-17-config-without-redeploy/docs/blog/screenshots/04-keyvault-reference.png" alt="Azure portal Configuration explorer showing four key-values with their values visible. Callout 1 marks orders colon db-password whose value is a JSON object containing a Key Vault URI. Callout 2 marks the same key orders colon environment-banner held twice with labels dev and prod and different values. Callout 3 marks orders colon title, an ordinary value." style="width:100%;max-width:900px" />
+  <figcaption><strong>1</strong> the secret is a <em>reference</em> &mdash; the
+  value is a vault URI. <strong>2</strong> the same key twice, labelled
+  <code>dev</code> and <code>prod</code>: one store serves every environment and
+  the app asks for its own label. <strong>3</strong> an ordinary value, which is
+  the one we change next.</figcaption>
+</figure>
+
+<h3>Step 6 &mdash; The app reads all of it</h3>
+
+<p>The whole of the configuration-reading code is this:</p>
+
+<pre><code>credential = DefaultAzureCredential()           # the managed identity
+config = AzureAppConfigurationClient(base_url=ENDPOINT, credential=credential)
+
+title  = config.get_configuration_setting(key="orders:title").value
+banner = config.get_configuration_setting(key="orders:environment-banner",
+                                          label=LABEL).value
+
+ref = config.get_configuration_setting(key="orders:db-password").value
+uri = json.loads(ref)["uri"]                    # a location, not a value
+secret = SecretClient(vault_url=vault, credential=credential) \
+            .get_secret(name).value             # the second call</code></pre>
+
+<p>No connection string. No password. The endpoint is a URL and the identity is
+what authorises the read.</p>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-17-config-without-redeploy/docs/blog/screenshots/05-app-serving.png" alt="The running application page. Callout 1 marks the title, read from App Configuration. Callout 2 marks the revision serving the page, ca-orders-wk17-dev-scus-001--0000003. Callout 3 marks the secret line, reading resolved from Key Vault, 32 characters." style="width:100%;max-width:900px" />
+  <figcaption><strong>Before.</strong> <strong>1</strong> the title from App
+  Configuration. <strong>2</strong> the revision &mdash; remember this string.
+  <strong>3</strong> the secret, resolved from Key Vault by the app's own
+  identity.</figcaption>
+</figure>
+
+<h2 id="validation">Validation and Evidence</h2>
+
+<h3>Change the value</h3>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-17-config-without-redeploy/docs/blog/screenshots/06-change-the-value.png" alt="The portal's Advanced edit pane showing all four key-values as JSON. Callout 1 marks the content type of the password key, application slash vnd.microsoft.appconfig.keyvaultref plus json. Callout 2 marks the two labelled banner values. Callout 3 marks the Apply button." style="width:100%;max-width:900px" />
+  <figcaption><strong>1</strong> the reference's content type says what it is.
+  <strong>2</strong> both labels in one view. <strong>3</strong> Apply &mdash;
+  and nothing redeploys.</figcaption>
+</figure>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-17-config-without-redeploy/docs/blog/screenshots/07-same-revision.png" alt="The application page after the change. Callout 1 marks the new title, orders — changed in the portal, nothing redeployed. Callout 2 marks the revision, still ca-orders-wk17-dev-scus-001--0000003, identical to the earlier figure." style="width:100%;max-width:900px" />
+  <figcaption><strong>After, 24 seconds later.</strong> New title.
+  <strong>2</strong> is the same revision string as the previous figure,
+  character for character. Nothing was rebuilt, pushed or restarted.</figcaption>
+</figure>
+
+<h3>Turn a feature on</h3>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-17-config-without-redeploy/docs/blog/screenshots/12-feature-flag.png" alt="The portal Feature flags screen with one flag, show-environment-banner, enabled. Callout 1 marks the enabled toggle, on. Callout 2 marks the label column reading no label." style="width:100%;max-width:900px" />
+  <figcaption><strong>Flags have their own screen and their own namespace.</strong>
+  An app asks "is this on?" rather than "what is this set to?".</figcaption>
+</figure>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-17-config-without-redeploy/docs/blog/screenshots/15-app-with-banner.png" alt="The application page now rendering a yellow banner reading DEV — safe to break. Callout 1 marks the banner. Callout 2 marks the revision, unchanged again." style="width:100%;max-width:900px" />
+  <figcaption><strong>The consequence.</strong> A flag is a configuration
+  change, not a deployment &mdash; the revision is unchanged here too.</figcaption>
+</figure>
+
+<h3>The control: take the permission away</h3>
+
+<p>An app that reads a secret successfully has not proved where the secret
+lives. So I removed the app's <code>Key Vault Secrets User</code> role and
+asked for the same page.</p>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-17-config-without-redeploy/docs/blog/screenshots/08-secret-refused.png" alt="The application page with the secret line now reading REFUSED by Key Vault: Forbidden. Callout 1 marks that line. Callout 2 marks the revision, still unchanged, with the title, label and banner all still rendering correctly." style="width:100%;max-width:900px" />
+  <figcaption><strong>21 seconds after the role was removed.</strong>
+  <strong>1</strong> only the secret fails. <strong>2</strong> everything from
+  App Configuration still works, on the same revision. That is what proves the
+  value was being fetched from the vault rather than stored in the config
+  store.</figcaption>
+</figure>
+
+<table>
+<thead><tr><th>Test</th><th>Expected</th><th>Actual</th><th>Status</th></tr></thead>
+<tbody>
+<tr><td>Setting change reaches the running app</td><td>seconds</td><td><strong>24 seconds</strong></td><td>&#9989;</td></tr>
+<tr><td>Revision before and after</td><td>identical</td><td><code>--0000003</code> both</td><td>&#9989;</td></tr>
+<tr><td>Feature flag reaches the app</td><td>seconds</td><td>within one poll</td><td>&#9989;</td></tr>
+<tr><td>Secret resolved from Key Vault</td><td>32 characters</td><td>32 characters</td><td>&#9989;</td></tr>
+<tr><td><strong>Secret fails when the role is removed</strong></td><td>only that line</td><td><strong>21 seconds, only that line</strong></td><td>&#9989;</td></tr>
+<tr><td>Store has no access keys</td><td>disabled</td><td>disabled</td><td>&#9989;</td></tr>
+</tbody>
+</table>
+
+<h2 id="security-cost">Security and Cost</h2>
+
+<p><strong>Nothing in this week holds a password except Key Vault.</strong> The
+image carries an endpoint URL and a client ID. The config store carries a URI.
+The identity carries two read roles: <code>App Configuration Data Reader</code>
+and <code>Key Vault Secrets User</code>. It cannot write to either, because an
+app that can rewrite its own configuration can rewrite its own permission
+checks.</p>
+
+<p><strong>Measured cost: pending.</strong> Read from the invoice about a day
+after teardown, per the standing rule that cost comes from the bill and never
+from a rate card. Predicted before deployment: under <strong>$0.05</strong> for
+the build day, nearly all of it the container registry at $0.1666/day. App
+Configuration Free is $0.00.</p>
+
+<p><strong>The expensive accident here is a tier.</strong> Standard is
+$1.20/day &mdash; about $36 a month &mdash; and it bills because the store
+exists, not because anything reads it. Nothing about a half-empty config store
+looks expensive.</p>
+
+<p><strong>But the real constraint on Free is the quota, not the price.</strong>
+1,000 requests a day, then HTTP 429 until midnight UTC. That looks like a
+broken app rather than a spent allowance, and it is the reason this week reads
+on demand instead of polling.</p>
+
+<h2 id="troubleshooting">Troubleshooting and Lessons</h2>
+
+<p><strong>Problem: the apply created the store, then failed on the first
+setting.</strong><br>
+<strong>Root cause:</strong> control-plane Owner does not grant data-plane
+access. Creating a store and writing a key-value are different permissions, and
+with access keys disabled there is no key to fall back on.<br>
+<strong>Resolution:</strong> grant the deploying identity <code>App
+Configuration Data Owner</code> (and <code>Key Vault Secrets Officer</code>)
+and make every key depend on it.<br>
+<strong>Lesson:</strong> turning off access keys changes who can deploy, not
+just who can read.</p>
+
+<p><strong>Problem: the container app would not start.</strong><br>
+<strong>Root cause:</strong> <code>MANIFEST_UNKNOWN: manifest tagged by
+"bootstrap" is not found</code>. I pointed a new app at an image in a registry
+that had just been created and was therefore empty.<br>
+<strong>Resolution:</strong> start from a public image, and keep
+<code>ignore_changes</code> on the image field so the real tag is never
+reverted.<br>
+<strong>Lesson:</strong> week 15 had already solved this. I wrote the circular
+version anyway, which is why the reason now sits in the variable's
+description.</p>
+
+<p><strong>Problem: the page reported its own revision as
+<code>unknown</code>.</strong><br>
+<strong>Root cause:</strong> the environment variable is
+<code>CONTAINER_APP_REVISION</code>, not <code>CONTAINER_APP_REVISION_NAME</code>.
+A wrong key renders as a blank, which reads like a broken page rather than a
+wrong name.<br>
+<strong>Lesson:</strong> a figure that carries the proof needs the proof
+<em>in the same frame</em>. Splitting the value and the revision across two
+screenshots would have asked the reader to take it on trust.</p>
+
+<p><strong>Problem: the Azure CLI crashed during the image build.</strong><br>
+<strong>Root cause:</strong> it streams the build log through a Windows
+codepage and raised <code>UnicodeEncodeError</code> partway &mdash;
+<em>after</em> the build had already succeeded in Azure. The task reported
+Succeeded and the image was in the registry while the command exited
+non-zero.<br>
+<strong>Resolution:</strong> <code>PYTHONIOENCODING=utf-8</code>.<br>
+<strong>Lesson:</strong> check the service before believing the client.</p>
+
+<h2 id="cleanup">Cleanup and Key Takeaways</h2>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-17-config-without-redeploy/docs/blog/screenshots/09-teardown.png" alt="The Azure portal resource groups list after teardown, with subscription and location filters both set to all, and no week 17 resource group present." style="width:100%;max-width:900px" />
+  <figcaption><strong>Eighteen resources destroyed</strong>, and the console
+  shows nothing left &mdash; rather than a destroy command claiming
+  success.</figcaption>
+</figure>
+
+<p>One extra check matters here: <code>az keyvault list-deleted</code> returns
+nothing. A deleted vault normally lingers in a soft-deleted state, holding its
+name and blocking the next run that reuses it. The azurerm provider purges it
+on destroy by default, which is what a lab wants and the opposite of what a
+production tenant wants.</p>
+
+<p><strong>Five takeaways:</strong></p>
+
+<ol>
+  <li><strong>A setting is not code.</strong> A title, a timeout, a feature
+      switch &mdash; none of them deserve a rebuild. Move them out and the
+      deployment pipeline stops being the bottleneck for trivial changes.</li>
+  <li><strong>A config store is not a secret store.</strong> Everything in it is
+      readable by anyone who can read it. Store a reference instead, and let the
+      vault enforce its own access.</li>
+  <li><strong>Prove it by breaking it.</strong> The secret claim means nothing
+      until the permission is removed and exactly one line fails.</li>
+  <li><strong>The free tier's limit is a request quota, not a feature
+      list.</strong> 1,000 a day, then errors until midnight UTC. Choose the
+      refresh strategy and the tier together.</li>
+  <li><strong>Disabling access keys changes who can deploy.</strong> It is a
+      security win and an ordering constraint in the same line.</li>
+</ol>
+
+<p><strong>Code:</strong>
+<a href="https://github.com/katta698/Azure-Platform-Engineering-Lab/tree/main/week-17-config-without-redeploy">week-17-config-without-redeploy</a>
+&mdash; Terraform, the app, and the scripts.</p>
+
+<p><strong>References</strong></p>
+<ul>
+  <li><a href="https://learn.microsoft.com/en-us/azure/azure-app-configuration/overview">What is Azure App Configuration?</a></li>
+  <li><a href="https://learn.microsoft.com/en-us/azure/azure-app-configuration/faq">Azure App Configuration FAQ &mdash; tiers, quotas and limits</a></li>
+  <li><a href="https://learn.microsoft.com/en-us/azure/azure-app-configuration/use-key-vault-references-dotnet-core">Use Key Vault references</a></li>
+  <li><a href="https://learn.microsoft.com/en-us/azure/container-apps/revisions">Container Apps revisions</a></li>
+</ul>
+
+</div>
