@@ -10,7 +10,7 @@ from build_sitemap import SITE, SKIP_PATHS, url_for
 
 ROOT = Path(__file__).resolve().parents[1]
 BLOG = ROOT / "blog"
-BLOCK = re.compile(r'<script type="application/ld\+json" id="blog-schema">.*?</script>\n', re.S)
+BLOCK = re.compile(r'<script type="application/ld\+json" id="blog-schema">.*?</script>\r?\n', re.S)
 
 
 def schema(card, url):
@@ -35,7 +35,14 @@ def update_articles(write=False):
         path = BLOG / slug / "index.html"
         url = SITE + "/blog/" + slug + "/"
         urls.add(url)
-        raw = path.read_bytes()
+        # Normalised, because these pages are checked out with the platform's
+        # line endings while schema() builds its block with a bare newline. On
+        # a CRLF checkout the byte comparison below calls every page stale, and
+        # the write path then APPENDS a second schema block instead of replacing
+        # the first, because BLOCK could not match a carriage return before the
+        # newline. Measured on Windows: 659 pages reported stale, and two blocks
+        # on every page the build touched twice.
+        raw = path.read_bytes().replace(b"\r\n", b"\n")
         head, end, body = raw.partition(b"</head>")
         if not end:
             raise ValueError(f"Missing head end in {path}")
