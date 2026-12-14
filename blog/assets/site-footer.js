@@ -1098,6 +1098,20 @@
     { href: '/connect/',                  label: 'Connect' }
   ];
 
+  // Only exact menu destinations participate. current() also matches articles
+  // and nested Intelligence tools, where horizontal movement belongs to the page.
+  (function () {
+    var path = location.pathname.replace(/index\.html$/, '').replace(/\/?$/, '/');
+    var index = PAGES.findIndex(function (page) { return page.href === path; });
+    if (index < 0) return;
+    if (!('ontouchstart' in window || navigator.maxTouchPoints)) return;
+    var swipe = document.createElement('script');
+    swipe.src = '/blog/assets/section-swipe.js';
+    if (index > 0) swipe.dataset.previous = PAGES[index - 1].href;
+    if (index + 1 < PAGES.length) swipe.dataset.next = PAGES[index + 1].href;
+    document.head.appendChild(swipe);
+  })();
+
   function text(p) { return (p.pre || '') + p.label; }
 
   // Which of the pages we are on. Longest matching path wins, so
