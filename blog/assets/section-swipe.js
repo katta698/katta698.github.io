@@ -46,4 +46,3 @@
       if (next) location.assign(next);
     }, passive);
   })();
-
