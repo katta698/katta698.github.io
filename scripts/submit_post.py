@@ -222,6 +222,7 @@ def build(root, jobs, log, reuse=False):
         check("build_arch_post", "--batch", *architecture)
     check("sync_blog")
     check("fix_series_nav")
+    check("check_widget_totals")
     if reuse:
         check("prepublish", "--sitewide-only")
     else:
@@ -261,9 +262,11 @@ def publish(rows, folder):
     print("Building", ", ".join(j["slug"] for j in jobs), "log", logfile, flush=True)
     with logfile.open("a", encoding="utf8") as log:
         validated = None
-        for attempt in range(4):
+        # Four independent authors can consume four rounds even without
+        # background feed commits. Bound retries while leaving room for both.
+        for attempt in range(8):
             base = fetch()
-            print("Base", base, marker, file=log, flush=True)
+            print("Attempt", attempt + 1, "Base", base, marker, file=log, flush=True)
             with checkout(base) as root:
                 try:
                     apply(root, jobs)
@@ -276,7 +279,7 @@ def publish(rows, folder):
                     )
                     reuse = bool(changes) and all(
                         re.fullmatch(
-                            r"intelligence/(?:status(?:-history|-runs)?[.]json|status/(?:index[.]html|regions[.]json)|clouds/index[.]html|(?:alerted|gcp-history|postmortems|timeline-index)[.]json)",
+                            r"intelligence/(?:status(?:-history|-runs)?[.]json|status/(?:index[.]html|regions[.]json|feed(?:-aws|-azure|-gcp)?[.]xml)|clouds/index[.]html|(?:alerted|gcp-history|postmortems|timeline-index)[.]json)",
                             f,
                         )
                         for f in changes

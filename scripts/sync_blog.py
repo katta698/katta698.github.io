@@ -2281,11 +2281,11 @@ document.documentElement.setAttribute('data-palette',p);}})();</script>
 #   canonical name -> (match aliases, group)
 TOPIC_VOCAB = {
     # Compute
-    "EC2":              (["ec2", "instance type"],                    "Compute"),
+    "EC2":              (["ec2"],                    "Compute"),
     "Graviton":         (["graviton", "arm64"],                       "Compute"),
     "Spot":             (["spot"],                                    "Compute"),
     "Auto Scaling":     (["auto scaling", "autoscaling"],             "Compute"),
-    "Lambda":           (["lambda", "serverless"],                    "Compute"),
+    "Lambda":           (["lambda", "aws lambda"],                    "Compute"),
     # Containers
     "EKS":              (["eks"],                                     "Containers"),
     "ECS / Fargate":    (["ecs", "fargate"],                          "Containers"),
@@ -2294,32 +2294,32 @@ TOPIC_VOCAB = {
     # Networking
     "VPC":              (["vpc"],                                     "Networking"),
     "Transit Gateway":  (["transit gateway"],                         "Networking"),
-    "Route 53":         (["route 53", "route53", "dns"],              "Networking"),
-    "CloudFront":       (["cloudfront", "edge"],                      "Networking"),
-    "Load Balancing":   (["alb", "nlb", "load balanc"],               "Networking"),
+    "Route 53":         (["route 53", "route53"],              "Networking"),
+    "CloudFront":       (["cloudfront"],                      "Networking"),
+    "Load Balancing":   (["alb", "nlb", "load balancing", "load balancer", "load balancers", "load-balanced"],               "Networking"),
     "PrivateLink":      (["privatelink", "vpc endpoint"],             "Networking"),
     # Security & Identity
     "IAM":              (["iam"],                                     "Security & Identity"),
-    "Identity Center":  (["identity center", "sso"],                  "Security & Identity"),
-    "KMS":              (["kms", "encryption"],                       "Security & Identity"),
+    "Identity Center":  (["identity center", "aws sso"],                  "Security & Identity"),
+    "KMS":              (["kms"],                       "Security & Identity"),
     "Security Hub":     (["security hub", "guardduty"],               "Security & Identity"),
-    "Control Tower":    (["control tower", "landing zone", "aft"],    "Security & Identity"),
-    "Organizations":    (["organizations", "scp"],                    "Security & Identity"),
+    "Control Tower":    (["control tower", "aft"],    "Security & Identity"),
+    "Organizations":    (["aws organizations", "scp", "scps"],                    "Security & Identity"),
     "Config":           (["config compliance", "aws config"],         "Security & Identity"),
     # Data & Storage
     "S3":               (["s3"],                                      "Data & Storage"),
     "Aurora":           (["aurora"],                                  "Data & Storage"),
-    "RDS":              (["rds", "postgres", "mysql"],                "Data & Storage"),
+    "RDS":              (["rds"],                "Data & Storage"),
     "DynamoDB":         (["dynamodb"],                                "Data & Storage"),
-    "Athena":           (["athena", "glue"],                          "Data & Storage"),
+    "Athena":           (["athena"],                          "Data & Storage"),
     # IaC & Delivery
     "Terraform":        (["terraform"],                               "IaC & Delivery"),
-    "GitOps":           (["gitops", "argo"],                          "IaC & Delivery"),
+    "GitOps":           (["gitops", "argocd", "argo cd"],                          "IaC & Delivery"),
     "GitHub Actions":   (["github actions"],                          "IaC & Delivery"),
     "CloudFormation":   (["cloudformation"],                          "IaC & Delivery"),
     "Drift Detection":  (["drift"],                                   "IaC & Delivery"),
     # Operations & Cost
-    "CloudWatch":       (["cloudwatch", "logging", "observability"],  "Operations & Cost"),
+    "CloudWatch":       (["cloudwatch"],  "Operations & Cost"),
     # Messaging & Events — aliases kept tight on purpose. "sqs"/"sns" are
     # safe letter combinations; avoid loose words like "queue" or
     # "notification" that appear in unrelated posts. See the "arc" note
@@ -2327,13 +2327,22 @@ TOPIC_VOCAB = {
     "EventBridge":      (["eventbridge", "event-driven"],             "Messaging & Events"),
     "SQS":              (["sqs"],                                     "Messaging & Events"),
     "SNS":              (["sns"],                                     "Messaging & Events"),
-    "Step Functions":   (["step function"],                           "Messaging & Events"),
-    "Cost & FinOps":    (["cost", "finops", "cur", "savings", "billing"], "Operations & Cost"),
+    "Step Functions":   (["step function", "step functions"],                           "Messaging & Events"),
+    "Cost & FinOps":    (["cost", "costs", "finops", "cur", "savings", "billing"], "Operations & Cost"),
     "Systems Manager":  (["systems manager", "ssm", "patch"],         "Operations & Cost"),
     # NB: no bare "arc" alias — it matches "Architecture" in every arch title.
     "Resilience / DR":  (["disaster recovery", "multi-region", "failover",
                           "recovery controller"],                     "Operations & Cost"),
 }
+
+
+# Match words, never incidental substrings such as AFT in "after" or
+# CUR in "security". Keep separators like hyphens and slashes valid.
+_TOPIC_PATTERN = re.compile(
+    r"(?<![a-z0-9])(?:" + "|".join(sorted(
+        {re.escape(alias) for aliases, _ in TOPIC_VOCAB.values() for alias in aliases},
+        key=len, reverse=True)) + r")(?![a-z0-9])"
+)
 
 
 def topics_for(title, tags, text=""):
@@ -2358,8 +2367,9 @@ def topics_for(title, tags, text=""):
 @lru_cache(maxsize=2048)
 def _topic_matches(title, tags, text):
     hay = (title + " " + " ".join(tags) + " " + text).lower()
-    return [name for name, (aliases, _group) in TOPIC_VOCAB.items()
-            if any(a in hay for a in aliases)]
+    matches = set(_TOPIC_PATTERN.findall(hay))
+    return [name for name, (aliases, _) in TOPIC_VOCAB.items()
+            if not matches.isdisjoint(aliases)]
 
 
 TABBED_PROGRESS_TEMPLATE = """
@@ -2804,9 +2814,12 @@ def build_index_page(posts, page_posts=None, page=1, total_pages=1):
     # filter the grid to those posts. Pipe-delimited and lower-cased: the
     # filter does a substring test, and service names contain spaces, so a
     # delimiter is what stops "s3" matching inside "s3 express".
+    aws_slugs = {p["slug"] for p in aws_posts}
     post_services = {}
     for _p, _text in zip(posts, post_texts):
         _hits = set(count_services(_text)) | set(count_services(_p["title"]))
+        # Keep legacy unqualified links working alongside provider-specific filters.
+        scoped = {"aws:" + h.lower() for h in _hits} if _p["slug"] in aws_slugs else set()
         # Azure and GCP names go in the same flat string, so clicking one of
         # their rows filters the grid through the existing code path with no
         # change to blog.js. Scoped by the post's own cloud tag: an AWS post
@@ -2814,8 +2827,10 @@ def build_index_page(posts, page_posts=None, page=1, total_pages=1):
         # for the same reason the sections are scoped.
         for _cloud, _cat in CLOUD_CATALOGUES.items():
             if _cat and _cloud in _p["tags"]:
-                _hits |= count_cloud_services(_p["title"] + " " + _text, _cat)
-        post_services[_p["slug"]] = "|".join(sorted(h.lower() for h in _hits))
+                found = count_cloud_services(_p["title"] + " " + _text, _cat)
+                _hits |= found
+                scoped.update(_cloud.lower() + ":" + h.lower() for h in found)
+        post_services[_p["slug"]] = "|".join(sorted(scoped | {h.lower() for h in _hits}))
 
     # Cloud accent. A card carries a colour so the grid is scannable without
     # reading: AWS warm, Azure blue, GCP green. Driven off the series label
@@ -3150,6 +3165,8 @@ def build_index_page(posts, page_posts=None, page=1, total_pages=1):
     service_counts = {}
     for _p in aws_posts:
         for svc in filter(None, post_services.get(_p["slug"], "").split("|")):
+            if ":" in svc:
+                continue
             service_counts[svc] = service_counts.get(svc, 0) + 1
     # post_services is lower-cased for the DOM filter; restore display case.
     _display = {s.lower(): s for s in KNOWN_SERVICES}
@@ -3196,7 +3213,7 @@ def build_index_page(posts, page_posts=None, page=1, total_pages=1):
         # wrote about Aurora" is the question the sidebar is really answering,
         # and the definition is already in the tooltip for the other one.
         out = (f'<button type="button" class="svc-name" '
-               f'data-service="{escape(s.lower())}">{escape(s)}</button>')
+               f'data-service="aws:{escape(s.lower())}">{escape(s)}</button>')
         if url:
             out += (f'<a class="svc-link" href="{escape(url)}" target="_blank" '
                     f'rel="noopener noreferrer" title="{escape(s)} on aws.amazon.com" '
@@ -3253,7 +3270,7 @@ def build_index_page(posts, page_posts=None, page=1, total_pages=1):
                   f"{name} — {n} post{'' if n == 1 else 's'}"
             width = max(2, round(n / c_max * 100))
             btn = (f'<button type="button" class="svc-name" '
-                   f'data-service="{escape(name.lower())}">{escape(name)}</button>')
+                   f'data-service="{cloud.lower()}:{escape(name.lower())}">{escape(name)}</button>')
             if url:
                 host = "learn.microsoft.com" if cloud == "Azure" else "cloud.google.com"
                 btn += (f'<a class="svc-link" href="{escape(url)}" target="_blank" '
@@ -4732,9 +4749,9 @@ def main():
         _series_entry("AWS Architecture Series", "AWS Architecture", "aws+architecture+series"),
         _series_entry("Azure Architecture Series", "Azure Architecture", "azure+architecture+series"),
         _series_entry("GCP Architecture Series", "GCP Architecture", "gcp+architecture+series"),
-        _series_entry("AWS Weekly Lab", "AWS Weekly Lab", "aws+weekly+lab", total=52),
-        _series_entry("Azure Weekly Lab", "Azure Weekly Lab", "azure+weekly+lab", total=52),
-        _series_entry("GCP Weekly Lab", "GCP Weekly Lab", "gcp+weekly+lab", total=52),
+        _series_entry("AWS Weekly Lab", "AWS Weekly Lab", "aws+weekly+lab", total=55),
+        _series_entry("Azure Weekly Lab", "Azure Weekly Lab", "azure+weekly+lab", total=53),
+        _series_entry("GCP Weekly Lab", "GCP Weekly Lab", "gcp+weekly+lab", total=58),
         _series_entry("Observability Series", "Observability", "observability+series"),
         _series_entry("AWS Daily Intelligence", "AWS Daily", "aws+daily+intelligence"),
         _series_entry("AWS Weekly Intelligence", "AWS Weekly", "aws+weekly+intelligence"),
@@ -4753,15 +4770,19 @@ def main():
             if t not in series_labels:
                 tag_counts[t] = tag_counts.get(t, 0) + 1
     top_tags = [
-        {"name": t, "count": c, "href": "/blog/?tag=" + t.lower().replace(" ", "+")}
+        {"name": t, "count": c, "href": "/blog/?tag=" + quote_plus(t.lower())}
         for t, c in sorted(tag_counts.items(), key=lambda kv: -kv[1])
     ]
 
+    # Both homepage widgets use the same single pass over article text.
+    from collections import Counter
+    topic_counts = Counter(
+        topic for p in visible_posts
+        for topic in topics_for(p["title"], p["tags"], soup_text(p["body_html"]))
+    )
     topic_hits = {}
-    for name, (aliases, group) in TOPIC_VOCAB.items():
-        n = sum(1 for p in visible_posts
-                if name in topics_for(p["title"], p["tags"],
-                                      soup_text(p["body_html"])))
+    for name, (_, group) in TOPIC_VOCAB.items():
+        n = topic_counts[name]
         if n:
             topic_hits.setdefault(group, []).append(
                 # Link by canonical topic, not by a search for the first alias.
@@ -4782,7 +4803,9 @@ def main():
     # clicking showed none.
     svc_by_post = {}
     for _p in visible_posts:
-        _hits = set(count_services(soup_text(_p["body_html"]))) |                 set(count_services(_p["title"]))
+        if {"azure", "gcp"}.intersection(t.lower() for t in _p["tags"]):
+            continue
+        _hits = set(count_services(soup_text(_p["body_html"]))) | set(count_services(_p["title"]))
         for _h in _hits:
             svc_by_post[_h] = svc_by_post.get(_h, 0) + 1
 
@@ -4793,7 +4816,7 @@ def main():
         svc_groups.setdefault(_domain, []).append({
             "name": _name,
             "count": _n,
-            "href": "/blog/?service=" + quote_plus(_name.lower()),
+            "href": "/blog/?service=" + quote_plus("aws:" + _name.lower()),
             "aws": _url,
             "desc": _desc,
         })
@@ -4816,9 +4839,7 @@ def main():
     for _name, (_aliases, _grp) in TOPIC_VOCAB.items():
         if _name in _svc_names or _name in svc_by_post:
             continue
-        _n = sum(1 for _p in visible_posts
-                 if _name in topics_for(_p["title"], _p["tags"],
-                                        soup_text(_p["body_html"])))
+        _n = topic_counts[_name]
         if _n:
             _tooling.append({"name": _name, "count": _n,
                              "href": "/blog/?topic=" + quote_plus(_name.lower()),
