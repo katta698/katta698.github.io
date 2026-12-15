@@ -1,0 +1,706 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>GCP Architecture Series #123 — Hyperdisk and Provisioned IOPS | Jayanth Katta Blog</title>
+<meta name="description" content="Hyperdisk is the first Compute Engine storage where you buy performance directly rather than inferring it from capacity, and that changes the failure mode rather than removing it. The number you provision is explicitly a ceiling and explicitly not a guarantee; three separate instance-level limits sit above it, any of which can cut it down; reads and writes share one budget rather than having their own; and on two of the five types you cannot choose IOPS at all."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="Hyperdisk and Provisioned IOPS"/>
+<meta property="og:description" content="Hyperdisk is the first Compute Engine storage where you buy performance directly rather than inferring it from capacity, and that changes the failure mode rather than removing it. The number you provision is explicitly a ceiling and explicitly not a guarantee; three separate instance-level limits sit above it, any of which can cut it down; reads and writes share one budget rather than having their own; and on two of the five types you cannot choose IOPS at all."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/gcp-architecture-hyperdisk-and-provisioned-iops/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="Hyperdisk and Provisioned IOPS"/>
+<meta name="twitter:description" content="Hyperdisk is the first Compute Engine storage where you buy performance directly rather than inferring it from capacity, and that changes the failure mode rather than removing it. The number you provision is explicitly a ceiling and explicitly not a guarantee; three separate instance-level limits sit above it, any of which can cut it down; reads and writes share one budget rather than having their own; and on two of the five types you cannot choose IOPS at all."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/gcp-architecture-hyperdisk-and-provisioned-iops/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/brand-mark-96.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=7bb683fb"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=bd5062d7" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=bd5062d7">
+<script src="/blog/assets/site-footer.js?v=bd5062d7" data-site-footer defer></script>
+<script type="application/ld+json" id="blog-schema">{"@context":"https://schema.org","@graph":[{"@type":"BlogPosting","headline":"GCP Architecture Series #123 — Hyperdisk and Provisioned IOPS","url":"https://jayanthkatta.com/blog/gcp-architecture-hyperdisk-and-provisioned-iops/","mainEntityOfPage":"https://jayanthkatta.com/blog/gcp-architecture-hyperdisk-and-provisioned-iops/","datePublished":"2026-12-14","author":{"@type":"Person","name":"Jayanth Katta","url":"https://jayanthkatta.com/"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://jayanthkatta.com/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://jayanthkatta.com/blog/"},{"@type":"ListItem","position":3,"name":"GCP Architecture Series #123 — Hyperdisk and Provisioned IOPS","item":"https://jayanthkatta.com/blog/gcp-architecture-hyperdisk-and-provisioned-iops/"}]}]}</script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>GCP Architecture Series #123 — Hyperdisk and Provisioned IOPS…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">GCP</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">GCP Architecture Series</span></div>
+      <h1>GCP Architecture Series #123 — Hyperdisk and Provisioned IOPS</h1>
+      <p class="post-description">Hyperdisk is the first Compute Engine storage where you buy performance directly rather than inferring it from capacity, and that changes the failure mode rather than removing it. The number you provision is explicitly a ceiling and explicitly not a guarantee; three separate instance-level limits sit above it, any of which can cut it down; reads and writes share one budget rather than having their own; and on two of the five types you cannot choose IOPS at all.</p>
+      <div class="post-info">
+        <span>Dec 14, 2026</span>
+        <span class="post-info-dot"></span>
+        <span>15 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 14 December 2026.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="gcp-architecture-hyperdisk-and-provisioned-iops" data-topics="GCP,Architecture,GCP Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official Google Cloud Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      #122 ended at a ceiling: Persistent Disk performance is a function of capacity, so needing more IOPS meant buying more gigabytes you did not need. Hyperdisk is Google's answer, and it is a real one &mdash; <em>Hyperdisk is the fastest and most efficient durable disk for Compute Engine</em>, offering <em>higher IOPS and throughput than Persistent Disk by leveraging Google's Titanium storage offload technology.</em>
+    </p>
+    <p>
+      One thing has not changed, and it is the thing that governs everything else: <em>you can use a Hyperdisk volume with a compute instance as if it were a physical disk attached to the instance. When you read to or write from a Hyperdisk volume, data is transmitted over the network.</em> Still remote. Still mediated by the instance.
+    </p>
+    <p>
+      So the question this post answers is not "how much IOPS can I buy" but "what did buying it actually entitle me to". The answer is less than most people assume.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">1</div>
+        <strong>"We provisioned 600 MiB/s and we are getting 240"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>
+          That is Google's own worked example, not a hypothetical. A Hyperdisk Throughput volume with 600 MiB/s of provisioned throughput attached to a <code>c3-*-4</code> instance: <em>if you attach hdt-disk-1 to the VM, the volume's actual performance can't exceed 240 MiB/s.</em>
+        </p>
+        <p>
+          The documentation is explicit about why, twice, on two pages. <em>The provisioned performance isn't the expected performance, rather, it's the maximum performance the disk can achieve.</em> And: <em>the provisioned performance isn't a guaranteed level of performance. Rather, it's the target performance level that you expect the volume to need during peak usage times. Actual performance depends on the limits of the instance that uses the volume and several other factors.</em>
+        </p>
+        <span class="fix-label">Correct approach</span>
+        <p>
+          Treat the provisioned figure as a permission rather than a promise, and check the machine type's limit for that specific Hyperdisk type before provisioning anything. <em>For a Hyperdisk volume to reach its provisioned performance, you must attach it to a compute instance that supports the same level of performance or higher.</em> Provisioning above the instance's limit is spending with no possible return.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">2</div>
+        <strong>"We cannot find where to set IOPS on this disk type"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>
+          Because on two of the five types there is no such setting. <em>You can't specify an IOPS level for Hyperdisk Throughput and Hyperdisk ML volumes. The provisioned IOPS is based on the throughput level you specify.</em> And the reverse applies at the top end: <em>you can't specify a throughput level for Hyperdisk Extreme volumes. The provisioned throughput is based on the IOPS level you specify.</em>
+        </p>
+        <p>
+          The conversion rates are published and worth knowing, because they are the only lever you have: Hyperdisk Extreme derives <em>250 MiB/s per 1,000 IOPS, up to 5,000 MiB/s</em>; Hyperdisk Throughput derives <em>4 IOPS per MiB/s of throughput, up to 9,600 IOPS</em>; and for ML, <em>the IOPS-to-throughput rate for Hyperdisk ML is 16 IOPS per MiB/s of provisioned throughput.</em>
+        </p>
+        <span class="fix-label">Correct approach</span>
+        <p>
+          Decide which axis your workload is actually bounded on, then pick the type that lets you set that axis. If you need a specific IOPS figure, Extreme and Balanced are the types that will let you ask for one.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">3</div>
+        <strong>"Read throughput dropped when the write load came on"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>
+          This is the single biggest behavioural difference from #122, and it is stated in a note rather than a heading: <em>Hyperdisk performance is half-duplex, so the IOPS and throughput limits are shared between read and write operations. This means that if a machine type has a 50,000 IOPS limit, then the sum of the reads and writes every second can't exceed 50,000.</em>
+        </p>
+        <p>
+          Persistent Disk published separate read and write figures, so a read-heavy and write-heavy phase could each have their own headroom. Here there is one number and they take from each other.
+        </p>
+        <span class="fix-label">Correct approach</span>
+        <p>
+          Size against peak <em>combined</em> operations, not peak reads and peak writes separately. If you migrated a sizing spreadsheet from Persistent Disk, that spreadsheet is now wrong in a direction that under-provisions.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <p>
+      Five types, one provisioned figure, and three limits stacked above it.
+    </p>
+
+    <figure class="screenshot">
+      <img src="/blog/assets/diagrams/gcp-123-hyperdisk-and-provisioned-iops.svg" alt="Diagram: Hyperdisk and provisioned IOPS on Compute Engine; Hyperdisk is described as the fastest and most efficient durable disk for Compute Engine, built on Google's Titanium storage offload technology, with Hyperdisk Balanced recommended for most workloads at 160,000 IOPS and 2,400 mebibytes per second where both axes are customisable, Balanced High Availability replicating synchronously across two zones in one region at 100,000 IOPS, Extreme offering the highest IOPS at 350,000, Machine Learning attaching read-only to up to 2,500 instances, and Throughput serving bandwidth-intensive work that does not need high IOPS; the axis you control differs by type, since throughput cannot be specified for Extreme volumes and instead derives at 250 mebibytes per second per thousand IOPS, while IOPS cannot be specified for Throughput and Machine Learning volumes and instead derive at four and sixteen IOPS per mebibyte per second respectively; the central catch is that provisioned performance is a ceiling rather than a floor, documented both as not the expected performance but the maximum the disk can achieve and as not a guaranteed level of performance, so the figure you pay for is a permission rather than a promise and the volume reaches it only when attached to an instance supporting that level or higher, illustrated by Google's own example of a Throughput volume provisioned at 600 mebibytes per second whose actual performance cannot exceed 240 when attached to a small C3 instance; three limits stack and the smallest wins, namely the per-volume limit, the per-type limit where two Balanced volumes on one instance still cannot exceed that instance's Balanced ceiling regardless of what each was provisioned, and an overall per-instance limit that attached Persistent Disk volumes also share; reads and writes come from one budget because Hyperdisk performance is half-duplex, so the sum of reads and writes each second cannot exceed the machine type's IOPS limit, unlike Persistent Disk which published separate read and write columns; steady state performance is a distinct and lower figure from maximum performance, published only by some machine series and explicitly not constituting a service level agreement, and reaching any published figure requires a four kilobyte input output size for maximum IOPS, at least 256 kilobytes for maximum throughput, a queue length typically larger than 256, and no more than eight attached volumes; what Hyperdisk genuinely fixes is that performance can be raised or lowered while the volume is in use without resizing it, and that writes spanning multiple blocks are protected against tearing when interrupted; and Storage Pools buy capacity and performance in bulk with thin provisioning, recommended from twenty tebibytes of capacity in a single project and zone, at the cost of a shared failure domain where an Advanced capacity pool reaching full utilization fails writes to every disk in the pool, which software interprets as hardware failure" />
+      <figcaption>Which axis each type lets you buy, and the three limits that decide whether you get it.</figcaption>
+    </figure>
+
+    <h3>The five types</h3>
+    <p>
+      <strong>Hyperdisk Balanced</strong> is the default recommendation &mdash; <em>for most workloads, we recommend Hyperdisk Balanced</em> &mdash; and it is the one that lets you set both axes. It <em>supports simultaneous read-write access to the same volume from up to 8 instances IOPS: 160,000 Throughput: 2,400 MiB/s.</em>
+    </p>
+    <p>
+      <strong>Hyperdisk Balanced High Availability</strong> trades peak IOPS for zonal redundancy: it <em>offers data replication in two zones within the same region for quick failover</em>, where <em>data on Hyperdisk Balanced High Availability volumes is synchronously replicated across two zones within the same region to protect against up to one zonal outage.</em>
+    </p>
+    <p>
+      <strong>Hyperdisk Extreme</strong> <em>offers the highest IOPS IOPS: 350,000 Throughput: 5,000 MiB/s</em>, and is the SAP HANA and high-end RDBMS option.
+    </p>
+    <p>
+      <strong>Hyperdisk ML</strong> is the odd one and the most interesting: it <em>supports attaching a single volume in read-only mode to up to 2,500 instances. Offers the highest read-only throughput.</em> Its headline figures are enormous because they are the aggregate across that fan-out, not what one instance sees.
+    </p>
+    <p>
+      <strong>Hyperdisk Throughput</strong> is the cold-data option, for <em>high throughput for bandwidth and capacity-intensive applications that don't need high IOPS</em>, and its minimum size reflects that: <em>Hyperdisk Throughput 2 TiB 32 TiB 2 TiB.</em> Compare Balanced, which starts small at <em>Hyperdisk Balanced 4 GiB 64 TiB</em>, and Extreme at <em>Hyperdisk Extreme 64 GiB 64 TiB 1 TiB.</em>
+    </p>
+    <p>
+      Latency is set by type rather than by provisioning. <em>Hyperdisk Balanced and Hyperdisk Extreme offer sub-millisecond latency</em>, while for the cheap tier <em>Google recommends comparing Hyperdisk Throughput to the latency of a hard disk drive.</em> No amount of provisioned throughput makes Hyperdisk Throughput a low-latency disk.
+    </p>
+
+    <h3>Size still constrains provisioning, just less</h3>
+    <p>
+      Buying performance separately from capacity does not fully decouple them. <em>For a 10 TiB Hyperdisk Balanced volume, you can provision 3,000 to 160,000 IOPS, but for a 50 GiB volume, you can provision 3,000 to 25,000 IOPS.</em> The floor is the same; the ceiling scales with size.
+    </p>
+    <p>
+      At the very bottom there is no choice at all: <em>4 or 5 GiB volumes: IOPS is fixed at 2,000 and 2,500 IOPS, respectively.</em> The overall envelope for Balanced is <em>IOPS: between 3,000 and 160,000 IOPS</em> and <em>throughput: between 140 and 2,400 MiB/s of throughput, but the throughput value depends on how much IOPS you provision.</em> And one ordering constraint that bites in Terraform: <em>you can't specify an IOPS or throughput level if you don't specify a size.</em>
+    </p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <p>
+      Three limits sit above your provisioned figure, and the smallest of them wins. Understanding which one is binding is the whole sizing exercise.
+    </p>
+    <p>
+      <strong>First, per volume.</strong> The volume's performance is the lesser of what you provisioned and the machine type's limit for that Hyperdisk type. This is the 600-becomes-240 case above.
+    </p>
+    <p>
+      <strong>Second, per Hyperdisk type on that instance.</strong> <em>For each volume to reach its provisioned performance, the instance performance limit must be greater than the sum of all the volumes' provisioned performance. Otherwise, the volumes' performance can't exceed the instance's performance limit.</em> Google's example removes any ambiguity: <em>if you attach 2 Hyperdisk Balanced volumes to the VM, the combined performance of both Hyperdisk Balanced volumes still can't exceed 400 MiB/s. This is true regardless of the provisioned performance of both volumes.</em> Splitting a workload across two volumes buys nothing here.
+    </p>
+    <p>
+      <strong>Third, per instance overall</strong>, once you mix types &mdash; and this one reaches back into #122. <em>The combined actual performance of all the volumes can't exceed the performance limit for the instance, regardless of the provisioned performance of each volume. If the instance supports Persistent Disk, all attached Persistent Disk volumes also share the same limit.</em> So a Persistent Disk volume you left attached is consuming from the same budget as your expensive Hyperdisk. The worked case: two Balanced volumes at 900 MiB/s each plus a Throughput volume at 500, on a <code>c3-*-22</code>, and <em>the combined performance across all the volumes can't exceed 1,800 MiB/s.</em>
+    </p>
+
+    <h3>Steady state is a different number, and it is not promised</h3>
+    <p>
+      There is a second performance figure that is easy to conflate with the headline one. <em>The steady state performance limit is the performance level an instance can sustain across all attached volumes. By comparison, the maximum performance level is the highest performance level that an instance can achieve.</em>
+    </p>
+    <p>
+      Sustained versus peak, in other words, and only some machine series publish a steady state figure at all &mdash; the list includes C4, C4D, C4N, M4, A4 and Z4D. If you need predictability rather than peaks, that list is the shortlist.
+    </p>
+    <p>
+      Two conditions attach. You have to provision up to it: <em>for a Hyperdisk volume to achieve a specific steady state performance limit, its provisioned performance must be equal to or greater than the steady state limit. The steady state performance limit is shared across all the disks attached to the instance.</em> And then the disclaimer that decides how much weight it can carry in a design: <em>steady state performance limits don't constitute a service level agreement (SLA).</em>
+    </p>
+    <p>
+      That is worth sitting with. The provisioned figure is a ceiling, not a guarantee. The steady state figure is a sustained expectation, also not a guarantee. Neither number is a commitment, which is the honest position for shared infrastructure and is not how a provisioned-IOPS purchase intuitively reads.
+    </p>
+
+    <h3>Reaching any of it requires the right shape of I/O</h3>
+    <p>
+      The published maxima assume a specific access pattern, and the two maxima assume different ones: <em>maximum IOPS limits require an I/O size of 4 KB. Maximum throughput limits require an I/O size of at least 256 KB.</em> A workload sitting between those two block sizes reaches neither headline figure, and that is arithmetic rather than a fault.
+    </p>
+    <p>
+      Two more parameters are documented and routinely missed. <em>Optimal queue length varies for each workload, but typically should be larger than 256</em> &mdash; a shallow queue cannot drive these numbers no matter what you provisioned. And <em>for best performance results, we recommend attaching 8 or fewer volumes to a single instance</em>, which combined with the per-type pooling limit means spreading across many volumes is actively counterproductive.
+    </p>
+
+    <h3>What Hyperdisk genuinely fixes</h3>
+    <p>
+      Two improvements over #122 are unambiguous. Performance is now elastic without a resize: <em>you can also increase or decrease the performance while the volume is in use without having to increase the volume's size.</em> That removes the main absurdity of capacity-derived performance, and it works in both directions, so an over-provisioned disk is a reversible mistake rather than a permanent one. Portability comes with it &mdash; <em>you can change the compute instance that a Hyperdisk volume is attached to.</em>
+    </p>
+    <p>
+      The second is quieter and matters more after #121. <em>Hyperdisk offers built-in protection against torn writes, which prevents data corruption if a write operation is interrupted by events like a power failure or system crash</em>, where <em>a torn write is a type of corruption that occurs when a single write operation that covers multiple blocks is interrupted.</em> #121 documented five machine series where a power loss could return a Local SSD with unreadable blocks. This is the storage that addresses that class of failure explicitly.
+    </p>
+    <p>
+      And the good property from #122 carries over: <em>a new Hyperdisk volume can immediately achieve its provisioned performance and doesn't need to be pre-warmed.</em>
+    </p>
+
+    <h3>Storage Pools, and the failure domain thin provisioning creates</h3>
+    <p>
+      At scale the per-volume model becomes its own overhead, which is what pools address: <em>with Storage Pools, you purchase capacity and performance in bulk, then create disks in the pool to consume the storage.</em> The threshold is published &mdash; <em>Google recommends Storage Pools for large enterprise workloads, such as enterprise apps or DBMS, that require 20 TiB or more of provisioned disk capacity within a single project and zone</em> &mdash; and so is the next one up: <em>if your workload requires more than 5 PiB of capacity or 1 TiB/s or more of provisioned throughput within a single project and zone, use a Hyperdisk Exapool instead.</em>
+    </p>
+    <p>
+      The saving comes from thin provisioning: <em>capacity and performance are allocated as needed instead of allocating all the resources in advance.</em> Which is also the risk, stated plainly: <em>if an Advanced capacity Storage Pool reaches 100% utilization and there is no free space left in the Storage Pool, writes to all disks in the Storage Pool fail until you reduce the used space in the Storage Pool by deleting data or disks.</em>
+    </p>
+    <p>
+      Every disk in the pool. Not the one that grew &mdash; all of them. And the way that surfaces to your applications is the part to plan for: <em>most commercial software interprets the errors returned when the pool space is exhausted in a manner similar to hardware failures.</em> A pool is a shared failure domain you opted into for a discount, and its blast radius is every workload in it.
+    </p>
+    <p>
+      Performance contention is handled more gracefully than capacity exhaustion: <em>the auto-grow feature attempts to automatically increase the IOPS available to disks in the Storage Pool to prevent performance issues.</em> There is no equivalent auto-grow for space. One caveat on the data-reduction savings, worth knowing before you model them: <em>data that is already compressed or encrypted before it is stored in a disk in a Hyperdisk Storage Pool won't yield additional reduction.</em> Most database backups and most media are already one or both.
+    </p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>Situation</th>
+            <th>Decision</th>
+            <th>Because</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Before provisioning any IOPS figure</strong></td>
+            <td><strong>Check the machine type's limit for that Hyperdisk type</strong></td>
+            <td><strong>Provisioned performance is a ceiling, not a guarantee, and the instance caps it.</strong></td>
+          </tr>
+          <tr>
+            <td>Sizing migrated from a Persistent Disk spreadsheet</td>
+            <td>Re-size against combined reads plus writes</td>
+            <td>Hyperdisk is half-duplex; PD published separate columns.</td>
+          </tr>
+          <tr>
+            <td>Needing a specific IOPS number</td>
+            <td>Balanced or Extreme</td>
+            <td>Throughput and ML do not let you set IOPS at all.</td>
+          </tr>
+          <tr>
+            <td>Needing a specific throughput number</td>
+            <td>Balanced, Throughput or ML</td>
+            <td>Extreme derives throughput from IOPS at 250 MiB/s per 1,000.</td>
+          </tr>
+          <tr>
+            <td>Most workloads, including boot disks</td>
+            <td>Hyperdisk Balanced</td>
+            <td>It is Google's stated recommendation.</td>
+          </tr>
+          <tr>
+            <td>Recovery point objective of zero</td>
+            <td>Balanced High Availability</td>
+            <td>Synchronous replication across two zones in the region.</td>
+          </tr>
+          <tr>
+            <td>Regional protection</td>
+            <td>Asynchronous Replication</td>
+            <td>Available on Balanced, Balanced HA and Extreme only.</td>
+          </tr>
+          <tr>
+            <td>Read-only dataset fanned out widely</td>
+            <td>Hyperdisk ML</td>
+            <td>One volume read-only to up to 2,500 instances.</td>
+          </tr>
+          <tr>
+            <td>Latency-sensitive work on a budget tier</td>
+            <td>Do not use Hyperdisk Throughput</td>
+            <td>Google compares its latency to a hard disk drive.</td>
+          </tr>
+          <tr>
+            <td>Splitting a workload across two volumes for speed</td>
+            <td>Do not bother</td>
+            <td>The per-type instance limit applies to their combined performance.</td>
+          </tr>
+          <tr>
+            <td>A legacy Persistent Disk still attached</td>
+            <td>Detach it</td>
+            <td>It shares the instance's overall performance limit.</td>
+          </tr>
+          <tr>
+            <td>Needing predictable rather than peak performance</td>
+            <td>A machine series that publishes steady state</td>
+            <td>Steady state and maximum are different numbers.</td>
+          </tr>
+          <tr>
+            <td>Designing to a steady state figure</td>
+            <td>Do not treat it as a commitment</td>
+            <td>It explicitly does not constitute an SLA.</td>
+          </tr>
+          <tr>
+            <td>Benchmarking against published maxima</td>
+            <td>4 KB for IOPS, 256 KB or more for throughput</td>
+            <td>The two maxima assume different I/O sizes.</td>
+          </tr>
+          <tr>
+            <td>Not reaching provisioned performance</td>
+            <td>Check queue length before anything else</td>
+            <td>Optimal is typically larger than 256.</td>
+          </tr>
+          <tr>
+            <td>20 TiB or more in one project and zone</td>
+            <td>Storage Pools</td>
+            <td>That is the documented recommendation threshold.</td>
+          </tr>
+          <tr>
+            <td>Running an Advanced capacity Storage Pool</td>
+            <td>Alert on pool utilisation, not just disk utilisation</td>
+            <td>At 100% full, writes fail on every disk in the pool.</td>
+          </tr>
+          <tr>
+            <td>Modelling pool data-reduction savings</td>
+            <td>Exclude already-compressed and encrypted data</td>
+            <td>It yields no additional reduction.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The one to look at today</h3>
+    <p>
+      For each instance with Hyperdisk attached, write down three numbers: the sum of provisioned performance across all its volumes, the machine type's limit for that Hyperdisk type, and the machine type's overall limit. If the first exceeds either of the others, you are paying for performance that cannot physically arrive, and the fix is a machine type change rather than a disk change. While you are there, check whether any Persistent Disk volume is still attached to a Hyperdisk instance &mdash; it is drawing from the same overall budget, which is the quietest way to lose throughput you have already bought.
+    </p>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Four posts into this storage run, the pattern has held every time: the thing that makes a storage product attractive is the thing that limits it, and the limit lives on a different page from the attraction.
+    </p>
+    <p>
+      Hyperdisk's version is the subtlest yet, because provisioned IOPS feels like it ends the argument. You asked for a number, you are paying for that number, so surely you have it. What the documentation says instead &mdash; carefully, twice, on two pages &mdash; is that the number is the most you could get, that the instance decides whether you get it, that reads and writes share it, that a sustained figure is a different and lower number, and that neither figure is a commitment. All of that is stated plainly and none of it appears next to the slider where you choose the IOPS.
+    </p>
+
+    <div class="callout">
+      <strong>Next in this series</strong>
+      <p>#124 moves from provisioning storage to protecting it: snapshots and snapshot schedules.</p>
+    </div>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official Google Cloud Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official Google Cloud Reference</h2>
+    <ul>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/hyperdisks" target="_blank" rel="noopener">Google Cloud Hyperdisk overview</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/hyperdisk-performance" target="_blank" rel="noopener">Hyperdisk performance overview</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/hyperdisk-perf-limits" target="_blank" rel="noopener">Hyperdisk performance limits</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-balanced" target="_blank" rel="noopener">About Hyperdisk Balanced</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-balanced-ha" target="_blank" rel="noopener">About Hyperdisk Balanced High Availability</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-extreme" target="_blank" rel="noopener">About Hyperdisk Extreme</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-ml" target="_blank" rel="noopener">About Hyperdisk ML</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-throughput" target="_blank" rel="noopener">About Hyperdisk Throughput</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/storage-pools" target="_blank" rel="noopener">Hyperdisk Storage Pools overview</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/hyperdisk-exapools" target="_blank" rel="noopener">Hyperdisk Exapools</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/add-hyperdisk" target="_blank" rel="noopener">Create a Hyperdisk volume</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks" target="_blank" rel="noopener">Choose a disk type</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">GCP</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">GCP Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/gcp-architecture-persistent-disk-performance/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">Persistent Disk Types and Their Performance Envelopes</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/gcp-architecture-hyperdisk-and-provisioned-iops/';
+      this.page.identifier = 'gcp-architecture-hyperdisk-and-provisioned-iops';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=bd5062d7"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>
