@@ -1,0 +1,403 @@
+---
+title: "AWS Architecture Series #144 — Eight ceilings, seven of them zero"
+date: '2026-12-15T18:30:00'
+slug: aws-architecture-spot-instance-quotas
+labels: [AWS, "AWS Architecture Series"]
+verified: '2026-12-15'
+problem: "Posts #141 to #143 were about widening the pool set an allocation strategy can draw from. This is the ceiling that sits on top of all of it. Spot Instance quotas are counted in vCPUs per account per Region, and they are not one quota: there are eight, split by instance family group, and seven of them default to 0. Only All Standard (A, C, D, H, I, M, R, T, Z) Spot Instance Requests has a non-zero default, at 5. So a requirements-defined fleet that AWS says can use newer generation instance types as they are released can only use the families whose quota someone raised. Two more things the page states and nobody expects: the quota counts pending requests as well as running instances, and if you terminate your Spot Instances but do not cancel the Spot Instance requests, the requests count against your Spot Instance vCPU quota until Amazon EC2 detects the terminations. And the Spot request status vocabulary has no code for a quota refusal at all; limit-exceeded in that list is about EBS volumes."
+builds: "A reading of Spot quotas as the hard ceiling under the last three posts: the vCPU denomination and AWS's own worked conversion, the eight family-group quotas and the seven zero defaults, what counts against the quota and for how long, the asymmetry between cancelling a request and terminating an instance, why the quota is a different number from the placement score's target capacity limit even though both derive from your usage, the error string a refusal actually produces, the gap in the status-code vocabulary where a quota code should be, and the Service Quotas metrics that make a ceiling visible before you hit it."
+verified_claims:
+  - claim: "There are quotas for the number of running Spot Instances and pending Spot Instance requests per AWS account per Region."
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-spot-limits.html
+  - claim: "After a pending Spot Instance request is fulfilled, the request no longer counts towards the quota because the running instance is counted towards the quota."
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-spot-limits.html
+  - claim: "Spot Instance quotas are managed in terms of the number of virtual central processing units (vCPUs) that your running Spot Instances are either using or will use pending the fulfillment of open Spot Instance requests."
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-spot-limits.html
+  - claim: "If you terminate your Spot Instances but do not cancel the Spot Instance requests, the requests count against your Spot Instance vCPU quota until Amazon EC2 detects the Spot Instance terminations and closes the requests."
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-spot-limits.html
+  - claim: "All Standard (A, C, D, H, I, M, R, T, Z) Spot Instance Requests 5 Yes"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-spot-limits.html
+  - claim: "All P Spot Instance Requests 0 Yes"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-spot-limits.html
+  - claim: "All G and VT Spot Instance Requests 0 Yes"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-spot-limits.html
+  - claim: "All Trn Spot Instance Requests 0 Yes"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-spot-limits.html
+  - claim: "Even though Amazon EC2 automatically adjusts your Spot Instance quotas based on your usage, you can request a quota increase if necessary."
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-spot-limits.html
+  - claim: "if you submit a Spot Instance request and you receive the error Max spot instance count exceeded"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-spot-limits.html
+  - claim: "with an All Standard Spot Instance Requests quota of 256 vCPUs, you could request 32 m5.2xlarge Spot Instances (32 x 8 vCPUs) or 16 c5.4xlarge Spot Instances (16 x 16 vCPUs)"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-spot-limits.html
+  - claim: "32 m5.2xlarge instances at 8 vCPUs each fills a 256 vCPU quota exactly"
+    derive: "32 * 8"
+    expect: "256"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-spot-limits.html
+  - claim: "With Amazon CloudWatch metrics integration, you can monitor EC2 usage against your quotas."
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-spot-limits.html
+  - claim: "You can also configure alarms to warn about approaching quotas."
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-spot-limits.html
+  - claim: "limit-exceeded The limit on the number of EBS volumes or total volume storage was exceeded."
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-request-status.html
+  - claim: "request-canceled-and-instance-running You canceled the Spot request while the Spot Instances are still running."
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-request-status.html
+  - claim: "capacity-not-available There is not enough capacity available for the instances that you requested."
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-request-status.html
+  - claim: "pending-evaluation"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-request-status.html
+  - claim: "your fleet can use newer generation instance types as they're released"
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-attribute-based-instance-type-selection.html
+  - claim: "Your Spot placement score target capacity limit is based on your recent Spot usage, while accounting for potential usage growth."
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-placement-score.html
+  - claim: "If you have no recent Spot usage, we provide you with a low default limit aligned with your Spot request limit."
+    source: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-placement-score.html
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">AWS Architecture Series &middot; #144 &middot; Reliability</div>
+  <h1 class="post-title">Eight ceilings, seven of them zero</h1>
+  <p class="post-subtitle">Three posts on widening the pool set a fleet can draw from. This is the limit that sits above all of them &mdash; counted in vCPUs, split eight ways by instance family, and zero by default for seven of the eight.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Dec 2026</span>
+    <span>AWS Well-Architected &middot; Reliability</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      #141 widened the candidate set with attributes. #142 showed how to look at that set, and what the
+      preview leaves out. #143 found that the score telling you whether the capacity exists is scoped to one
+      allocation strategy. All three are about how many pools a fleet can draw from. None of them is the
+      number that stops a launch first.
+    </p>
+    <p>
+      <em>&ldquo;There are quotas for the number of running Spot Instances and pending Spot Instance requests
+      per AWS account per Region.&rdquo;</em> And the unit is not instances:
+      <em>&ldquo;Spot Instance quotas are managed in terms of the number of virtual central processing units
+      (vCPUs) that your running Spot Instances are either using or will use pending the fulfillment of open
+      Spot Instance requests.&rdquo;</em>
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>There is not one Spot quota, there are eight &mdash; and seven start at zero</strong></div>
+      <div class="challenge-body">
+        <p>
+          The quota table splits by instance family group, and the defaults are the finding. Only one group
+          starts non-zero: <em>&ldquo;All Standard (A, C, D, H, I, M, R, T, Z) Spot Instance Requests 5
+          Yes&rdquo;</em>. Every accelerator and large-memory group starts at nothing &mdash;
+          <em>&ldquo;All P Spot Instance Requests 0 Yes&rdquo;</em>,
+          <em>&ldquo;All G and VT Spot Instance Requests 0 Yes&rdquo;</em>,
+          <em>&ldquo;All Trn Spot Instance Requests 0 Yes&rdquo;</em>, and the same for DL, F, Inf and X.
+        </p>
+        <p>
+          Put that next to #141's selling point, that a requirements-defined fleet
+          <em>&ldquo;can use newer generation instance types as they're released&rdquo;</em>. It can, within
+          the family groups whose quota is above zero. A fleet whose attributes happen to match a GPU family
+          does not acquire the right to launch one; it acquires a candidate type that the account cannot use
+          until someone raises a separate quota. The pool count went up and the launchable set did not.
+        </p>
+        <p>
+          #143's breadth exemption points at exactly these families: the three-instance-type minimum
+          <em>&ldquo;doesn't apply to instance types in the P, G, Trn, and Inf families&rdquo;</em>. So the
+          workloads allowed to ask for a placement score with a narrow type list are, by default, the ones
+          with a Spot quota of zero. Both facts are reasonable alone. Together they describe an account that
+          can score a GPU fleet it cannot launch.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>The quota counts requests, and a terminated instance can still occupy it</strong></div>
+      <div class="challenge-body">
+        <p>
+          Pending requests consume quota until they turn into instances:
+          <em>&ldquo;After a pending Spot Instance request is fulfilled, the request no longer counts towards
+          the quota because the running instance is counted towards the quota.&rdquo;</em> That part is tidy
+          &mdash; the capacity is counted once, whichever side of fulfilment it sits on.
+        </p>
+        <p>
+          The untidy part is the other direction:
+          <em>&ldquo;If you terminate your Spot Instances but do not cancel the Spot Instance requests, the
+          requests count against your Spot Instance vCPU quota until Amazon EC2 detects the Spot Instance
+          terminations and closes the requests.&rdquo;</em> Terminating is the action an operator thinks
+          releases capacity. For a Spot request it releases the instance, and the request keeps the quota
+          until EC2 notices.
+        </p>
+        <p>
+          The mirror image is in the status vocabulary:
+          <em>&ldquo;request-canceled-and-instance-running You canceled the Spot request while the Spot
+          Instances are still running.&rdquo;</em> Cancelling leaves instances; terminating leaves requests.
+          Neither verb does both, which is the thing to know before a scripted cleanup is written against
+          one of them.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>The status codes have no word for a quota refusal</strong></div>
+      <div class="challenge-body">
+        <p>
+          A Spot request that cannot be filled reports a status code, and the list is where an operator goes
+          first. There is a <code>limit-exceeded</code> in it, and it is not this limit:
+          <em>&ldquo;limit-exceeded The limit on the number of EBS volumes or total volume storage was
+          exceeded.&rdquo;</em> Quota refusals surface as a different string, on the request itself:
+          <em>&ldquo;if you submit a Spot Instance request and you receive the error Max spot instance count
+          exceeded&rdquo;</em>.
+        </p>
+        <p>
+          So the one code whose name sounds like a quota problem is about EBS, and the real one is not in the
+          vocabulary at all. The adjacent code is worse, because it is the plausible wrong answer:
+          <em>&ldquo;capacity-not-available There is not enough capacity available for the instances that you
+          requested.&rdquo;</em> A fleet that stops growing has two candidate explanations &mdash; the market
+          has no capacity, or the account has no headroom &mdash; and only one of them is about AWS.
+        </p>
+        <p>
+          The distinction matters because the two have opposite remedies. Thin capacity is answered with
+          breadth, which is what #141 through #143 were for. A quota ceiling is answered with a Service Quotas
+          request, and no amount of extra instance types will move it.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <img src="/blog/assets/diagrams/arch-144-spot-instance-quotas.svg" alt="Diagram: how Spot Instance quotas bound the pool breadth that posts 141 to 143 were about. There are quotas for the number of running Spot Instances and pending Spot Instance requests per AWS account per Region, and Spot Instance quotas are managed in terms of the number of virtual central processing units, or vCPUs, that your running Spot Instances are either using or will use pending the fulfillment of open Spot Instance requests. The quota is therefore denominated in vCPUs rather than instances, and AWS's own worked example is that with an All Standard Spot Instance Requests quota of 256 vCPUs you could request 32 m5.2xlarge Spot Instances, that is 32 times 8 vCPUs, or 16 c5.4xlarge Spot Instances, that is 16 times 16 vCPUs. There is not one quota but eight, split by instance family group, and seven of the eight default to zero: All Standard covering the A, C, D, H, I, M, R, T and Z families defaults to 5 and is adjustable, while All DL, All F, All G and VT, All Inf, All P, All Trn and All X Spot Instance Requests each default to 0 and are adjustable. A requirements-defined fleet from post 141 can use newer generation instance types as they are released, but only within the family groups whose quota is above zero, so matching a GPU family as a candidate type is not the same as being able to launch one. Post 143's exemption from the three-instance-type breadth minimum applies to the P, G, Trn and Inf families, which are exactly the families whose Spot quota defaults to zero. What counts against the quota is both sides of fulfilment: after a pending Spot Instance request is fulfilled, the request no longer counts towards the quota because the running instance is counted towards the quota; and if you terminate your Spot Instances but do not cancel the Spot Instance requests, the requests count against your Spot Instance vCPU quota until Amazon EC2 detects the Spot Instance terminations and closes the requests. The verbs are asymmetric, because the status code request-canceled-and-instance-running means you canceled the Spot request while the Spot Instances are still running, so cancelling leaves instances and terminating leaves requests. The status vocabulary has no code for a quota refusal: limit-exceeded in that list means the limit on the number of EBS volumes or total volume storage was exceeded, while a quota refusal surfaces as the error Max spot instance count exceeded on the request, and the plausible wrong answer sitting next to it is capacity-not-available, meaning there is not enough capacity available for the instances that you requested. Two ceilings derive from the same history without being the same number: Amazon EC2 automatically adjusts your Spot Instance quotas based on your usage, and separately your Spot placement score target capacity limit is based on your recent Spot usage while accounting for potential usage growth, with a low default limit aligned with your Spot request limit if you have no recent Spot usage. Finally, the ceiling can be watched before it is hit, because with Amazon CloudWatch metrics integration you can monitor EC2 usage against your quotas and you can also configure alarms to warn about approaching quotas.">
+
+    <h3>The conversion you have to do in your head</h3>
+    <p>
+      A vCPU-denominated quota means the number in Service Quotas is not the number of machines you can run,
+      and AWS does the conversion once in the documentation:
+      <em>&ldquo;with an All Standard Spot Instance Requests quota of 256 vCPUs, you could request 32
+      m5.2xlarge Spot Instances (32 x 8 vCPUs) or 16 c5.4xlarge Spot Instances (16 x 16 vCPUs)&rdquo;</em>.
+      Same quota, same money's worth of compute, half as many instances &mdash; because the size doubled.
+    </p>
+    <p>
+      That is the awkward interaction with everything in the last three posts. Attribute-based selection
+      deliberately lets EC2 pick among sizes that satisfy a vCPU range, so the instance count behind a target
+      capacity varies with what gets picked, while the quota is charged in the unit that does not vary. A
+      fleet expressed in instances against a quota expressed in vCPUs is two different denominations of the
+      same ceiling, and the conversion moves whenever the allocation strategy makes a different choice.
+    </p>
+
+    <h3>Both ceilings come from your usage, and they are not the same ceiling</h3>
+    <p>
+      #143 ended on a limit derived from history:
+      <em>&ldquo;Your Spot placement score target capacity limit is based on your recent Spot usage, while
+      accounting for potential usage growth&rdquo;</em>, with
+      <em>&ldquo;If you have no recent Spot usage, we provide you with a low default limit aligned with your
+      Spot request limit&rdquo;</em>. The quota has the same shape:
+      <em>&ldquo;Even though Amazon EC2 automatically adjusts your Spot Instance quotas based on your usage,
+      you can request a quota increase if necessary.&rdquo;</em>
+    </p>
+    <p>
+      Two usage-derived ceilings, one on what you may ask about and one on what you may run, and the second
+      page says the first is <em>aligned with</em> the Spot request limit rather than equal to it. They are
+      related numbers with different jobs, and the practical consequence is sequencing: raising the quota is
+      the thing that changes what you can launch, and it is also what lifts the capacity you are allowed to
+      score. Asking the score first and the quota second gets the order backwards.
+    </p>
+
+    <h3>The ceiling is watchable before it is hit</h3>
+    <p>
+      This is the part most accounts leave on the table.
+      <em>&ldquo;With Amazon CloudWatch metrics integration, you can monitor EC2 usage against your
+      quotas.&rdquo;</em> And:
+      <em>&ldquo;You can also configure alarms to warn about approaching quotas.&rdquo;</em>
+    </p>
+    <p>
+      A Spot fleet that silently stops growing is the failure this prevents. Without the alarm, the first
+      signal is a fleet sitting below target capacity, which looks exactly like thin Spot capacity &mdash;
+      the misreading challenge 3 is about. With the alarm, the quota stops being a thing you discover during
+      an incident.
+    </p>
+
+    <h3>What the quota does not cover</h3>
+    <p>
+      Worth stating plainly, because the quota page is narrow: these quotas count Spot vCPUs. They are not the
+      On-Demand quotas, which are separate and counted the same way per family group, and they are not the
+      fleet-shaped limits #141 covered &mdash; the four <code>InstanceRequirements</code> structures, the
+      instance type and attribute exclusivity, the allocation strategies that attribute-based selection
+      supports. A fleet can be inside every one of those and still refuse to grow because the account has run
+      out of Spot vCPUs in one family group.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+
+    <h3>Per-family quotas are the right granularity, given what the families cost</h3>
+    <p>
+      A single Spot quota would mean one number governing both a fleet of <code>c7g.large</code> and a fleet
+      of accelerator instances that cost two orders of magnitude more per hour. Splitting by family group puts
+      the expensive capacity behind its own deliberate request, and a default of zero on those groups means
+      nobody reaches them by accident &mdash; including an attribute-based fleet whose requirements widen into
+      a family the account never intended to use. Read that way the zero defaults are a guardrail, not an
+      obstacle.
+    </p>
+
+    <h3>Counting vCPUs rather than instances survives new instance types</h3>
+    <p>
+      An instance-count quota would have to be re-reasoned every time a family shipped a new size, and it
+      would price a 2xlarge the same as a 24xlarge. Counting vCPUs is the unit that stays meaningful as the
+      catalogue grows, which is the same property attribute-based selection was built for. The cost is the
+      mental conversion, and the documentation does it once rather than leaving it implicit.
+    </p>
+
+    <h3>Automatic adjustment is the right default for a usage-derived ceiling</h3>
+    <p>
+      An account that grows its Spot usage steadily should not have to file a request at every step, and one
+      that has never run Spot should not start with a ceiling big enough to be an incident. Adjusting on
+      observed usage handles the common path and leaves the explicit request for the step change &mdash; the
+      migration, the new GPU workload &mdash; which is exactly when a human should be looking anyway.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+
+    <h3>What consumes a Spot vCPU quota</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>State</th><th>Counts against the quota?</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Running Spot Instance</td>
+            <td>Yes &mdash; by its vCPU count</td>
+          </tr>
+          <tr>
+            <td>Pending Spot request, not yet fulfilled</td>
+            <td>Yes &mdash; until it is fulfilled, then the instance counts instead</td>
+          </tr>
+          <tr>
+            <td>Instance terminated, request not cancelled</td>
+            <td>Yes &mdash; until EC2 detects the termination and closes the request</td>
+          </tr>
+          <tr>
+            <td>Request cancelled, instances still running</td>
+            <td>Yes &mdash; the instances are still running</td>
+          </tr>
+          <tr>
+            <td>On-Demand instances in the same fleet</td>
+            <td>No &mdash; those sit under their own quotas</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Adopting attribute-based selection</td>
+            <td>Check the quota of every family group the attributes can reach</td>
+            <td>Seven of the eight groups default to zero</td>
+          </tr>
+          <tr>
+            <td>Planning a GPU or accelerator Spot workload</td>
+            <td>Raise that group's quota before anything else</td>
+            <td>It starts at zero, and the score you collect will not tell you</td>
+          </tr>
+          <tr>
+            <td>Sizing a fleet against a quota</td>
+            <td>Convert to vCPUs, not instances</td>
+            <td>The quota is denominated in vCPUs and the chosen size varies</td>
+          </tr>
+          <tr>
+            <td>Scripted cleanup of Spot capacity</td>
+            <td>Cancel the request <em>and</em> terminate the instances</td>
+            <td>Each verb leaves the other half behind</td>
+          </tr>
+          <tr>
+            <td>A fleet stuck below target capacity</td>
+            <td>Rule out the quota before blaming Spot capacity</td>
+            <td>The two look identical from the fleet and have opposite remedies</td>
+          </tr>
+          <tr>
+            <td>Reading status codes during an incident</td>
+            <td>Do not trust <code>limit-exceeded</code> to mean this limit</td>
+            <td>That code is about EBS volumes and storage</td>
+          </tr>
+          <tr>
+            <td>Operating Spot at any scale</td>
+            <td>Put a Service Quotas alarm on each group you use</td>
+            <td>The documented integration exists and turns a surprise into a warning</td>
+          </tr>
+          <tr>
+            <td>Capacity planning with placement scores</td>
+            <td>Raise the quota first, then score</td>
+            <td>The score's own ceiling is aligned with your Spot request limit</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running</h3>
+    <ul>
+      <li>
+        Every Region where you run Spot, for the eight quota values &mdash; a fleet that works in one Region
+        and not another is this, far more often than it is capacity.
+      </li>
+      <li>
+        Attribute sets that permit accelerator families, against those families' quotas. The candidate list
+        will include them and the account will refuse them.
+      </li>
+      <li>
+        Cleanup scripts and runbooks that terminate instances without cancelling requests.
+      </li>
+      <li>
+        Whether any Service Quotas alarm exists at all for the groups you depend on, and whether anyone would
+        see it.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Four posts about getting a Spot fleet more options, and the last word belongs to a table of eight
+      numbers in Service Quotas that most accounts have never opened. The filters in #141, the preview in
+      #142 and the score in #143 all operate on what the market can offer. This operates on what your account
+      is allowed to accept, and it is the one of the four that refuses on your own numbers rather than the
+      market's.
+    </p>
+    <p>
+      None of it is obscure &mdash; it is one page, with the defaults printed in a table. What makes it worth
+      a post is that nothing in the fleet experience points at it. The fleet reports a target capacity it has
+      not reached; the allocation strategy keeps choosing pools; the placement score keeps returning a number.
+      The ceiling is somewhere else entirely, and it says nothing until a request is refused.
+    </p>
+    <p>
+      The finding I would act on is challenge 1, because it is silent and it is the common case: if your
+      attributes can match a family group whose quota is zero, your pool count includes types you cannot
+      launch. Check the eight numbers, in each Region, before the next fleet is sized.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Reliability &mdash; the Spot service-linked role: what <code>AWSServiceRoleForEC2Spot</code> is allowed to do on your behalf, what breaks if it is missing when a fleet first scales, and why the request fails in a way that does not mention a role.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-spot-limits.html" target="_blank" rel="noopener">Spot Instance quotas &#8212; that quotas cover running instances and pending requests per account per Region, the vCPU denomination, the eight family-group quotas with their defaults and adjustability, that a fulfilled request stops counting because the instance counts instead, that terminating without cancelling leaves the request consuming quota, the automatic adjustment and when to request an increase, the Max spot instance count exceeded error, the worked 256 vCPU conversion, and the CloudWatch metrics integration and alarms for approaching quotas</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-request-status.html" target="_blank" rel="noopener">Spot request status &#8212; that limit-exceeded refers to EBS volumes and total volume storage rather than to the Spot vCPU quota, that request-canceled-and-instance-running describes cancelling while instances keep running, and the capacity-not-available code that a quota refusal is most often mistaken for</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-placement-score.html" target="_blank" rel="noopener">Spot placement score &#8212; the target capacity limit derived from recent Spot usage and the low default aligned with the Spot request limit for an account with none, which is the second usage-derived ceiling discussed here; covered in post #143</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-fleet-attribute-based-instance-type-selection.html" target="_blank" rel="noopener">Specify attributes for instance type selection for EC2 Fleet or Spot Fleet &#8212; the future-proofing benefit quoted here, that a requirements-defined fleet can use newer generation instance types as they are released, plus the fleet-shaped limits referred to in passing; covered in posts #141 and #142</a></li>
+    </ul>
+  </div>
+
+</div>
