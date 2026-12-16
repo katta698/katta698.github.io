@@ -42,9 +42,14 @@ So this file does two things differently:
    Google's documentation, could never have matched the thing it was written
    for. Match how a leak APPEARS, not how the vendor spells it.
 
+GitHub Actions requires a signed local scan and reruns all shape checks.
 Scope is the GCP lab series, per Jay's instruction on 2026-10-25.
 """
 import argparse
+import base64
+import hashlib
+import tempfile
+from pathlib import Path
 import os
 import re
 import shutil
@@ -154,6 +159,77 @@ def front_matter(text):
     return m.group(1) if m else ""
 
 
+
+# The trusted author signs a clean scan of the exact release input. The public
+# key is part of the validator, never supplied by a post or workflow input.
+PUBLIC_KEY = b"""-----BEGIN PUBLIC KEY-----
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA0Vg7aBLG57bYqxbOui5p
++BWLPcooNQN01n5iNylyYYZ5auCY4HbzxfuJcpImiEDlXbml9ap745d2CUJFXHC5
+ZXnqjoZMQ+jDmn3pngoks4yYT24ai+Vd0gRbx1SU3zXkII5GNt90viwIIge0FC4r
+MIwNt58T63E48lvf+INHMv1xBz236fAYB+BF51mx51dxwAljJ5V0U07haSDHgo1D
+mHBwzUzIA5FhjdTBaXgT6+lii+ISNfL+MJIGRvhqu8fRr7D2pI14WqirjWdIwoV5
+yy9w6+vQaA0YgIRdUCCZdJdvHI0ZXjisaUNi8ViZuI/eKQvJfT3ZU3jSpNSZRtV1
+5t/r6Wlsn8lqIg7rYw82F7tVAasXPWhr2A5WRHJVAK0Svp64Uhw/IA2zJBBVPTig
+lruTbFeAFL1UwCv73t36mR/bGjtn4ZyXcXUmCK2ZOrkYEBK/n9FJx4Xi8D+CKvAB
+HtF8F1GL8+hn0rx5TSBTtMRdIdb2/LwPKG7DhCgmB/1xAgMBAAE=
+-----END PUBLIC KEY-----"""
+RECEIPT = b"gcp_privacy_v1: "
+ASSET = re.compile(rb"blog/assets/(?:diagrams|images|screenshots)/[a-zA-Z0-9_./-]+\.(?:svg|png|jpe?g|webp|gif)\b", re.I)
+
+
+def payload(root, name, source):
+    if not re.fullmatch(r"[\w.-]+\.html", name) or not source.startswith(b"---\n"):
+        raise ValueError("Invalid post")
+    if RECEIPT in source or b"\r" in source:
+        raise ValueError("Expected unsigned LF source")
+    def digest(data):
+        return hashlib.sha256(data).hexdigest()
+    policy = Path(__file__).read_bytes().replace(b"\r\n", b"\n")
+    values = ["gcp-privacy-v1", digest(policy), "posts/" + name, digest(source)]
+    root = Path(root).resolve(strict=True)
+    for ref in sorted(set(ASSET.findall(source))):
+        rel = ref.decode("ascii")
+        f = root / rel
+        if ".." in rel.split("/") or f.resolve(strict=True) != f or not f.is_file():
+            raise ValueError("Unsafe asset")
+        values.extend([rel, digest(f.read_bytes())])
+    return "\n".join(values).encode("utf8")
+
+
+def verify_receipt(root, name, data):
+    line, rest = data.split(b"\n", 1)
+    field, body = rest.split(b"\n", 1)
+    if line != b"---" or not field.startswith(RECEIPT):
+        raise ValueError("Missing receipt")
+    signature = base64.b64decode(field[len(RECEIPT):], validate=True)
+    content = payload(root, name, b"---\n" + body)
+    exe = shutil.which("openssl")
+    if not exe and os.name == "nt":
+        exe = r"C:\Program Files\Git\usr\bin\openssl.exe"
+    if not exe:
+        raise ValueError("Missing OpenSSL")
+    with tempfile.TemporaryDirectory() as tmp:
+        key, sig = Path(tmp)/"key.pem", Path(tmp)/"sig"
+        key.write_bytes(PUBLIC_KEY)
+        sig.write_bytes(signature)
+        result = subprocess.run(
+            [exe, "dgst", "-sha256", "-verify", str(key), "-signature", str(sig)],
+            input=content, capture_output=True, timeout=15)
+        if result.returncode:
+            raise ValueError("Invalid receipt")
+
+
+def verify_ci(root, posts):
+    for name, text in posts:
+        data = (Path(root)/"posts"/name).read_bytes()
+        if data.decode("utf8") != text:
+            raise ValueError("Post changed during validation")
+        verify_receipt(root, name, data)
+        if scan(text, {}):
+            raise ValueError("Identifier pattern found")
+
+
+
 def self_test():
     values = {"123456789012": "a project number"}
     cases = [
@@ -214,6 +290,17 @@ def main():
     if not posts:
         print("No matching posts to check.")
         return 2
+
+    # Both the private publisher and public post-push job use this path.
+    # A missing local configuration alone never enables receipt mode.
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        try:
+            verify_ci(ROOT, posts)
+        except (ValueError, OSError, subprocess.SubprocessError):
+            print("GCP privacy verification failed. Check the signed source, assets and identifier patterns.")
+            return 2
+        print(f"Verified signed local scans and identifier patterns for {len(posts)} GCP lab post(s).")
+        return 0
 
     try:
         values = derive_values()
