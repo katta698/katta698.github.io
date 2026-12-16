@@ -1,0 +1,693 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>GCP Architecture Series #124 — Snapshots and Snapshot Schedules | Jayanth Katta Blog</title>
+<meta name="description" content="Snapshots are the one storage feature everybody thinks they already understand, and three things in the documentation contradict the obvious reading. An instant snapshot is not a backup of the disk — it is deleted when the disk is. A snapshot permission whose name ends in useReadOnly lets the holder move your data into a project in another organisation. And a retention policy cannot be applied to snapshots that already exist, so the cost problem you notice is the cost problem you keep."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="Snapshots and Snapshot Schedules"/>
+<meta property="og:description" content="Snapshots are the one storage feature everybody thinks they already understand, and three things in the documentation contradict the obvious reading. An instant snapshot is not a backup of the disk — it is deleted when the disk is. A snapshot permission whose name ends in useReadOnly lets the holder move your data into a project in another organisation. And a retention policy cannot be applied to snapshots that already exist, so the cost problem you notice is the cost problem you keep."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/gcp-architecture-snapshots-and-snapshot-schedules/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="Snapshots and Snapshot Schedules"/>
+<meta name="twitter:description" content="Snapshots are the one storage feature everybody thinks they already understand, and three things in the documentation contradict the obvious reading. An instant snapshot is not a backup of the disk — it is deleted when the disk is. A snapshot permission whose name ends in useReadOnly lets the holder move your data into a project in another organisation. And a retention policy cannot be applied to snapshots that already exist, so the cost problem you notice is the cost problem you keep."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/gcp-architecture-snapshots-and-snapshot-schedules/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/brand-mark-96.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=7bb683fb"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=bd5062d7" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=bd5062d7">
+<script src="/blog/assets/site-footer.js?v=bd5062d7" data-site-footer defer></script>
+<script type="application/ld+json" id="blog-schema">{"@context":"https://schema.org","@graph":[{"@type":"BlogPosting","headline":"GCP Architecture Series #124 — Snapshots and Snapshot Schedules","url":"https://jayanthkatta.com/blog/gcp-architecture-snapshots-and-snapshot-schedules/","mainEntityOfPage":"https://jayanthkatta.com/blog/gcp-architecture-snapshots-and-snapshot-schedules/","datePublished":"2026-12-15","author":{"@type":"Person","name":"Jayanth Katta","url":"https://jayanthkatta.com/"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://jayanthkatta.com/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://jayanthkatta.com/blog/"},{"@type":"ListItem","position":3,"name":"GCP Architecture Series #124 — Snapshots and Snapshot Schedules","item":"https://jayanthkatta.com/blog/gcp-architecture-snapshots-and-snapshot-schedules/"}]}]}</script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>GCP Architecture Series #124 — Snapshots and Snapshot Schedules…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">GCP</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">GCP Architecture Series</span></div>
+      <h1>GCP Architecture Series #124 — Snapshots and Snapshot Schedules</h1>
+      <p class="post-description">Snapshots are the one storage feature everybody thinks they already understand, and three things in the documentation contradict the obvious reading. An instant snapshot is not a backup of the disk — it is deleted when the disk is. A snapshot permission whose name ends in useReadOnly lets the holder move your data into a project in another organisation. And a retention policy cannot be applied to snapshots that already exist, so the cost problem you notice is the cost problem you keep.</p>
+      <div class="post-info">
+        <span>Dec 15, 2026</span>
+        <span class="post-info-dot"></span>
+        <span>15 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 15 December 2026.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="gcp-architecture-snapshots-and-snapshot-schedules" data-topics="GCP,Architecture,GCP Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official Google Cloud Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      The last four posts were about provisioning storage. This one is about protecting it, and it is the post in this run where the surprises are least about performance and most about assumptions. The basic mechanism is exactly what you would expect: <em>standard snapshots incrementally back up data on a disk. After you create a snapshot, you can use it to create a new disk that contains the captured data. The new disk can immediately achieve its maximum performance and doesn't require pre-warming.</em>
+    </p>
+    <p>
+      Two framing points before the detail. A snapshot is per disk, not per machine &mdash; <em>to back up an entire VM or multiple disks at once, create a machine image.</em> And reading one is not a passive act: <em>to access the data in a snapshot, you must create a new disk from the snapshot, which is called restoring a snapshot.</em> That second point turns out to be the whole security story.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">1</div>
+        <strong>"We deleted the disk and the snapshot went with it"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>
+          Then it was an instant snapshot, and that is documented behaviour rather than a fault: <em>an instant snapshot of a disk only exists until the source disk is deleted. Standard and archive snapshots aren't deleted with the source disk.</em>
+        </p>
+        <p>
+          Which makes the name misleading in a specific way. An instant snapshot protects against changes <em>to</em> a disk &mdash; user error, application corruption &mdash; and not against loss <em>of</em> the disk. It is also local: <em>instant snapshots are local disk backups that are stored in the same zone or region as the source disk.</em> Standard and archive are the remote ones, where <em>copies of archive and standard snapshots are stored across multiple locations with automatic checksums to ensure the integrity of your data.</em>
+        </p>
+        <span class="fix-label">Correct approach</span>
+        <p>
+          Decide what you are protecting against before you pick a type. For "somebody truncated the table", instant snapshots are the right tool and the fastest &mdash; <em>instant snapshots offer the lowest and best recovery times.</em> For "the zone is gone" or "the disk was deleted", only standard or archive will still be there.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">2</div>
+        <strong>"Our snapshot bill keeps growing and we set a retention policy"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>
+          A retention policy only governs what comes after it. <em>The snapshot retention policy applies only to automatic snapshots, not to those you created manually. You cannot apply a retention policy retroactively.</em> And explicitly for the upgrade case: <em>if you create a snapshot schedule without a retention policy and then switch to a snapshot schedule with a retention policy, the retention policy will only apply to the new snapshots.</em>
+        </p>
+        <p>
+          The default is the expensive one: <em>if you don't set a retention policy, Compute Engine retains the snapshots indefinitely. You incur storage costs for those snapshots until you manually delete them.</em> There is also a timing constraint people hit &mdash; <em>if you choose to set up a snapshot retention policy, you must do so when you create the snapshot schedule.</em>
+        </p>
+        <span class="fix-label">Correct approach</span>
+        <p>
+          Set the policy at creation time, and treat the existing backlog as a separate, manual cleanup job. Fixing the schedule does not fix the bill.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">3</div>
+        <strong>"The restored disk needed a filesystem repair before it would mount cleanly"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>
+          That is the expected outcome of a default snapshot. <em>If you create a snapshot of your Persistent Disk or Hyperdisk while your application is running, the snapshot might not capture pending writes that are in transit from memory to disk</em>, so <em>the snapshot is considered crash consistent because it captures the state of the application as if the machine crashed at the time the snapshot was taken.</em>
+        </p>
+        <p>
+          The convenience is real and Google is clear about it: <em>when you take a snapshot of a Persistent Disk or Hyperdisk volume, you don't need to take any additional steps to make your snapshot crash consistent. In particular, you don't need to pause your workload.</em> The cost arrives later: <em>crash-consistent snapshots will likely require replaying file system and application-level journals before use.</em>
+        </p>
+        <span class="fix-label">Correct approach</span>
+        <p>
+          Accept crash consistency for most things and test the recovery path, which is Google's own recommendation &mdash; capture, then verify you can restore to an acceptable state, then decide whether to keep it. Where you genuinely need application consistency, see the Hyperdisk constraint below, because it is sharper than most people expect.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <p>
+      Three types, one scheduler, and a permission model that deserves more attention than it gets.
+    </p>
+
+    <figure class="screenshot">
+      <img src="/blog/assets/diagrams/gcp-124-snapshots-and-snapshot-schedules.svg" alt="Diagram: Compute Engine disk snapshots and snapshot schedules; there are three snapshot types, standard, instant and archive, all capturing a disk at a point in time but differing in retention, recovery time and storage location, where the trap is that an instant snapshot only exists until its source disk is deleted while standard and archive snapshots survive that deletion, so an instant snapshot is not a backup of the disk but dies with the thing it protects, and speed runs the opposite way with instant offering the best recovery times, standard faster than archive, and archive the slowest but most cost efficient, with archive deletion documented as irreversible; the central catch is a security one, that any principal holding the read-only-sounding permissions compute.snapshots.useReadOnly or compute.instantSnapshots.useReadOnly can restore data from snapshots in your project into a project they control including one in a different organization, which Google illustrates with a bad actor obtaining a snapshot role and restoring the snapshot in their personal project to read its data, and which works because snapshots are global resources by default so a new disk can be created in any project or region regardless of where the snapshot is stored, with regionally scoped snapshots the control and still in preview; snapshots taken while an application runs are crash consistent because pending writes in transit from memory to disk may be missed, which is free and requires no workload pause but will likely require replaying file system and application-level journals at restore time, and Hyperdisk has no automatic route to application consistency because it supports neither guest-flush nor the Volume Shadow Copy Service, requiring a manual application pause instead; snapshot schedules create standard snapshots only and are the recommended practice, but their timing is loose because a schedule begins within the hour of its start time rather than at it, they run on UTC yet still shift by an hour at the start and end of United States daylight saving time regardless of the local timezone, only one frequency option can be used at a time, and an hourly interval should evenly divide twenty-four or the time drifts daily; retention is the cost control and is not retroactive, since omitting a policy retains snapshots indefinitely with ongoing storage costs, a policy must be set when the schedule is created, it applies only to automatic snapshots, and auto-deletion completes only when a newer snapshot of the disk exists so a schedule that silently stops producing snapshots also stops expiring old ones, while deleting the source disk overrides retention entirely and keeps scheduled snapshots permanently; and rate limits allow a disk to be snapshotted at most six times every sixty minutes before failing with a resource operation rate exceeded error, with restores capped the same way per target zone, schedules exempt from that limit, and same-zone copies better served by disk clones or instant snapshots while whole-VM backups need a machine image" />
+      <figcaption>What each snapshot type survives, and the permission and retention rules that decide the rest.</figcaption>
+    </figure>
+
+    <h3>The three types, in one comparison</h3>
+    <p>
+      <em>The three types of snapshots&mdash;standard, instant, and archive&mdash;all capture the contents of a disk at a specific point in time.</em> They separate on three axes: what survives the source disk being deleted, how fast data comes back, and where it is stored.
+    </p>
+    <p>
+      <strong>Standard</strong> is the general-purpose option &mdash; geo-redundant, survives disk deletion, and the only type a schedule will produce. <strong>Archive</strong> is the same thing optimised for cold storage: <em>if you require snapshot retention for many months or years and rarely need to access snapshots, consider using archive snapshots instead of standard snapshots.</em> One operational detail worth knowing before you mix them: <em>each snapshot type is stored in separate incremental snapshot chains, and archive snapshots are listed separately in the Google Cloud console.</em> So moving between types starts a new chain rather than continuing one.
+    </p>
+    <p>
+      <strong>Instant</strong> is the local, fast, fragile one, and it has a type restriction that lands directly on #123: <em>you can't create instant snapshots of Hyperdisk ML or Hyperdisk Throughput volumes.</em>
+    </p>
+    <p>
+      Deletion asymmetry is worth noting too. Standard snapshots have a recycle bin in preview; archive does not, and the warning is unambiguous: <em>deleting an archive snapshot is irreversible. You can't recover deleted archive snapshots.</em> The cheapest long-term storage is also the one with no undo.
+    </p>
+
+    <h3>Snapshots are global resources, and that is the security story</h3>
+    <p>
+      Start with the mechanism, because the risk follows from it mechanically. <em>By default, snapshots are global resources. This means that when you use a snapshot to create a new disk, the new disk can be in any project or region, regardless of where the source snapshot is stored.</em>
+    </p>
+    <p>
+      Now combine that with how you read a snapshot &mdash; by restoring it into a new disk &mdash; and the permission model becomes alarming. <em>To prevent unintended privilege escalation, ensure that you only grant snapshot-related Identity and Access Management (IAM) permissions to principals that you trust to read and restore snapshot or instant snapshot data.</em> The two permissions are <code>compute.snapshots.useReadOnly</code> and <code>compute.instantSnapshots.useReadOnly</code>.
+    </p>
+    <p>
+      Both are named as though they only permit looking. What they actually permit is this: <em>any principal that has one of the preceding permissions can restore data from snapshots or instant snapshots in your project to a project that they control, including a project that is in a different organization.</em> Google does not leave the implication to the reader: <em>if a bad actor were to obtain a snapshot IAM role in your project, they could restore the snapshot in their personal project and access the data contained in the snapshot.</em>
+    </p>
+    <p>
+      That is a complete data-exfiltration path that requires no write permission on anything you own, no network egress from your VPC, and nothing that looks like data movement in your project. It is the single most consequential sentence in this post, and it sits in a best-practices page rather than a security one.
+    </p>
+    <p>
+      The control exists and is new. <em>Setting a regional scope ensures that all snapshot data and the metadata necessary to use the snapshot are co-located within the scoped region</em>, against the default where <em>globally scoped snapshots can be created and restored in any region without restriction</em> and <em>users with the necessary IAM permissions can create and restore data in any region.</em> Regional scoping is still Preview, which means the mitigation available today is mostly the IAM audit.
+    </p>
+
+    <h3>Application consistency, and the Hyperdisk gap</h3>
+    <p>
+      Crash consistency is the default and it is free. Application consistency requires work, and how much depends on the disk type &mdash; which is where #123's recommendation collides with this post.
+    </p>
+    <p>
+      <em>Hyperdisk volumes don't support guest-flush or the Volume Shadow Copy Service (VSS). To create application consistent snapshots for Hyperdisk volumes, you must manually pause the application before you create the snapshot.</em> So the disk Google recommends for most workloads is the one with no automated route to an application-consistent snapshot. Persistent Disk has both mechanisms; Hyperdisk has neither.
+    </p>
+    <p>
+      The manual procedure is documented and more demanding than a pause: <em>you must freeze all of the file systems on each disk and complete all of the snapshots for those disks before you resume your apps. You don't need to stop your VMs.</em> And there is a specific, easily-missed signal for when you may resume: <em>after you manually pause your applications, resume your workloads only after the snapshot resource reaches the UPLOADING status.</em> That state is counterintuitive &mdash; <em>UPLOADING: Snapshot has been created but is not yet saved to Cloud Storage</em> &mdash; so you release the freeze before the snapshot has finished being stored, not after.
+    </p>
+
+    <h3>Rate limits, and when a snapshot is the wrong tool</h3>
+    <p>
+      <em>You can snapshot an individual disk at most 6 times every 60 minutes</em>, and exceeding it fails with <code>RESOURCE_OPERATION_RATE_EXCEEDED</code>. Restores are capped symmetrically: <em>you can create a new zonal Persistent Disk or Hyperdisk from a given snapshot per target zone at most 6 times every 60 minutes.</em> Google's guidance sits well inside that &mdash; <em>as a best practice, take a snapshot of the disk once per hour. Avoid taking snapshots more often than that.</em>
+    </p>
+    <p>
+      Schedules get an exemption, which is a reason to prefer them beyond convenience: <em>scheduled snapshots have separate frequency considerations and don't contribute to the snapshot frequency limit.</em>
+    </p>
+    <p>
+      And there is a documented anti-pattern: <em>to immediately create a copy of a disk in the same zone for verification or export, use disk clones or instant snapshots instead of standard snapshots.</em> Using a geo-redundant backup as a same-zone copy mechanism is slow in both directions.
+    </p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <p>
+      <em>A snapshot schedule creates standard snapshots, which are geo-redundant disk backups, at specified intervals</em>, and it is the documented best practice. It is also the component with the most behaviour that differs from the obvious reading, so it is worth going through properly.
+    </p>
+    <p>
+      <strong>First, the start time is a window, not a time.</strong> <em>A snapshot schedule begins within the hour of the specified start time. For example, if the scheduled start time is at 12:00, snapshotting starts anytime between 12:00 and 12:59.</em> If you are coordinating a snapshot with an application quiesce or a batch window, you are coordinating against an hour, not a minute.
+    </p>
+    <p>
+      <strong>Second, it is UTC and it still moves.</strong> <em>The schedule uses the UTC time standard. Snapshot schedules are impacted by daylight savings time (DST) shifts. At the beginning and end of DST in the US, you might see the start times of your snapshot schedule jobs move forward or backward by an hour, respectively, regardless of whether your local timezone uses DST.</em> That last clause is the odd one: a UTC schedule shifting on US DST boundaries, for a workload in a region that has never observed DST. Twice a year, the backup moves.
+    </p>
+    <p>
+      <strong>Third, the frequencies do not compose.</strong> <em>You can't combine snapshot frequency options. For example, you can't create a snapshot schedule with both an hourly and a weekly schedule.</em> A common pattern &mdash; frequent short-lived snapshots plus a weekly long-lived one &mdash; needs two schedules, and only one retention policy applies to each. For hourly schedules there is an arithmetic trap too: the interval is <em>an integer between 1 and 23</em>, but <em>when setting the interval, choose a number that evenly divides 24 (1, 2, 3, 4, 6, 8, or 12) so that the snapshot starts at the same time interval every day.</em> Pick 5 and the schedule walks around the clock.
+    </p>
+    <p>
+      <strong>Fourth, and most consequential: auto-deletion has a precondition.</strong> <em>Compute Engine completes the auto-deletion of that snapshot only if you have a newer snapshot of the disk available. If you don't have a newer snapshot available, then Compute Engine continues to retain that snapshot until you create a newer snapshot.</em>
+    </p>
+    <p>
+      Read that as a failure mode rather than a feature. It is protective in the obvious case &mdash; your last backup is never expired out from under you. But it also means a schedule that has silently stopped producing snapshots has also silently stopped expiring old ones, so your cost signal and your backup signal fail in opposite directions at the same moment. Rising snapshot storage with no new snapshots is the shape of a broken schedule.
+    </p>
+    <p>
+      One more interaction, which quietly overrides everything above: <em>by default, if your source disk is deleted, snapshots automatically generated from your snapshot schedule are retained permanently unless you delete them manually, regardless of the original retention policy you set, unless you specify otherwise.</em> Deleting a disk converts its entire scheduled snapshot history into permanent storage unless you set the source disk deletion rule to say otherwise. For an estate that creates and destroys disks routinely, that is a cost line that grows with churn and never shrinks.
+    </p>
+    <p>
+      Two smaller details worth having. The minimum retention is <em>a minimum value of 1 day</em>. And scheduled snapshot names are generated from the disk name, where <em>disk-name-prefix: The name of the source disk. This field can be up to 20 characters</em> &mdash; so long, systematic disk names get truncated in exactly the segment you would use to identify them.
+    </p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>Situation</th>
+            <th>Decision</th>
+            <th>Because</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Anyone holding a snapshot role in your project</strong></td>
+            <td><strong>Audit it as data access, not read access</strong></td>
+            <td><strong>They can restore your data into a project in another organisation.</strong></td>
+          </tr>
+          <tr>
+            <td>Needing to constrain where snapshots can be restored</td>
+            <td>Regionally scoped snapshots</td>
+            <td>Global scope is the default and allows any region.</td>
+          </tr>
+          <tr>
+            <td>Protecting against disk deletion or a zonal outage</td>
+            <td>Standard or archive, never instant</td>
+            <td>Instant snapshots are deleted with the source disk.</td>
+          </tr>
+          <tr>
+            <td>Protecting against user error on a live disk</td>
+            <td>Instant snapshots</td>
+            <td>They have the lowest recovery times.</td>
+          </tr>
+          <tr>
+            <td>Retention for months or years, rarely read</td>
+            <td>Archive snapshots</td>
+            <td>Lower-cost geo-redundant storage for cold data.</td>
+          </tr>
+          <tr>
+            <td>Deleting an archive snapshot</td>
+            <td>Treat as permanent</td>
+            <td>It is documented as irreversible with no recovery.</td>
+          </tr>
+          <tr>
+            <td>Backing up a whole VM</td>
+            <td>Machine image, not snapshots</td>
+            <td>Snapshots are per disk.</td>
+          </tr>
+          <tr>
+            <td>Same-zone copy for verification or export</td>
+            <td>Disk clone or instant snapshot</td>
+            <td>Standard snapshots have longer copy times both ways.</td>
+          </tr>
+          <tr>
+            <td>Application consistency on Hyperdisk</td>
+            <td>Manual freeze, resume at UPLOADING</td>
+            <td>Hyperdisk supports neither guest-flush nor VSS.</td>
+          </tr>
+          <tr>
+            <td>Application consistency on Persistent Disk</td>
+            <td>VSS on Windows, guest-flush scripts on Linux</td>
+            <td>Both mechanisms are supported there.</td>
+          </tr>
+          <tr>
+            <td>Accepting crash consistency</td>
+            <td>Test the restore path, not just the snapshot</td>
+            <td>Recovery likely needs journal replay.</td>
+          </tr>
+          <tr>
+            <td>Any regular backup</td>
+            <td>A schedule rather than scripted calls</td>
+            <td>Schedules are exempt from the frequency limit.</td>
+          </tr>
+          <tr>
+            <td>Needing frequent and long-lived snapshots</td>
+            <td>Two schedules</td>
+            <td>Frequency options cannot be combined.</td>
+          </tr>
+          <tr>
+            <td>Setting an hourly interval</td>
+            <td>Use 1, 2, 3, 4, 6, 8 or 12</td>
+            <td>Anything else does not divide 24 and the time drifts.</td>
+          </tr>
+          <tr>
+            <td>Coordinating a snapshot with a quiesce window</td>
+            <td>Plan for an hour-wide window</td>
+            <td>The schedule starts anywhere inside that hour.</td>
+          </tr>
+          <tr>
+            <td>Creating any schedule</td>
+            <td>Set the retention policy at creation</td>
+            <td>It cannot be applied retroactively.</td>
+          </tr>
+          <tr>
+            <td>Snapshot storage rising with no new snapshots</td>
+            <td>Check whether the schedule has stopped</td>
+            <td>Auto-deletion only runs when a newer snapshot exists.</td>
+          </tr>
+          <tr>
+            <td>Routinely deleting disks</td>
+            <td>Set the source disk deletion rule explicitly</td>
+            <td>By default their scheduled snapshots are kept permanently.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The one to look at today</h3>
+    <p>
+      List every principal in your projects holding <code>compute.snapshots.useReadOnly</code> or <code>compute.instantSnapshots.useReadOnly</code>, directly or through a role, and ask of each one whether you would be comfortable handing them a copy of the disks those snapshots came from &mdash; because that is what the permission grants, and the copy can land outside your organisation. Then, separately, find every snapshot schedule with no retention policy. Those are the two findings in this post that cost money or data rather than clarity.
+    </p>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Five posts into this storage run, the shape of the thing has changed. #120 to #123 were all the same lesson in different clothes: the property that makes a storage product attractive is the property that limits it. This post is not that. Snapshots work more or less as advertised, and the surprises are all in the vocabulary.
+    </p>
+    <p>
+      "Instant snapshot" sounds like a faster snapshot and is really a different product with a different lifetime. "Retention policy" sounds like a statement about your snapshots and is really a statement about your future snapshots. And <code>useReadOnly</code> sounds like permission to look at something, when the only way to look at a snapshot is to make a disk from it, anywhere, in any organisation. None of those are documentation failures &mdash; every one is written down plainly, in the right place. They are naming failures, and naming failures are the kind you only catch by reading the page you assumed you did not need.
+    </p>
+
+    <div class="callout">
+      <strong>Next in this series</strong>
+      <p>#125 takes regional persistent disks &mdash; the synchronous, two-zone option this run has now referenced three times without covering.</p>
+    </div>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official Google Cloud Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official Google Cloud Reference</h2>
+    <ul>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/snapshots" target="_blank" rel="noopener">About archive and standard disk snapshots</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/snapshot-best-practices" target="_blank" rel="noopener">Best practices for Compute Engine disk snapshots</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/about-snapshot-schedules" target="_blank" rel="noopener">About snapshot schedules for disks</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/scheduled-snapshots" target="_blank" rel="noopener">Create snapshot schedules</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/create-snapshots" target="_blank" rel="noopener">Create disk snapshots</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/restore-snapshot" target="_blank" rel="noopener">Restore from a standard snapshot</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/instant-snapshots" target="_blank" rel="noopener">About instant snapshots</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/snapshot-settings" target="_blank" rel="noopener">Snapshot settings</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/manage-snapshots" target="_blank" rel="noopener">Manage disk snapshots</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/set-snapshot-scope" target="_blank" rel="noopener">Set the snapshot scope</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/data-protection" target="_blank" rel="noopener">Data protection options</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/configure-recycle-bin" target="_blank" rel="noopener">Configure the recycle bin</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">GCP</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">GCP Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/azure-architecture-scale-in-policies-and-instance-protection/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">Azure Architecture Series #123 — Scale-In Policies and Instance Protection</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/gcp-architecture-snapshots-and-snapshot-schedules/';
+      this.page.identifier = 'gcp-architecture-snapshots-and-snapshot-schedules';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=bd5062d7"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>
