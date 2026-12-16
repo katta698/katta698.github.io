@@ -245,6 +245,39 @@ function turnBody(f,phase){
 }
 
 let request,epoch,width;
+const viewport=window.visualViewport;
+let pinching=false, zoomed=false, settleTimer, pausedAt=null, resumeDraw;
+function updateZoom(){
+ const next=pinching || (viewport?.scale ?? 1)>1.01;
+ if(!next && !zoomed)return;
+ clearTimeout(settleTimer);
+ if(!zoomed){
+   document.documentElement.classList.add('card-zoom');
+   zoomed=true;
+ }
+ if(resumeDraw && motion.matches && pausedAt===null){
+   pausedAt=performance.now();
+   cancelAnimationFrame(request);
+ }
+ if(!pinching) settleTimer=setTimeout(()=>{
+   zoomed=(viewport?.scale ?? 1)>1.01;
+   document.documentElement.classList.toggle('card-zoom',zoomed);
+   if(pausedAt!==null){
+     epoch+=performance.now()-pausedAt;
+     pausedAt=null;
+     if(motion.matches)request=requestAnimationFrame(resumeDraw);
+   }
+ },180);
+}
+function touchCount(event){
+ const multi=event.touches.length>1;
+ if(multi!==pinching){pinching=multi;updateZoom()}
+}
+for(const name of ['touchstart','touchend','touchcancel']){
+ document.addEventListener(name,touchCount,{passive:true});
+}
+viewport?.addEventListener('resize',updateZoom,{passive:true});
+updateZoom();
 function begin(){
  cancelAnimationFrame(request);
  width=road.clientWidth;
@@ -262,7 +295,15 @@ function begin(){
  const duration=segments[0][3];
  const period=segments.reduce((n,row)=>n+row[2]+row[3],0);
  epoch=performance.now();
+ pausedAt=null;
+ resumeDraw=draw;
+ let lastPaint=-Infinity;
  function draw(now){
+  if(zoomed && now-lastPaint<1000/30-1){
+    if(motion.matches)request=requestAnimationFrame(draw);
+    return;
+  }
+  lastPaint=now;
   const arrival=closeup==='pivot'?duration+segments[1][3]+segments[0][2]:closeup==='gcp'?period-segments[3][2]:closeup==='nod'?duration:1;
   let t=motion.matches?((now-epoch)/1000+arrival-1)%period:duration+1.45;
   for(const [from,to,wait,duration] of segments){
@@ -307,6 +348,7 @@ function begin(){
   if(motion.matches)request=requestAnimationFrame(draw);
  }
  draw(epoch);
+ if(zoomed)updateZoom();
 }
 if(!art){sheet.src='/wednesday/traveler.png';arms.src='/wednesday/arms.png';}
 Promise.all([...(art?[atlas.decode()]:[sheet.decode(),arms.decode(),turnSheet.decode()]),botSheet.decode(),rear.decode()]).then(()=>{
