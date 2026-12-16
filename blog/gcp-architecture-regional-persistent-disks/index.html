@@ -1,0 +1,679 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>GCP Architecture Series #125 — Regional Persistent Disks | Jayanth Katta Blog</title>
+<meta name="description" content="A regional persistent disk is sold as zero data loss across two zones, and for as long as both replicas are healthy that is exactly what it is. The difficulty is the state in between: when one replica falls behind — which Google triggers on mere slowness, not only on outage — the disk keeps accepting writes, acknowledges them from a single replica, and the documentation states plainly that RPO and RTO are undefined for the duration. The resync is fully automated, so nothing necessarily tells you it happened."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="Regional Persistent Disks"/>
+<meta property="og:description" content="A regional persistent disk is sold as zero data loss across two zones, and for as long as both replicas are healthy that is exactly what it is. The difficulty is the state in between: when one replica falls behind — which Google triggers on mere slowness, not only on outage — the disk keeps accepting writes, acknowledges them from a single replica, and the documentation states plainly that RPO and RTO are undefined for the duration. The resync is fully automated, so nothing necessarily tells you it happened."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/gcp-architecture-regional-persistent-disks/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="Regional Persistent Disks"/>
+<meta name="twitter:description" content="A regional persistent disk is sold as zero data loss across two zones, and for as long as both replicas are healthy that is exactly what it is. The difficulty is the state in between: when one replica falls behind — which Google triggers on mere slowness, not only on outage — the disk keeps accepting writes, acknowledges them from a single replica, and the documentation states plainly that RPO and RTO are undefined for the duration. The resync is fully automated, so nothing necessarily tells you it happened."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/gcp-architecture-regional-persistent-disks/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/brand-mark-96.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=7bb683fb"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=bd5062d7" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=bd5062d7">
+<script src="/blog/assets/site-footer.js?v=bd5062d7" data-site-footer defer></script>
+<script type="application/ld+json" id="blog-schema">{"@context":"https://schema.org","@graph":[{"@type":"BlogPosting","headline":"GCP Architecture Series #125 — Regional Persistent Disks","url":"https://jayanthkatta.com/blog/gcp-architecture-regional-persistent-disks/","mainEntityOfPage":"https://jayanthkatta.com/blog/gcp-architecture-regional-persistent-disks/","datePublished":"2026-12-16","author":{"@type":"Person","name":"Jayanth Katta","url":"https://jayanthkatta.com/"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://jayanthkatta.com/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://jayanthkatta.com/blog/"},{"@type":"ListItem","position":3,"name":"GCP Architecture Series #125 — Regional Persistent Disks","item":"https://jayanthkatta.com/blog/gcp-architecture-regional-persistent-disks/"}]}]}</script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>GCP Architecture Series #125 — Regional Persistent Disks…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">GCP</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">GCP Architecture Series</span></div>
+      <h1>GCP Architecture Series #125 — Regional Persistent Disks</h1>
+      <p class="post-description">A regional persistent disk is sold as zero data loss across two zones, and for as long as both replicas are healthy that is exactly what it is. The difficulty is the state in between: when one replica falls behind — which Google triggers on mere slowness, not only on outage — the disk keeps accepting writes, acknowledges them from a single replica, and the documentation states plainly that RPO and RTO are undefined for the duration. The resync is fully automated, so nothing necessarily tells you it happened.</p>
+      <div class="post-info">
+        <span>Dec 16, 2026</span>
+        <span class="post-info-dot"></span>
+        <span>14 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 16 December 2026.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="gcp-architecture-regional-persistent-disks" data-topics="GCP,Architecture,GCP Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official Google Cloud Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      This run has pointed at regional disks three times without covering them &mdash; in #122 for their write asymmetry, in #123 as Hyperdisk Balanced High Availability, and in #124 as the thing snapshots are not. Here they are properly. <em>Regional Persistent Disk and Hyperdisk Balanced High Availability synchronously replicate data between two zones in the same region and ensure HA for disk data for up to one zonal failure</em>, and they are <em>designed for workloads that require a lower Recovery Point Objective (RPO) and Recovery Time Objective (RTO).</em>
+    </p>
+    <p>
+      The guarantee is best understood as an acknowledgement rule rather than a number: <em>a write is acknowledged back to a compute instance when it is durably persisted in both replicas.</em> That is what zero data loss means here, mechanically. Your application's <code>fsync</code> does not return until two zones have the bytes.
+    </p>
+    <p>
+      One structural point to absorb early, because it constrains designs: <em>primary zone is the same zone where the compute instance that you attach the disk to is located. Secondary zone is an alternate zone of your choice within the same region.</em> You do not choose the primary. The instance chooses it for you.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">1</div>
+        <strong>"We lost data on a disk that is supposed to have zero RPO"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>
+          Then the disk was almost certainly degraded at the time, and that is a documented state with documented consequences. <em>If replication to one zone fails or is very slow for a while, the disk replication status switches to degraded. In this mode, write is acknowledged after it is durably persisted in one replica.</em>
+        </p>
+        <p>
+          Note the trigger. Not an outage &mdash; <em>very slow for a while</em>. The failure list confirms it: <em>zonal failures can happen in either the primary or secondary zone due to one of the following reasons: there is a zonal outage. The replica experiences excessive slowness in write operations.</em> And then the sentence that should govern the whole design: <em>RPO and RTO are undefined while a device is in a degraded state.</em>
+        </p>
+        <span class="fix-label">Correct approach</span>
+        <p>
+          Treat degraded as an incident rather than a transient, and back the disk up independently. Google's own mitigation is not a configuration setting: <em>to minimize data and availability loss in the event of a failure of a disk operating in a degraded state, we recommend that you back up your regional disks regularly using standard snapshots.</em> A regional disk does not remove the need for #124.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">2</div>
+        <strong>"The zone went down and nothing failed over"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>
+          Nothing was going to. Failover is an action you take: <em>failover the disk by force-attaching to a VM in the healthy secondary zone.</em> The disk survives a zonal failure; the workload does not move itself.
+        </p>
+        <p>
+          The asymmetry is worth learning as a pair. Lose the secondary zone instead and the correct response is nothing at all: <em>no action needed. Compute Engine brings the unhealthy replica in the secondary zone back into sync after it is available again.</em> Same product, same class of event, opposite runbook depending on which zone failed.
+        </p>
+        <span class="fix-label">Correct approach</span>
+        <p>
+          Write and rehearse the force-attach, and know its exclusion before you depend on it: <em>you can't use force-attach operations on disks that are in multi-writer mode.</em> If your HA design uses multi-writer, the regional disk failover path is not available to it.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">3</div>
+        <strong>"We put the database on a regional disk, so we are covered"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>
+          Only if the thing on top of it can survive being stopped mid-write. <em>If the application, the file system, or the operating system are not crash tolerant, then using regional Persistent Disk or Hyperdisk Balanced High Availability disks, or even zonal disk snapshots, might not be an option.</em>
+        </p>
+        <p>
+          The definition is precise: <em>crash tolerance is defined as the ability to recover from an abrupt termination without losing or corrupting data that was already committed to a disk prior to the crash.</em> And the conclusion is stated for you: <em>using regional disks or snapshots is not sufficient to protect from and mitigate against failures and corruptions. Your application, file system, and possibly other software components must be crash consistent or use some sort of quiescing.</em>
+        </p>
+        <span class="fix-label">Correct approach</span>
+        <p>
+          Establish crash tolerance as a property of the stack before buying the disk. A force-attach into another zone is, from the application's point of view, exactly the abrupt termination in that definition.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <p>
+      Two replicas, three states each, and one state where the promise lapses.
+    </p>
+
+    <figure class="screenshot">
+      <img src="/blog/assets/diagrams/gcp-125-regional-persistent-disks.svg" alt="Diagram: Regional Persistent Disk on Compute Engine; Regional Persistent Disk and Hyperdisk Balanced High Availability synchronously replicate data between two zones in one region and ensure high availability for up to one zonal failure, designed for workloads needing a low recovery point and recovery time objective, where the guarantee rests on a write being acknowledged only once it is durably persisted in both replicas, and where the primary zone is fixed as the zone of the attached instance while only the secondary zone is chosen; the central catch is that if replication to one zone fails or is merely very slow for a while the disk switches to a degraded state in which a write is acknowledged after persisting in just one replica, and in that state the recovery point and recovery time objectives are documented as undefined, with real exposure because if the surviving replica's zone then fails permanently any data written while degraded is permanently lost, and because the resynchronisation is fully automated nothing necessarily alerts an operator, so Google's mitigation is not a setting but a recommendation to back the disk up regularly with standard snapshots; failover is a manual action in only one direction, since losing the primary zone requires force-attaching the disk to a virtual machine in the healthy secondary zone while losing the secondary zone requires no action because Compute Engine resynchronises it automatically, and losing both leaves the disk unavailable so that recovery depends on an existing standard snapshot, with force-attach additionally unavailable on disks in multi-writer mode; the last-resort recovery path is a replica recovery checkpoint representing the most recent crash-consistent point in time of a fully replicated disk, refreshed approximately every fifteen minutes and usable only once the disk is already degraded, which means the fallback behind a zero recovery point objective is itself a recovery point objective of up to a quarter of an hour; preconditions many teams never check include crash tolerance, since a regional disk may not be an option at all where the application, file system or operating system cannot recover from abrupt termination without losing or corrupting committed data, alongside narrow platform support limited to E2, N1, N2 and N2D instances, a requirement of at least sixty-four virtual CPUs to reach published limits, a two hundred gibibyte minimum for regional standard disks, and unavailability in AI zones; and on cost, regional disks are double the price per byte of zonal disks because of the second replica although cross-zone networking between replicas is free, reads are unaffected while per-instance write throughput drops substantially against zonal equivalents, which is why the documentation positions regional disks as an option where write performance matters less than cross-zone redundancy, with recovery taking only seconds to force-attach to a standby instance and host costs reducible by starting that secondary instance only on demand" />
+      <figcaption>The states, the degraded window, and the one-directional failover.</figcaption>
+    </figure>
+
+    <h3>Two state machines, not one</h3>
+    <p>
+      Each replica has its own state. <em>Synced: the replica is available, synchronously receives all the writes performed to the disk, and is up to date with all the data on the disk.</em> <em>Catching up: the replica is available but is still catching up with the data on the disk from the other replica.</em> <em>Out of sync: the replica is temporarily unavailable and out of sync with the data on the disk.</em>
+    </p>
+    <p>
+      The disk then has a state derived from both. <em>Fully replicated: replicas in both zones are available and are synced with the latest disk data.</em> Catching up, where one replica is behind but available. And <em>degraded: one of the zonal replicas has a status of out of sync due to a failure or an outage.</em>
+    </p>
+    <p>
+      What matters operationally is that the two non-healthy disk states share one property: <em>if the disk replication status is catching up or degraded, then one of the zonal replicas is not updated with all the data. Any outage during this time in the zone of the healthy replica results in an unavailability of the disk until the healthy replica zone is restored.</em> You are, for that window, running on one zone with the cost structure of two.
+    </p>
+    <p>
+      Google's recommended response to catching-up is patience: <em>Google recommends that you wait for the affected zonal replica to catch up with the data on the disk, at which point its status changes to Synced.</em> But with an escalation path if it drags: <em>if the regional disk has a status of catching up or degraded for a prolonged period of time and does not meet your organization's RPO requirements, we recommend that you take snapshots of the primary replica.</em> Restoring one gets you back to clean &mdash; <em>your new disk also starts in a fully replicated state with healthy data replication.</em>
+    </p>
+
+    <h3>Why the degraded window is hard to notice</h3>
+    <p>
+      The healing is a feature, and it is also the reason the exposure is invisible. <em>If and when Compute Engine detects that replication can be resumed, data that was written to one replica after the other replica entered the degraded state is synced to both zones and the disk returns to a fully replicated state. This transition is fully automated.</em>
+    </p>
+    <p>
+      So in the common case the sequence is: one zone slows, the disk silently drops to single-replica acknowledgement, the slowness clears, the replicas resync, and the disk returns to fully replicated &mdash; with no operator involvement and no incident. The guarantee lapsed and was restored, and unless something was watching the replica state, the only record is in metrics.
+    </p>
+    <p>
+      That is fine until the window and a real failure coincide, which is exactly when you are relying on the product: <em>if the zonal outage or replica failure is permanent, then any data written to the healthy replica while the disk was degraded is permanently lost.</em>
+    </p>
+
+    <h3>The last resort has its own RPO</h3>
+    <p>
+      There is a recovery path for the worst case, and it is worth knowing the number attached to it. <em>A replica recovery checkpoint is a disk attribute that represents the most recent crash-consistent point in time of a fully replicated disk</em>, and <em>when a disk is fully replicated, Compute Engine keeps refreshing its checkpoint approximately every 15 minutes to ensure that the checkpoint remains updated.</em>
+    </p>
+    <p>
+      It unlocks only once things have already gone wrong: <em>when the disk replication status is degraded, Compute Engine lets you create a standard snapshot from the replica recovery checkpoint of that disk.</em> The scenario it exists for is the genuinely bad one &mdash; <em>the zonal replica that is synced with the latest disk data can also fail before the out-of-sync replica catches up. You won't be able to force-attach your disk to compute instances in either zone.</em> At that point, <em>if you don't have any existing standard snapshots available for your disk, you might still be able to recover your disk data from the incomplete replica by using a standard snapshot created from the replica recovery checkpoint.</em>
+    </p>
+    <p>
+      Read the whole chain and the shape is clear. Healthy: RPO zero. Degraded: RPO undefined. Both replicas lost: RPO up to roughly fifteen minutes, via the checkpoint, assuming you have no snapshot &mdash; and Google's preference in that case is still <em>Google recommends that you use an existing standard snapshot and create a new disk to recover your data.</em> The zero is real, and it is the best case of three.
+    </p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <p>
+      Regional Persistent Disk is an older feature than most of what this run has covered, and the supported platform shows it. <em>Regional Persistent Disk are supported on only E2, N1, N2, and N2D instances.</em> Nothing in the C, M, H, Z or accelerator families. If your workload is on anything current, the synchronous two-zone option is Hyperdisk Balanced High Availability, not this.
+    </p>
+    <p>
+      Reaching the published performance needs scale: <em>achieving the stated limits requires a compute instance with at least 64 vCPUs and an N2 machine type or an N1 machine type running on the Intel Skylake or newer CPU.</em> And there is a hard exclusion worth catching early in any AI-adjacent design: <em>you can't create regional disks in AI zones.</em>
+    </p>
+    <p>
+      Sizing is one-way and has a floor. <em>The minimum size of a regional Standard Persistent Disk is 200 GiB</em>, and <em>you can only increase the size of a regional Persistent Disk or Hyperdisk Balanced High Availability volume; you can't decrease its size.</em> Read-only sharing is capped too: <em>when using read-only mode, you can attach a regional Balanced Persistent Disk to a maximum of 10 VM instances.</em>
+    </p>
+    <p>
+      Creation is rate-limited in a way that matters for recovery drills: <em>when you create a regional disk from an image, you can create one disk within a project every 5 minutes. You can issue up to 5 requests at once but you can't create more than 5 disks within a 25-minute period.</em> And a cloned regional disk is usable before it is safe: <em>after creation, you can use the regional disk clone within 3 minutes, on average. However, you might need to wait for tens of minutes before the disk reaches a fully replicated state and the recovery point objective (RPO) is close to zero.</em> A fresh clone is in exactly the window this post is about.
+    </p>
+
+    <h3>What it costs, in two currencies</h3>
+    <p>
+      Money first, and the figure is simple: <em>Regional Persistent Disks and Hyperdisk Balanced High Availability disks are double the cost per byte compared to zonal disks because they are replicated in two zones.</em> With one pleasant omission &mdash; <em>there is no charge for cross zone networking between disk replicas.</em> The replication traffic is free; only the storage doubles.
+    </p>
+    <p>
+      Against the alternative of application-level replication, Google's argument is operational rather than financial: <em>however, using synchronously replicated disks might reduce your maintenance cost because the data is automatically written to two replicas without the requirement of maintaining application replication.</em> And the standby can be cheap: <em>you can reduce host costs even more by starting the secondary VM only on demand during failover rather than maintaining the VM as an active standby VM.</em>
+    </p>
+    <p>
+      The second currency is write throughput, and this is #122's table read from the other side. Per instance, the regional rows run <em>read throughput per instance (MiB/s) 1,200 1,200 1,200 write throughput per instance (MiB/s) 200 600 1,000</em> across Standard, Balanced and SSD. Reads match zonal exactly. Writes do not &mdash; zonal Balanced and SSD both reach 1,200. So regional Balanced halves write throughput and regional SSD loses a sixth, which is the price of acknowledging every write in two zones.
+    </p>
+    <p>
+      Which is why the documentation's own positioning is unusually direct, and worth quoting as a decision rule: <em>Regional Persistent Disk are an option when write performance is less critical than data redundancy across multiple zones.</em> One more asymmetry to note while degraded: <em>read IOPS per instance and read throughput per instance might be lower when the disk is in unreplicated mode.</em> The degraded state costs read performance as well as the guarantee.
+    </p>
+    <p>
+      Finally, the architectural fit this is designed for: <em>Regional Persistent Disk and Hyperdisk Balanced High Availability volumes are designed to work with regional managed instance groups</em> &mdash; which is #127, two posts away, and the component that turns a force-attach into something closer to automatic.
+    </p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>Situation</th>
+            <th>Decision</th>
+            <th>Because</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Relying on a regional disk for zero RPO</strong></td>
+            <td><strong>Alert on replica state, and snapshot anyway</strong></td>
+            <td><strong>RPO and RTO are undefined while the disk is degraded.</strong></td>
+          </tr>
+          <tr>
+            <td>Disk reports degraded</td>
+            <td>Treat as an incident, not a transient</td>
+            <td>Writes are acknowledged from one replica during it.</td>
+          </tr>
+          <tr>
+            <td>Degraded for a prolonged period</td>
+            <td>Snapshot the primary replica</td>
+            <td>Google's documented escalation when RPO is at risk.</td>
+          </tr>
+          <tr>
+            <td>Primary zone fails</td>
+            <td>Force-attach to a VM in the secondary zone</td>
+            <td>Failover is manual; nothing moves the workload.</td>
+          </tr>
+          <tr>
+            <td>Secondary zone fails</td>
+            <td>Do nothing</td>
+            <td>Compute Engine resyncs it automatically.</td>
+          </tr>
+          <tr>
+            <td>HA design uses multi-writer mode</td>
+            <td>Do not plan on force-attach</td>
+            <td>Force-attach is unavailable on multi-writer disks.</td>
+          </tr>
+          <tr>
+            <td>Both replicas unavailable</td>
+            <td>Restore from a standard snapshot</td>
+            <td>That is the documented first recommendation.</td>
+          </tr>
+          <tr>
+            <td>No snapshot and both replicas lost</td>
+            <td>Snapshot from the replica recovery checkpoint</td>
+            <td>Last resort, refreshed about every 15 minutes.</td>
+          </tr>
+          <tr>
+            <td>Application is not crash tolerant</td>
+            <td>A regional disk may not be an option at all</td>
+            <td>Stated explicitly, alongside snapshots.</td>
+          </tr>
+          <tr>
+            <td>Workload on C, M, H, Z or accelerator families</td>
+            <td>Hyperdisk Balanced High Availability instead</td>
+            <td>Regional PD supports only E2, N1, N2 and N2D.</td>
+          </tr>
+          <tr>
+            <td>Needing the published regional limits</td>
+            <td>64 vCPUs or more, N2 or Skylake-or-newer N1</td>
+            <td>That is the stated requirement.</td>
+          </tr>
+          <tr>
+            <td>Write-heavy workload</td>
+            <td>Weigh regional against application replication</td>
+            <td>Regional write throughput is well below zonal.</td>
+          </tr>
+          <tr>
+            <td>Budgeting a regional disk</td>
+            <td>Double the storage, nothing for replication traffic</td>
+            <td>Cross-zone replica networking is not charged.</td>
+          </tr>
+          <tr>
+            <td>Cost-sensitive standby</td>
+            <td>Start the secondary VM only at failover</td>
+            <td>Google documents it as the cheaper pattern.</td>
+          </tr>
+          <tr>
+            <td>Just cloned a regional disk</td>
+            <td>Wait for fully replicated before relying on it</td>
+            <td>Usable in ~3 minutes, fully replicated in tens.</td>
+          </tr>
+          <tr>
+            <td>Rehearsing recovery from images</td>
+            <td>Allow for the creation rate limit</td>
+            <td>Five disks within a 25-minute period, one every 5 minutes.</td>
+          </tr>
+          <tr>
+            <td>Any AI-zone deployment</td>
+            <td>Regional disks are unavailable</td>
+            <td>Explicitly excluded.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The one to look at today</h3>
+    <p>
+      Find out whether anything in your monitoring would tell you that a regional disk had gone degraded, and for how long. That single alert is the difference between a product with an undefined RPO window you never see and one you can reason about. If the answer is nothing, the replica state metric is the gap &mdash; and until it is filled, the honest description of your RPO is "zero, except when it isn't, and we would not know."
+    </p>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      #124 was about vocabulary doing less than it appears to. This one is about a guarantee that is genuinely real and genuinely conditional, with the condition stated in one sentence on a page most people reach only after an incident.
+    </p>
+    <p>
+      I find the automation the most interesting part. The resync being <em>fully automated</em> is unambiguously good engineering: the common case self-heals and nobody is woken. It is also what makes the exposure invisible, because a window that opens and closes without an operator is a window nobody measures. The feature that makes the product pleasant to run is the feature that hides the one thing you would want to know about it. That is not a flaw to fix so much as a reason to instrument &mdash; the state is published, and watching it is the whole of the work.
+    </p>
+
+    <div class="callout">
+      <strong>Next in this series</strong>
+      <p>#126 leaves storage for the component that stamps out instances: instance templates.</p>
+    </div>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official Google Cloud Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official Google Cloud Reference</h2>
+    <ul>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/about-regional-persistent-disk" target="_blank" rel="noopener">About synchronous disk replication</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/repd-failover" target="_blank" rel="noopener">Manage failures for regional disks</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/high-availability-regional-persistent-disk" target="_blank" rel="noopener">Build HA services using synchronously replicated disks</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/monitor-regional-persistent-disk-replica-state" target="_blank" rel="noopener">Monitor the disk replica states</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/design-considerations-for-resilient-workloads-with-regional-persistent-disks" target="_blank" rel="noopener">Design considerations for resilient workloads with regional disks</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/regional-persistent-disk" target="_blank" rel="noopener">Create and manage regional disks</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/persistent-disks" target="_blank" rel="noopener">About Persistent Disk</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/performance" target="_blank" rel="noopener">Persistent Disk performance overview</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-balanced-ha" target="_blank" rel="noopener">About Hyperdisk Balanced High Availability</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks/snapshots" target="_blank" rel="noopener">About archive and standard disk snapshots</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups" target="_blank" rel="noopener">Instance groups</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/disks" target="_blank" rel="noopener">Choose a disk type</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">GCP</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">GCP Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/aws-architecture-spot-service-linked-roles/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">AWS Architecture Series #145 — The role named Spot does not launch anything</span></a><a href="/blog/aws-daily-intelligence-tgw-flow-log-fields/" class="post-nav-link next"><span class="post-nav-dir">Next →</span><span class="post-nav-title">AWS Daily Intelligence #104 — Four new fields, and the format that cannot reach them</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/gcp-architecture-regional-persistent-disks/';
+      this.page.identifier = 'gcp-architecture-regional-persistent-disks';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=bd5062d7"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>
