@@ -369,7 +369,11 @@ FILTER_JS = r"""<script>
   var state = { period: 'upcoming', cloud: 'all', type: 'all', region: 'all' };
 
   function apply() {
-    const days=document.getElementById('ev-days'),q=document.getElementById('ev-find').value.trim().toLowerCase();
+    const days = document.getElementById('ev-days');
+    const query = document.getElementById('ev-find').value.trim().toLowerCase();
+    // Only expand whole queries so city names like Austin still match.
+    const q = ['us', 'usa', 'united states of america'].includes(query.replaceAll('.', ''))
+      ? 'united states' : query;
     days.disabled=state.period==='past';
     const until=new Date(Date.now()+Number(days.value)*86400000).toISOString().slice(0,10);
     var shown = 0, total = 0, awsCount = 0;
@@ -634,7 +638,7 @@ def build():
                       'Upcoming · AWS %d / Azure %d / Google Cloud %d' % tuple(counts),
                       issues=data.get('review', [])))
     body.append('</div>')
-    body.append("""<div class="iq"><div class="row"><label>Find a city or event<input id="ev-find" type="search" placeholder="City, country or event"></label>
+    body.append("""<div class="iq"><div class="row"><label>Find a city, country or event<input id="ev-find" type="search" placeholder="City, country or event"></label>
       <label>Dates<select id="ev-days"><option value="">All dates</option><option value="7">Next 7 days</option><option value="30">Next 30 days</option><option value="90">Next 90 days</option></select></label>
       <button id="ev-save">Save calendar ↓</button></div><small id="ev-help"></small>
       <details><summary>More event directories</summary><p>Browse the organizers’ calendars for other dates and registration.</p>
