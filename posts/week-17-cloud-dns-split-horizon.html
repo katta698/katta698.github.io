@@ -84,10 +84,9 @@ answer to clients inside your own network &mdash; usually so internal traffic
 reaches an internal address instead of leaving and coming back. The name does
 not change; the answer depends on who is asking.</p>
 
-<p>In Google Cloud, the "who is asking" is the VPC. A private zone is attached
-to specific networks, and only VMs in those networks resolve against it. That is
-why this lab needs two VPCs: with one, there is nothing to compare, and the
-override looks like an ordinary DNS change rather than a divergence.</p>
+<p>In Google Cloud the "who is asking" is the VPC, which is why this lab needs
+two of them: with one there is nothing to compare, and the override looks like
+an ordinary DNS change rather than a divergence.</p>
 
 <h3>Why a zone is a whole subtree, not a record</h3>
 
@@ -98,19 +97,10 @@ When Cloud DNS resolves a name it first selects the most specific zone that
 matches, then answers <em>only</em> from that zone. If the name is not in there,
 the answer is <code>NXDOMAIN</code>.</p>
 
-<p>It does not fall back to public DNS. There is no "not found here, let me look
-outside" step. So creating a private zone to override one address silently takes
-responsibility for every other name in the domain, and any name you did not copy
-in disappears for the networks that zone is attached to.</p>
-
-<h3>Peering shares answers, not reachability</h3>
-
-<p>DNS peering and VPC peering sound alike and solve different problems. A DNS
-peering zone lets one VPC borrow another's resolution order, so the consumer can
-receive the private answer. It creates no route and opens no firewall. A VM can
-therefore resolve a name perfectly and still fail to connect to it &mdash; which
-is what happens in Step 4, and is worth seeing once rather than meeting under
-pressure.</p>
+<p>It does not fall back to public DNS &mdash; there is no "not found here, let
+me look outside" step. Overriding one address silently takes responsibility for
+every other name in the domain, and any name you did not copy in disappears for
+the networks that zone is attached to.</p>
 
 <h3>Forwarding, and where the query comes from</h3>
 
@@ -169,7 +159,6 @@ and its response, and no console screen shows that.</p>
 <figure class="screenshot"><img width="816" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/09-split.png" alt="The same lookup returned a private IP on one VM and public IPs on the other."><figcaption>The same lookup returned a private IP on one VM and public IPs on the other.<a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/09-split.png" aria-label="Open full-size figure 9">Full size</a></figcaption></figure>
 <p>The surprise was what happened to <code>www</code>.</p>
 <figure class="screenshot"><img width="816" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/10-missing.png" alt="Three seconds apart, one VM got NXDOMAIN and the other got two addresses."><figcaption>Three seconds apart, one VM got NXDOMAIN and the other got two addresses.<a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/10-missing.png" aria-label="Open full-size figure 10">Full size</a></figcaption></figure>
-<p>My private zone covered <em>every</em> name under <code>example.com</code>. Once Cloud DNS matched that zone it looked there for <code>www</code>, and I had not added it, so the lookup ended there. Cloud DNS did not try public DNS next.</p>
 <h3>Step 3 &mdash; Add the missing record</h3>
 <p>I wanted both names to reach the same VM, so I added an A record for <code>www.example.com.</code> alongside the apex record.</p>
 <figure class="screenshot"><img width="860" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/11-repair.png" alt="Cloud DNS record list for the private zone showing the original apex A record and a new www A record with the same private IP"><figcaption>The new <code>www</code> record beside the original apex record, pointing at the same private IP. A negative answer can still be cached for up to the TTL, which is why the retest matters. <ol class="keys"><li>Original A record</li><li>New www record</li><li>Same private IP</li></ol><a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/11-repair.png" aria-label="Open full-size figure 11">Full size</a></figcaption></figure>
@@ -196,6 +185,11 @@ and its response, and no console screen shows that.</p>
 </div>
 <div class="section" id="validation">
 <h2>Validation and Evidence</h2>
+<p>Each row is the same pair of queries from the same two VMs, changing one
+thing at a time. The consumer is the control: it is never attached to the
+private zone, so any row where it still returns public addresses confirms the
+producer's result is the zone doing its job rather than something ambient.</p>
+
 <div class="table-scroll"><table><thead><tr><th>Test</th><th>Expected</th><th>Actual</th><th>Status</th></tr></thead><tbody>
 <tr><td>Missing www</td><td>Fails inside the zone</td><td>NXDOMAIN</td><td>Passed</td></tr>
 <tr><td>After the fix</td><td>Private IP</td><td>10.217.1.10</td><td>Passed</td></tr>
@@ -257,11 +251,9 @@ anything deployed. I only know it is standing because I ran the same query on
 the days either side, with nothing running: $0.248004, $0.264488, $0.241976.
 Subtracting a baseline is honest only when the baseline has been measured.</p>
 
-<p>And the query must not filter <code>cost &gt; 0</code>. The VMs are charged
-and then fully discounted by two negative rows; that filter would report the
-compute as a cost and drop the rows that cancel it. The full query and SKU
-table are in
-<a href="https://github.com/katta698/GCP-Platform-Engineering-Lab/blob/main/week-17-cloud-dns-split-horizon/docs/evidence/22-cost.txt">the evidence file</a>.</p>
+<p>The <a href="https://github.com/katta698/GCP-Platform-Engineering-Lab/blob/main/week-17-cloud-dns-split-horizon/docs/evidence/22-cost.txt">committed query and SKU table</a>
+carry one more caveat: do not filter <code>cost &gt; 0</code>, or the VMs are
+reported as a cost and the negative rows cancelling them are dropped.</p>
 
 <p>The useful shape of this bill is that <strong>Cloud DNS charges for the zone,
 not for the answer</strong>. Every measurement in this lab was a query, and
@@ -276,6 +268,56 @@ forgets keeps costing money even when nothing resolves against it.</p>
 <p><strong>Root cause.</strong> The private zone covered the whole domain, and I’d added only the record for <code>example.com</code>.</p>
 <p><strong>Resolution.</strong> I added the missing <code>www</code> record. The first successful lookup came 17 seconds later.</p>
 <p><strong>Lesson.</strong> I now check which zone the VM uses before I edit a public record.</p>
+
+<h3>A name that resolved and still would not connect</h3>
+
+<p><strong>Problem.</strong> After adding the peering zone, both VMs returned
+<code>10.217.1.10</code> for <code>www</code>. The consumer still could not open
+a TCP connection to it.</p>
+
+<p><strong>Root cause.</strong> DNS peering shares <em>answers</em>, not
+reachability. The two VPCs were deliberately never peered at the network layer
+and no firewall rule allowed traffic between them, so the consumer learned a
+correct address for a host it had no path to.</p>
+
+<p><strong>Resolution.</strong> None, deliberately &mdash; the lab leaves it
+unreachable, because that is the finding. Fixing it needs VPC peering or a
+route plus a firewall rule, which is a different change from the DNS one.</p>
+
+<p><strong>Lesson.</strong> A successful lookup is evidence about name
+resolution and nothing else. "DNS is working" and "the service is reachable"
+are separate tests, and conflating them sends you looking for a DNS fault that
+is not there.</p>
+
+<h3>A 403 that named nothing</h3>
+
+<p><strong>Problem.</strong> Re-running this week through the pipeline rather
+than by hand, every <code>google_dns_managed_zone</code> was refused:</p>
+
+<pre><code>Error 403: Forbidden, forbidden</code></pre>
+
+<p>The detail field was empty &mdash; no permission named, no principal, no
+resource beyond the one Terraform had supplied.</p>
+
+<p><strong>Root cause.</strong> Two causes in sequence, and the second was the
+interesting one. The CI identity had no Cloud DNS permission at all, which is
+why the week was originally built by hand. Granting the apply identity
+<code>roles/dns.admin</code> fixed the create and then produced a stranger
+failure: the zone was created, and the very next plan died reading it back with
+the same 403. The pipeline runs plans and applies as <strong>two different
+service accounts</strong>, so a capability granted to one half works exactly
+once.</p>
+
+<p><strong>Resolution.</strong> <code>roles/dns.admin</code> for the apply
+identity and <code>roles/dns.reader</code> for the plan identity, mirroring the
+<code>compute.viewer</code> / compute-admin split already in place. After that
+every stage applied and refreshed cleanly.</p>
+
+<p><strong>Lesson.</strong> In a split-identity pipeline, a new capability is
+two grants, not one &mdash; and the failure mode of getting it half right is a
+resource that exists, is owned by Terraform, and cannot be refreshed. That is
+worse than being refused outright, because nothing is wrong until the next
+plan.</p>
 </div>
 <div class="section" id="cleanup">
 <h2>Cleanup and Key Takeaways</h2>
@@ -284,6 +326,8 @@ forgets keeps costing money even when nothing resolves against it.</p>
 <figure class="screenshot"><img width="816" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/20-destroy.png" alt="The new destroy plan covered only the four remaining resources."><figcaption>The new destroy plan covered only the four remaining resources.<a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/20-destroy.png" aria-label="Open full-size figure 20">Full size</a></figcaption></figure>
 <p>Then I checked the console rather than trusting the exit code. A <code>destroy</code> that returns 0 is a claim about Terraform state, not about the cloud, which is the whole reason this figure exists.</p>
 <figure class="screenshot"><img width="846" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/21-empty.png" alt="Cloud DNS zones list after teardown showing an empty table with no filter applied"><figcaption>No zones left, and no filter applied. The filter matters: an empty list under an active filter proves nothing about what remains. <ol class="keys"><li>No filter applied</li><li>No zones left</li></ol><a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/21-empty.png" aria-label="Open full-size figure 21">Full size</a></figcaption></figure>
+<p>The pipeline view of all of it. This week was originally built by hand in Cloud Shell on local state; it has since been re-applied through HCP Terraform with the lab's federated identities, which is what the run history below records.</p>
+<figure class="screenshot"><img width="1000" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/23-hcp-runs.png" alt="HCP Terraform run list for the gcp-week-17 workspace showing Resources 0, a destroy as the current run marked Applied, and 41 runs of which 13 errored"><figcaption>Every run for this workspace. <ol class="keys"><li>Resources 0 &mdash; captured after the destroy; the run history outlives what it built.</li><li>The current run is that destroy, Applied. Terraform reporting success is a claim about its own state file, which is why teardown is also checked against the service and org-wide.</li><li>41 runs, 13 errored. Those failures are the permission finding above, not noise: the CI identity had no Cloud DNS access at all, and the first grant fixed the apply while leaving every later plan unable to read the zone back.</li></ol><a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/23-hcp-runs.png" aria-label="Open full-size figure 23">Full size</a></figcaption></figure>
 <h3>Key takeaways</h3>
 <ul>
 <li>Before adding a private zone, test a second hostname that needs to stay public.</li>
