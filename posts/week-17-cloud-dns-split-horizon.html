@@ -1,0 +1,169 @@
+---
+gcp_privacy_v1: KtmkCNSYBhd0O4Myu7BetWwadO8Jye4UTt9fhZ0o2LAzAyU81l7QVos+0S3Fmb3wRlt7zPttuTRjrYTVPoDziaNVCU3rElozg0rJ+09hqEuHV6mfMdeT2wegpWcXNywZmUCBnHPu9ZtKAwFp0SmxzYGaaDHm30v5zoMM+z9NYNEvLEBpyAyAR+49DusBk4O6rvlUucc7qpo9akQ2U89z64yFOa7/JQVW3UZit8YwY5K8Xd/1Og2JFFHtz5a2DK4QL296M9Il7OPGPcwUEapop2tuNVuhoPCAtr11R1XfOzO4XJSj4S31m7a6/ir8Gqg4yMJUu130SZqZ6omJFcSK4VvSKKnexUe14GePtDQWtNQKtMxuMfVqHD8yKmjov90Ns0apKoyWAcyBgse10+UsKpw9pm9BESFvwsM/5o7zNtSa2exq4Oxu8nAKK87PritsmHIM5FmkyDY99zXXAJmxySS1MWg58ft8IUSftzz/2vk0Vdi5JGA6+B44aoZ1Rdau
+title: 'The DNS record exists. Why is my application getting NXDOMAIN?'
+slug: week-17-cloud-dns-split-horizon
+date: '2026-12-17T12:00:00'
+verified: '2026-12-17'
+verified_claims:
+  - claim: "Cloud DNS returns NXDOMAIN when the selected private zone has no matching name."
+    source: https://docs.cloud.google.com/dns/docs/vpc-name-res-order
+  - claim: "Cloud DNS uses 35.199.192.0/19 as the source range for forwarding to an internal VM."
+    source: https://docs.cloud.google.com/dns/docs/zones/forwarding-zones
+labels: [GCP, Terraform, GCP Weekly Lab]
+---
+<style>.wk17 .table-scroll{overflow:auto}
+.wk17 .toc,.wk17 .toc li,.wk17 .toc a{overflow-wrap:anywhere;white-space:normal}
+@media(max-width:650px){.wk17 .toc ol{columns:1!important}.wk17 .toc{max-width:100%;overflow:auto}.wk17 .section{min-width:0;overflow-wrap:anywhere}}
+/* native widths */.wk17 figure.screenshot img[width="453"]{max-width:453px;margin:auto}.wk17 figure.screenshot img[width="472"]{max-width:472px;margin:auto}.wk17 figure.screenshot img[width="561"]{max-width:561px;margin:auto}.wk17 figure.screenshot img[width="567"]{max-width:567px;margin:auto}.wk17 figure.screenshot img[width="623"]{max-width:623px;margin:auto}.wk17 figure.screenshot img[width="630"]{max-width:630px;margin:auto}.wk17 figure.screenshot img[width="816"]{max-width:816px;margin:auto}.wk17 figure.screenshot img[width="846"]{max-width:846px;margin:auto}.wk17 figure.screenshot img[width="860"]{max-width:860px;margin:auto}/* widths end */
+.wk17 details{margin:12px 0 22px;padding:10px 14px;border-left:3px solid #d29346}
+.wk17 summary{cursor:pointer;font-weight:600;font-size:15px}
+.wk17 figure.screenshot figcaption ol.keys{display:flex;flex-wrap:wrap;gap:6px 16px;list-style:none;counter-reset:badge;margin:0;padding:0}
+.wk17 figure.screenshot figcaption ol.keys li{list-style:none;counter-increment:badge;margin:0;padding:0;font:normal 14px/1.55 system-ui}
+.wk17 ol.keys li:before{content:counter(badge);display:inline-block;text-align:center;background:#ff9900;color:#261800;border-radius:50%;width:20px;line-height:20px;font-size:12px;font-weight:700;margin-right:6px}
+.wk17 .original{display:inline-block;margin:4px 0 0 8px;font-size:12px}
+.wk17 .keys+.original{margin-left:0}
+.wk17 .screenshot img{display:block;margin:auto;max-width:100%;height:auto}
+.wk17 .screenshot{margin:18px auto}
+.wk17 .screenshot figcaption{font-style:normal}
+.wk17 .section h3{line-height:1.35}
+</style>
+<div id="jk-post" class="wk17">
+<div class="post-header">
+<div class="post-eyebrow">GCP Platform Engineering Lab · Week 17 of 58</div>
+<div class="post-title">The DNS record exists. Why is my application getting NXDOMAIN?</div>
+<div class="post-subtitle">I changed one DNS record and lost a different hostname.</div>
+</div>
+<div class="toc">
+<h3>&#128203; In This Post</h3>
+<ol>
+<li><a href="#overview">Lab Overview</a></li>
+<li><a href="#services">Cloud Services and Concepts</a></li>
+<li><a href="#architecture">Architecture and Workflow</a></li>
+<li><a href="#prerequisites">Prerequisites</a></li>
+<li><a href="#implementation">Implementation</a></li>
+<li><a href="#validation">Validation and Evidence</a></li>
+<li><a href="#security-cost">Security and Cost</a></li>
+<li><a href="#troubleshooting">Troubleshooting and Lessons</a></li>
+<li><a href="#cleanup">Cleanup and Key Takeaways</a></li>
+</ol>
+</div>
+<div class="section" id="overview">
+<h2>Lab Overview</h2>
+<p>In <a href="https://jayanthkatta.com/blog/week-16-cloud-nat-egress-control/">Week 16</a>, I tested whether a private VM could reach the internet through Cloud NAT. This week I started one step earlier. Which IP address did the VM get back?</p>
+<p>I wanted <code>example.com</code> to point to a private IP in one VPC. That worked. Then I tried <code>www.example.com</code> from the same VM and got <code>NXDOMAIN</code>.</p>
+<p>From a VM in another VPC, <code>www</code> still worked. The clue was the name of the private zone I’d created.</p>
+<h3>What this means for app teams</h3>
+<p>A private zone for one app can break another app that shares the same domain.</p>
+</div>
+<div class="section" id="services">
+<h2>Cloud Services and Concepts</h2>
+<table><thead><tr><th>Cloud DNS feature</th><th>What I used it for</th></tr></thead><tbody>
+<tr><td>Private zone</td><td>Give one VPC a private answer for example.com.</td></tr>
+<tr><td>Peering</td><td>Share that answer with a second VPC.</td></tr>
+<tr><td>Forwarding</td><td>Send corp.test queries to my own DNS server.</td></tr></tbody></table>
+</div>
+<div class="section" id="architecture">
+<h2>Architecture and Workflow</h2>
+<h3>What I deployed</h3>
+<p>I used two VPCs with one VM each. I called them <strong>producer</strong> and <strong>consumer</strong>.</p>
+<h3>Why two networks?</h3>
+<p>I left the consumer alone at first so I could compare its public answers with the producer’s private ones.</p>
+<figure><img src="/blog/assets/diagrams/week-17-cloud-dns-split-horizon.svg" alt="The consumer queries the producer through DNS peering. The producer forwards corp.test to a DNS process on its own VM."></figure>
+</div>
+<div class="section" id="prerequisites">
+<h2>Prerequisites</h2>
+<ul><li>A lab project with Compute Engine and Cloud DNS enabled</li><li>Cloud Shell with Terraform and IAP access to the private VMs</li></ul>
+</div>
+<div class="section" id="implementation">
+<h2>Implementation</h2>
+<h3>Step 1 — Deploy both VMs and check both names</h3>
+<p>I used Terraform to create the two VMs. Before I changed DNS, I looked up <code>example.com</code> and <code>www.example.com</code> from each VM. Both returned the same two public IPs.</p><details><summary>VM setup and first lookups</summary>
+<figure class="screenshot"><img width="816" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/01-baseline-apply.png" alt="Terraform created eight resources before I added DNS."><figcaption>Terraform created eight resources before I added DNS.<a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/01-baseline-apply.png" aria-label="Open full-size figure 1">Full size</a></figcaption></figure>
+<figure class="screenshot"><img width="860" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/02-private-probes.png" alt="Two VMs · Private IPs · No external IPs"><figcaption><ol class="keys"><li>Two VMs</li><li>Private IPs</li><li>No external IPs</li></ol><a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/02-private-probes.png" aria-label="Open full-size figure 2">Full size</a></figcaption></figure>
+<figure class="screenshot"><img width="816" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/03-baseline.png" alt="Both VMs got the same two public addresses, in a different order."><figcaption>Both VMs got the same two public addresses, in a different order.<a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/03-baseline.png" aria-label="Open full-size figure 3">Full size</a></figcaption></figure>
+</details>
+
+<h3>Step 2 — Add a private zone</h3>
+<p>I created a private zone for <code>example.com.</code> and attached it only to the producer VPC. I added one A record pointing <code>example.com</code> to <code>10.217.1.10</code>.</p><figure class="screenshot"><img width="860" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/08-deployed-zone.png" alt="example.com. · Private zone · Only the apex has an A record · 10.217.1.10"><figcaption><ol class="keys"><li>example.com.</li><li>Private zone</li><li>Only the apex has an A record</li><li>10.217.1.10</li></ol><a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/08-deployed-zone.png" aria-label="Open full-size figure 8">Full size</a></figcaption></figure>
+<details><summary>Zone settings and Terraform output</summary>
+<figure class="screenshot"><img width="567" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/04-zone-form.png" alt="Private zone · Zone name in Google Cloud · DNS suffix · Default private zone"><figcaption><ol class="keys"><li>Private zone</li><li>Zone name in Google Cloud</li><li>DNS suffix</li><li>Default private zone</li></ol><a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/04-zone-form.png" aria-label="Open full-size figure 4">Full size</a></figcaption></figure>
+<figure class="screenshot"><img width="472" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/05-scope.png" alt="Network Hub project · Only wk17-producer selected · Done confirms the selection"><figcaption><ol class="keys"><li>Network Hub project</li><li>Only wk17-producer selected</li><li>Done confirms the selection</li></ol><a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/05-scope.png" aria-label="Open full-size figure 5">Full size</a></figcaption></figure>
+<figure class="screenshot"><img width="561" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/06-private-record.png" alt="Apex record · 30-second TTL · Producer IP"><figcaption><ol class="keys"><li>Apex record</li><li>30-second TTL</li><li>Producer IP</li></ol><a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/06-private-record.png" aria-label="Open full-size figure 6">Full size</a></figcaption></figure>
+<figure class="screenshot"><img width="816" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/07-zone-apply.png" alt="The second apply added one zone and one A record."><figcaption>The second apply added one zone and one A record.<a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/07-zone-apply.png" aria-label="Open full-size figure 7">Full size</a></figcaption></figure>
+</details>
+
+<p>Now the producer got the private IP and the consumer still got the public IPs. That’s split-horizon DNS. The surprise was what happened to <code>www</code>.</p><figure class="screenshot"><img width="816" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/10-missing.png" alt="Three seconds apart, one VM got NXDOMAIN and the other got two addresses."><figcaption>Three seconds apart, one VM got NXDOMAIN and the other got two addresses.<a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/10-missing.png" aria-label="Open full-size figure 10">Full size</a></figcaption></figure>
+
+<p>My private zone covered <em>every</em> name under <code>example.com</code>. Once Cloud DNS matched that zone, it looked there for <code>www</code>. I hadn’t added it, so the lookup ended there. Cloud DNS didn’t try public DNS next.</p>
+<h3>Step 3 — Add the missing record</h3>
+<p>I wanted both names to reach the same VM, so I added an A record for <code>www.example.com.</code> and ran the same query again.</p><figure class="screenshot"><img width="860" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/11-repair.png" alt="Original A record · New www record · Same private IP"><figcaption><ol class="keys"><li>Original A record</li><li>New www record</li><li>Same private IP</li></ol><a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/11-repair.png" aria-label="Open full-size figure 11">Full size</a></figcaption></figure>
+
+<p>The producer returned <code>10.217.1.10</code>. The consumer still returned the public addresses.</p><details><summary>Lookups before and after the fix</summary>
+<figure class="screenshot"><img width="816" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/09-split.png" alt="The same lookup returned a private IP on one VM and public IPs on the other."><figcaption>The same lookup returned a private IP on one VM and public IPs on the other.<a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/09-split.png" aria-label="Open full-size figure 9">Full size</a></figcaption></figure>
+<figure class="screenshot"><img width="816" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/12-retest.png" alt="The first check after the fix returned 10.217.1.10 on the producer."><figcaption>The first check after the fix returned 10.217.1.10 on the producer.<a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/12-retest.png" aria-label="Open full-size figure 12">Full size</a></figcaption></figure>
+</details>
+
+<h3>Step 4 — Share the private answer</h3>
+<p>I created a peering zone in the consumer VPC and selected the producer as its target.</p><figure class="screenshot"><img width="630" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/13-peering.png" alt="Peered suffix · Producer answers the query · Consumer sends it"><figcaption><ol class="keys"><li>Peered suffix</li><li>Producer answers the query</li><li>Consumer sends it</li></ol><a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/13-peering.png" aria-label="Open full-size figure 13">Full size</a></figcaption></figure>
+
+<p>Both VMs now resolved <code>www</code> to the same private IP. Could the consumer connect to it?</p><figure class="screenshot"><img width="816" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/15-connectivity.png" alt="TCP port 53 accepted a local connection. The connection from the other VPC failed."><figcaption>TCP port 53 accepted a local connection. The connection from the other VPC failed.<a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/15-connectivity.png" aria-label="Open full-size figure 15">Full size</a></figcaption></figure>
+
+<p>I’d shared DNS answers, but I hadn’t set up a route or allowed traffic between the VPCs.</p><details><summary>DNS answers after peering</summary>
+<figure class="screenshot"><img width="816" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/14-consumer.png" alt="After peering, both VMs resolved www to 10.217.1.10."><figcaption>After peering, both VMs resolved www to 10.217.1.10.<a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/14-consumer.png" aria-label="Open full-size figure 14">Full size</a></figcaption></figure>
+</details>
+
+<h3>Step 5 — Test forwarding</h3>
+<p>I ran a small DNS server on the producer VM to stand in for a corporate DNS server. I forwarded <code>corp.test</code> queries to it, then removed the firewall rule that allowed Cloud DNS to reach it.</p><figure class="screenshot"><img width="816" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/19-forward-failure.png" alt="The direct lookup still worked during the failure. Forwarding recovered when I restored the rule."><figcaption>The direct lookup still worked during the failure. Forwarding recovered when I restored the rule.<a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/19-forward-failure.png" aria-label="Open full-size figure 19">Full size</a></figcaption></figure>
+
+<p>The server still answered directly. The forwarded query got <code>SERVFAIL</code>. I restored the rule and tested a fresh name to avoid a cached answer. Both lookups worked again.</p><details><summary>Forwarding target, firewall rule and first lookup</summary>
+<figure class="screenshot"><img width="623" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/16-forwarding.png" alt="corp.test. · Standard forwarding source · Private DNS server"><figcaption><ol class="keys"><li>corp.test.</li><li>Standard forwarding source</li><li>Private DNS server</li></ol><a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/16-forwarding.png" aria-label="Open full-size figure 16">Full size</a></figcaption></figure>
+<figure class="screenshot"><img width="453" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/17-firewall.png" alt="Producer VM tag · Cloud DNS source range · TCP and UDP port 53 · Rule enabled"><figcaption><ol class="keys"><li>Producer VM tag</li><li>Cloud DNS source range</li><li>TCP and UDP port 53</li><li>Rule enabled</li></ol><a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/17-firewall.png" aria-label="Open full-size figure 17">Full size</a></figcaption></figure>
+<figure class="screenshot"><img width="816" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/18-forward-ok.png" alt="Both queries reached the test server before I removed the rule."><figcaption>Both queries reached the test server before I removed the rule.<a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/18-forward-ok.png" aria-label="Open full-size figure 18">Full size</a></figcaption></figure>
+</details>
+
+</div>
+<div class="section" id="validation">
+<h2>Validation and Evidence</h2>
+<div class="table-scroll"><table><thead><tr><th>Test</th><th>Expected</th><th>Actual</th><th>Status</th></tr></thead><tbody>
+<tr><td>Missing www</td><td>Fails inside the zone</td><td>NXDOMAIN</td><td>Passed</td></tr>
+<tr><td>After the fix</td><td>Private IP</td><td>10.217.1.10</td><td>Passed</td></tr>
+<tr><td>After peering</td><td>Same IP on both VMs</td><td>10.217.1.10</td><td>Passed</td></tr>
+<tr><td>Forwarding blocked</td><td>Direct lookup still works</td><td>Direct OK, forwarded SERVFAIL</td><td>Passed</td></tr>
+<tr><td>Rule restored</td><td>Both work</td><td>Both returned 10.217.1.10</td><td>Passed</td></tr>
+</tbody></table></div>
+</div>
+<div class="section" id="security-cost">
+<h2>Security and Cost</h2>
+<h3>Security</h3>
+<p>Neither VM had a public IP. I allowed TCP and UDP port 53 from <code>35.199.192.0/19</code>, the Cloud DNS forwarding range, to the producer VM only.</p>
+<h3>Cost</h3>
+<p>I estimated the run at under $0.10. The billing export hasn’t posted the charges yet.</p>
+</div>
+<div class="section" id="troubleshooting">
+<h2>Troubleshooting and Lessons</h2>
+<h3>Why www disappeared</h3>
+<p><strong>Problem.</strong> Only the producer returned <code>NXDOMAIN</code> for <code>www</code>.</p>
+<p><strong>Root cause.</strong> The private zone covered the whole domain, and I’d added only the record for <code>example.com</code>.</p>
+<p><strong>Resolution.</strong> I added the missing <code>www</code> record. The first successful lookup came 17 seconds later.</p>
+<p><strong>Lesson.</strong> I now check which zone the VM uses before I edit a public record.</p>
+</div>
+<div class="section" id="cleanup">
+<h2>Cleanup and Key Takeaways</h2>
+<h3>Cleanup</h3>
+<p>Two DNS API calls failed during teardown. The VMs were gone, but two zones and two VPCs remained. I ran a fresh destroy plan for those four resources, then checked Terraform state and the console. Both were clear.</p><details><summary>Cleanup checks</summary>
+<figure class="screenshot"><img width="816" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/20-destroy.png" alt="The new destroy plan covered only the four remaining resources."><figcaption>The new destroy plan covered only the four remaining resources.<a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/20-destroy.png" aria-label="Open full-size figure 20">Full size</a></figcaption></figure>
+<figure class="screenshot"><img width="846" src="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/21-empty.png" alt="No filter applied · No zones left"><figcaption><ol class="keys"><li>No filter applied</li><li>No zones left</li></ol><a class="original" href="/blog/assets/screenshots/week-17-cloud-dns-split-horizon/21-empty.png" aria-label="Open full-size figure 21">Full size</a></figcaption></figure>
+</details>
+<h3>Key takeaways</h3>
+<ul>
+<li>Before adding a private zone, test a second hostname that needs to stay public.</li>
+<li>After DNS peering, test the connection too. A successful lookup only confirms the address.</li>
+<li>When forwarding fails, query the DNS server directly. That’s how I narrowed the problem down to the firewall rule.</li>
+</ul>
+<h3>References</h3>
+<ul><li><a href="https://docs.cloud.google.com/dns/docs/vpc-name-res-order">Cloud DNS lookup order</a></li>
+<li><a href="https://cloud.google.com/blog/products/networking/cloud-forwarding-peering-and-zones">Google Cloud’s examples of DNS peering and forwarding</a></li></ul>
+
+
+</div>
+</div>
