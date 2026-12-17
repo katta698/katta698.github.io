@@ -187,6 +187,27 @@ def main():
             problems += 1
 
     problems += check_graveyard(bdp, items)
+    # A successful HTML build must also leave usable reader archives.
+    seen, coverage = set(), set()
+    for filename in ("platform-cloud.json", "platform-news.json"):
+        with io.open(os.path.join(ROOT, "data", filename), encoding="utf-8") as stream:
+            archive = json.load(stream)
+        for row in archive["items"]:
+            key = row["platform"], row["title"], row["url"]
+            if (key in seen or not row["url"].startswith("https://")
+                    or row["source"] not in archive["sources"] or not row["title"].strip()):
+                print("FAIL: invalid or duplicate update", key)
+                problems += 1
+            if row["date"]:
+                datetime.date.fromisoformat(row["date"])
+            coverage.add((row["platform"], row["kind"]))
+            seen.add(key)
+    for platform in ("Databricks", "Snowflake", "Microsoft Fabric", "BigQuery", "Amazon Redshift"):
+        for kind in ("Releases", "Customers", "Blogs"):
+            if (platform, kind) not in coverage:
+                print("FAIL: missing platform coverage", platform, kind)
+                problems += 1
+    print("Platform reader: %d distinct records" % len(seen))
 
     if not os.path.exists(DIAGRAM):
         print("\nFAIL: %s is missing and the page links it"

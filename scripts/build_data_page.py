@@ -813,12 +813,9 @@ def build():
     import page_head as ph
     head = ph.set_head_meta(
         head,
-        "The data platform, measured &mdash; ingest, store, transform, "
-        "govern, serve, decide | Jayanth Katta",
-        "Six stages of the data lifecycle, what AWS, Azure and Google Cloud "
-        "actually shipped into each one over a year, what the open-source "
-        "engines released, and what the independent data platforms earn. "
-        "Measured, not described.",
+        "Data engineering updates and database playground | Jayanth Katta",
+        "Track Databricks, Snowflake, Microsoft Fabric, BigQuery and Amazon Redshift. "
+        "Compare architecture choices, run database examples and check support deadlines.",
         "/data/")
     head = head.replace("__JSV__", JS_VERSION)
     head = head.replace("__RESERVE_WIDE__", "0").replace("__RESERVE__", "0")
@@ -859,15 +856,14 @@ def build():
          '<div class="hero-overlay"></div>',
          '<div class="inner">',
          '<p class="eyebrow"><span class="label">Data</span></p>',
-         "<h1>The data platform, measured</h1>",
-         '<p class="lede">I started as a database administrator &mdash; '
-         "Oracle, SQL Server, MariaDB and MongoDB across more than a hundred "
-         "production instances &mdash; then moved to Azure, and then to AWS. "
-         "The clouds changed. The thing underneath them did not: somebody "
-         "still has to get the data in, keep it, make it mean something, and "
-         "answer for it when the number is wrong.</p>",
+         "<h1>Data engineering</h1>",
+         '<p class="lede">Follow platform changes, weigh architecture choices and test queries in your browser.</p>',
          "</div>", "</header>",
          '<main class="dt-wrap">']
+    import data_stream
+    data_stream.build()
+    page = b
+    lab_parts = b = []
     with open(os.path.join(ROOT, "scripts", "database_playground.html"), encoding="utf-8") as lab:
         from verify_database import summary as duck_summary, engine_labels
         with open(os.path.join(ROOT, "scripts", "database_comparisons.html"), encoding="utf-8") as notes:
@@ -882,48 +878,8 @@ def build():
                  .replace("__ENGINE_LABELS__", json.dumps(engine_labels())))
 
 
-    b.append('<p class="dt-sub">Six stages of that work, measured against '
-             "what the three clouds actually shipped over the last %d days. "
-             "Everything with a number refreshes itself; everything that is "
-             "my judgement says so.</p>" % WINDOW_DAYS)
-
-    # checked_at is a real timestamp; generated is a date and is only a
-    # fallback for a store written before that key existed.
-    b.append(ticker(items, STAGES, today,
-                    news.get("checked_at") or news.get("generated") or ""))
-
-    # One finding, before anything else.
-    #
-    # Reported as the page being overwhelming -- eight sections all the same
-    # size, nothing saying which mattered. A reader arriving at a reference
-    # page needs one thing to carry away; the rest is for the reader who
-    # decided to stay. Generated from the counts rather than written down,
-    # so it cannot quietly stop being true.
-    # Table formats only. Ranking Parquet in here once put a file format
-    # second, which would have had the hero comparing a table format against
-    # the bytes it is stored in.
-    top = sorted(((k, v) for k, v in fmts.items() if v.get("kind") == "table"),
-                 key=lambda x: -x[1]["total"])
-    if top and top[0][1]["total"] > 0:
-        lead, rest = top[0], top[1]
-        b.append('<div class="dt-hero">')
-        b.append('<p class="dt-hero-kick">The finding, from %s announcements '
-                 "across all three clouds</p>" % "{:,}".format(nwin))
-        b.append('<p class="dt-hero-num"><b>%d</b><i>against</i><b>%d</b></p>'
-                 % (lead[1]["total"], rest[1]["total"]))
-        b.append('<p class="dt-hero-say">Mentions of <b>%s</b> against '
-                 "mentions of <b>%s</b>. Two formats solving the same "
-                 "problem &mdash; transactional tables over object storage "
-                 "&mdash; and the argument about which one wins is being "
-                 "settled in the vendors&rsquo; own release notes while "
-                 "everyone else is still having it in meetings.</p>"
-                 % (esc(lead[0]), esc(rest[0])))
-        b.append('<p class="dt-hero-fine">Vendor attention, not installed '
-                 "base. It says what the clouds are building against; it "
-                 "does not say what is running in your warehouse.</p>")
-        b.append("</div>")
-
-    b.append(fold("The six stages", True))
+    stack = b = []
+    b.append(fold("Explore the six stages", True))
     b.append('<p class="dt-note">Every data platform does these six things, '
              "whatever it is called this year and whoever sells it. The bars "
              "are each cloud&rsquo;s share of its <em>own</em> announcements "
@@ -972,24 +928,14 @@ def build():
                         (" and %d more" % more) if more > 0 else ""))
         b.append("</div>")
     b.append("</div>")
-    b.append('<div class="dt-gap"><b>Two of these cells used to read blank '
-             "for the wrong reason.</b> Azure showed nothing under govern or "
-             "decide, and I said so on this page &mdash; but the cause was "
-             "not Azure. Microsoft Purview and Power BI were missing from "
-             "the service catalogue this site tags against, so no "
-             "announcement about either could ever be counted. Both are in "
-             "it now, and both cells carry numbers. The lesson is the one "
-             "worth keeping: an empty cell on a page like this is a claim, "
-             "and the first thing to suspect is the instrument rather than "
-             "the subject. <code>check_data_page.py</code> now refuses a "
-             "mapped service name that could never match anything.</div>")
     b.append("</details>")
+    health = b = []
 
     # THE GRAVEYARD. Everything above counts launches; this counts endings.
     grave = graveyard(items, today, totals)
     told = [c for c, _l in CLOUDS if grave[c]["announced"]]
     quiet = [dict(CLOUDS)[c] for c, _l in CLOUDS if not grave[c]["announced"]]
-    b.append(fold("The graveyard: what each cloud is taking away"))
+    b.append(fold("Cloud retirements and end-of-support notices"))
     b.append('<p class="dt-note">A platform tells you what it values twice '
              "&mdash; once when it ships something, and again when it "
              "switches something off. The six stages above only count the "
@@ -1053,12 +999,13 @@ def build():
     b.append("</details>")
 
 
+    formats = b = []
     ranked = sorted(((k, v) for k, v in fmts.items()
                      if v.get("kind") == "table"), key=lambda x: -x[1]["total"])
     files = sorted(((k, v) for k, v in fmts.items()
                     if v.get("kind") == "file"), key=lambda x: -x[1]["total"])
     peak = max([v["total"] for _, v in ranked] or [0]) or 1
-    b.append(fold("The format question, being answered in public", True))
+    b.append(fold("Which table formats are cloud providers mentioning?"))
     b.append('<p class="dt-note">Iceberg, Delta Lake and Hudi solve the same '
              "problem: transactional tables over object storage, so several "
              "engines can read one copy without trampling each other. Which "
@@ -1089,68 +1036,7 @@ def build():
                  + ".</div>")
     b.append("</details>")
 
-    by_vendor = collections.Counter()
-    rel_counts, blog_counts = collections.Counter(), collections.Counter()
-    latest, kinds = {}, {}
-    for r in rel.get("releases", []):
-        by_vendor[r["vendor"]] += 1
-        kinds[r["vendor"]] = r["kind"]
-        if r["kind"] == "release":
-            rel_counts[r["vendor"]] += 1
-        else:
-            blog_counts[r["vendor"]] += 1
-        if r["date"] > latest.get(r["vendor"], {"date": ""})["date"]:
-            latest[r["vendor"]] = r
-    b.append(fold("What the engines shipped"))
-    b.append('<p class="dt-note">The clouds rent you a platform; these are '
-             "the parts it is built out of. A tagged release is a fact with "
-             "a date, which is why this reads release feeds rather than "
-             "company blogs wherever a project publishes them. Release "
-             "candidates and nightly build tags are excluded &mdash; "
-             "counting those makes a project&rsquo;s cadence a measure of "
-             "how publicly it tests.</p>")
-    b.append('<div class="dt-scroll"><table class="dt-tbl"><thead><tr>'
-             "<th>Project</th><th>Stage</th><th>Releases</th>"
-             "<th>Blog posts</th><th>Most recent</th></tr></thead><tbody>")
-    stage_title = dict((k, t) for k, t, _m, _w, _s in STAGES)
-    # Releases first, then blogs. Sorting on count alone puts MongoDB's
-    # 150 blog posts above Iceberg's 3 tagged releases, which argues the
-    # opposite of what this section says about why releases are read.
-    def rank(item):
-        vendor, n = item
-        return (0 if kinds.get(vendor) == "release" else 1, -n)
-
-    for vendor, n in sorted(by_vendor.items(), key=rank):
-        r = latest[vendor]
-        link = ('<a href="%s" rel="noopener">%s</a>'
-                % (esc(r["url"]), esc(r["title"][:62]))) if r.get("url") \
-            else esc(r["title"][:62])
-        # Releases and blog posts in their own columns. They were counted in
-        # one, which put MongoDB's 150 blog posts above Apache Iceberg's 3
-        # tagged releases under a heading that read "Held" -- comparing a
-        # publishing habit with a shipping cadence. An em dash where a
-        # project publishes no feed of that kind, never a zero: nothing was
-        # measured there.
-        rel_n = rel_counts.get(vendor, 0)
-        blog_n = blog_counts.get(vendor, 0)
-        b.append('<tr><th>%s</th><td>%s</td>'
-                 '<td class="dt-num">%s</td><td class="dt-num">%s</td>'
-                 '<td>%s <span class="dt-tick">&middot; %s</span></td></tr>'
-                 % (esc(vendor), esc(stage_title.get(r["layer"], r["layer"])),
-                    rel_n if rel_n else "&mdash;",
-                    blog_n if blog_n else "&mdash;",
-                    link, esc(r["date"])))
-    b.append("</tbody></table></div>")
-    gaps = rel.get("no_feed") or []
-    if gaps:
-        b.append('<div class="dt-gap"><b>Two names are missing on purpose.'
-                 "</b> " + " ".join("%s &mdash; %s." % (esc(g["vendor"]),
-                                                        esc(g["why"]))
-                                    for g in gaps)
-                 + " They are named rather than dropped, because a vendor "
-                 "absent from a table reads as a vendor doing nothing.</div>")
-    b.append("</details>")
-
+    b = health
     b.append(fold("What the independents earn"))
     b.append('<p class="dt-note">Total company revenue for the most recent '
              "quarter each firm has filed, read from its own 10-Q or 10-K at "
@@ -1186,6 +1072,7 @@ def build():
              "be making its argument by choosing the rows.</div>")
     b.append("</details>")
 
+    b = stack
     b.append(fold("Who does what"))
     b.append('<p class="dt-note">Editorial, and the titles vary by company. '
              "What does not vary is the work, which is why the stages come "
@@ -1196,6 +1083,7 @@ def build():
                  "<br>%s</li>" % (esc(title), stages, what))
     b.append("</ul></details>")
 
+    b = lab_parts
     b.append(fold("Data quality, as checks that can fail"))
     b.append('<p class="dt-note">&ldquo;Ensure data quality&rdquo; is not a '
              "plan. These six are, because each is an assertion a pipeline "
@@ -1219,6 +1107,7 @@ def build():
              "syntax is the one thing your engine will argue with.</p>")
     b.append("</details>")
 
+    b = health
     # ---- the engines that do not need a cloud ------------------------
     #
     # Every other number on this page measures what a vendor said. This is
@@ -1367,7 +1256,8 @@ def build():
     # answers and carries nothing new is working; the project simply has not
     # shipped. A feed that cannot be fetched is a hole in the measurement.
     # Printing both as a blank row would merge them.
-    srcs = rel.get("sources", [])
+    gaps = [g for g in rel.get("no_feed", []) if g["vendor"] != "Snowflake"]
+    srcs = [src for src in rel.get("sources", []) if src.get("vendor") != "Databricks"]
     if srcs:
         QUIET_DAYS = 120
         healthy = quiet = broken = 0
@@ -1397,7 +1287,7 @@ def build():
                         '<td class="dt-num">%s</td><td>%s</td></tr>'
                         % (esc(src.get("vendor", "")), cls, state,
                            src.get("items", 0), note))
-        for g in rel.get("no_feed") or []:
+        for g in gaps:
             rows.append('<tr><th>%s</th><td><span class="dt-down">No feed'
                         '</span></td><td class="dt-num">&mdash;</td>'
                         "<td>%s</td></tr>"
@@ -1407,13 +1297,13 @@ def build():
         b.append(fold("Can you trust this page"))
         b.append('<p class="dt-note">%d feeds behind the engine table: '
                  "<b>%d answering with recent releases</b>, %d answering but "
-                 "quiet for more than %d days, %d failing, and %d vendors "
-                 "with no machine-readable feed at all. A quiet feed and a "
+                 "quiet for more than %d days, %d failing. Vendors "
+                 "without a usable engine feed total %d. A quiet feed and a "
                  "broken one look identical in a count, so they are named "
                  "separately here rather than both arriving as a smaller "
                  "number somewhere above.</p>"
                  % (len(srcs), healthy, quiet, QUIET_DAYS, broken,
-                    len(rel.get("no_feed") or [])))
+                    len(gaps)))
         b.append('<div class="dt-scroll"><table class="dt-tbl"><thead><tr>'
                  "<th>Source</th><th>State</th><th>Held</th><th>What that "
                  "means</th></tr></thead><tbody>")
@@ -1437,7 +1327,7 @@ def build():
          "The three clouds&rsquo; own announcement feeds, held in this "
          "site&rsquo;s store &mdash; {:,} rows in the window".format(nwin),
          "three times a day"),
-        ("What the engines shipped",
+        ("Project feeds in What’s new in data",
          "{} release and blog feeds, {:,} items held".format(
              len(ok), len(rel.get("releases", []))),
          "weekly, Mondays"),
@@ -1464,6 +1354,17 @@ def build():
              "<code>scripts/build_data_page.py</code>.</p>"
              % (cut, today.isoformat()))
     b.append("</details>")
+    b = page
+    with open(os.path.join(ROOT, "scripts", "platform_reader.html"), encoding="utf-8") as reader:
+        b.append(reader.read())
+    b.extend(stack)
+    with open(os.path.join(ROOT, "scripts", "data_decisions.html"), encoding="utf-8") as guide:
+        b.append(guide.read())
+    b.extend(formats)
+    b.append('<h2 class="data-part" id="practice"><small>05</small> Hands-on practice</h2>')
+    b.extend(lab_parts)
+    b.append('<h2 class="data-part" id="health"><small>06</small> Ecosystem health</h2>')
+    b.extend(health)
     b.append("</main>")
 
     doc = (head + "</head>\n<body>\n" + nav + "\n" + "\n".join(b)
