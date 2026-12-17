@@ -2,7 +2,7 @@
 const days=['sun','mon','tue','wed','thu','fri','sat'];
 const query=new URLSearchParams(location.search);
 const selected=query.get('walk') || 'week';
-const day=selected==='week'?days[new Date().getDay()]:selected;
+const day=document.documentElement.dataset.walkDay || (selected==='week'?days[new Date().getDay()]:selected);
 if(!days.includes(day))return;
 // Atlas landmarks: torso centre, crown, neck, hem, arm, trousers, shoe,
 // profile and rear views. Coordinates are in the original 1254px art.
@@ -41,7 +41,7 @@ function dressed(hip,lean){
  ctx.restore();
 }
 
-window.weeklyWalkActive=true;
+
 const sheet=new Image(), arms=new Image();
 const road=document.querySelector('.road');
 const figure=road.querySelector('.jump'), companion=road.querySelector('.f1 .bot');
@@ -351,12 +351,18 @@ function begin(){
  if(zoomed)updateZoom();
 }
 if(!art){sheet.src='/wednesday/traveler.png';arms.src='/wednesday/arms.png';}
-Promise.all([...(art?[atlas.decode()]:[sheet.decode(),arms.decode(),turnSheet.decode()]),botSheet.decode(),rear.decode()]).then(()=>{
+const images=Promise.all([...(art?[atlas.decode()]:[sheet.decode(),arms.decode(),turnSheet.decode()]),botSheet.decode(),rear.decode()]);
+let deadline;
+const timeout=new Promise((_,reject)=>{
+ deadline=setTimeout(()=>reject(new Error('Walk image timeout')),12000);
+});
+window.weeklyWalkReady=Promise.race([images,timeout]).finally(()=>clearTimeout(deadline)).then(()=>{
+ // Render both first frames before replacing either fallback sprite.
+ begin();
  companion.closest('.f1').style.zIndex='7';
  companion.replaceWith(robot);
  figure.style.cssText='position:relative;background:none';
  figure.append(canvas);
- begin();
  motion.addEventListener('change',begin);
  new ResizeObserver(()=>{if(width!==road.clientWidth)begin()}).observe(road);
 });
