@@ -191,6 +191,60 @@ def premature_figures(narrative):
     return offenders
 
 
+# A walkthrough post numbers its figures in the order the reader acts, so inside
+# the build section they must ASCEND. This rule is scoped, because the obvious
+# unscoped version was tried and rejected: run across the archive it flagged 12
+# posts and 11 were fine -- with four or five figures, one captured eighth can
+# legitimately be discussed second.
+#
+# What changed is the shape of the posts. Under console-first (GCP from week 16)
+# the figures ARE the walkthrough: one per choice the reader makes, twenty-odd
+# per week, each tied to the step it belongs to. There, an inversion means the
+# post shows an outcome before the step that produces it.
+#
+# The scope is measured, not declared. Figure counts in the build section across
+# every lab post, 2026-12-17:
+#
+#     0-7 figures ..... 63 posts   (old 4-7 budget; ordering carries no claim)
+#     8+ figures ......  2 posts   (week 16: 12, week 17: 19 -- console-first)
+#
+# Nothing sits between 7 and 12, so the threshold has a five-figure buffer on
+# both sides. An opt-in list was rejected: that is exactly how this file came to
+# examine zero posts for six weeks.
+WALKTHROUGH_MIN_FIGURES = 8
+
+
+def figure_sequence(narrative):
+    """Capture numbers in document order, consecutive duplicates collapsed.
+
+    A figure contributes its number twice -- once for the <img>, once for the
+    "Full size" link to the same file -- so the raw list reads 1,1,2,2 and every
+    comparison against the previous element is a tie. Collapsing runs is what
+    makes an inversion detectable at all.
+    """
+    nums = []
+    for fig in FIGURE.finditer(narrative):
+        m = re.search(r"screenshots/(?:[\w-]+/)?(\d+)", fig.group(0))
+        if m:
+            n = int(m.group(1))
+            if not nums or nums[-1] != n:
+                nums.append(n)
+    return nums
+
+
+def out_of_order_figures(narrative):
+    """[(higher, lower)] where a figure is followed by a lower-numbered one.
+
+    Empty for posts below the walkthrough threshold: there, figure order is a
+    presentation choice and this rule has nothing to say about it.
+    """
+    seq = figure_sequence(narrative)
+    if len(seq) < WALKTHROUGH_MIN_FIGURES:
+        return []
+    return [(seq[i], seq[i + 1]) for i in range(len(seq) - 1)
+            if seq[i + 1] < seq[i]]
+
+
 def _fig(num, extra=""):
     return ('<figure class="screenshot"%s><img src="screenshots/%s-x.png" '
             'alt="a"></figure>' % (extra, num))
@@ -263,6 +317,40 @@ def self_test():
              '<div id="how"><h3>Step 1</h3>' + _fig("07") +
              '<h3>Step 2 &mdash; Deploy via HCP Terraform</h3></div>') != []),
     ]
+    # --- the ascending rule, scoped to walkthrough posts -------------------
+    def _walk(nums):
+        """A build section with len(nums) figures in the given order."""
+        return build_narrative(
+            '<div id="implementation"><h3>Step 1 &mdash; Deploy it</h3>'
+            + "".join(_fig("%02d" % n) for n in nums)
+            + '</div><div id="validation"></div>')
+
+    asc = list(range(1, 10))                    # 9 figures, ascending
+    inv = [1, 2, 3, 8, 4, 5, 6, 7, 9]           # week 17's defect: 08 before 04
+    small = [3, 1, 2]                           # 3 figures, out of order
+
+    cases += [
+        ("rejects an inversion in a walkthrough post",
+         out_of_order_figures(_walk(inv)) == [(8, 4)]),
+        ("accepts an ascending walkthrough",
+         out_of_order_figures(_walk(asc)) == []),
+        # The reason the unscoped version of this rule was rejected: with a
+        # handful of figures, discussion order is not capture order and 11 of
+        # the 12 posts it flagged were fine.
+        ("says nothing about a short post out of order",
+         out_of_order_figures(_walk(small)) == []),
+        ("the threshold is the only thing separating those two",
+         out_of_order_figures(_walk([1, 2, 3, 8, 4, 5, 6])) == []
+         and out_of_order_figures(_walk([1, 2, 3, 8, 4, 5, 6, 7])) != []),
+        # A figure contributes its number twice (img, then "Full size" link).
+        # Without collapsing runs every comparison is a tie and no inversion is
+        # ever visible -- the rule would pass everything.
+        ("collapses the duplicate number each figure emits",
+         figure_sequence(_walk([1, 2, 3])) == [1, 2, 3]),
+        ("counts figures, not the repeats, against the threshold",
+         len(figure_sequence(_walk(asc))) == 9),
+    ]
+
     dead = [l for l, ok in cases if not ok]
     for label, ok in cases:
         print("  [%s] %s" % ("PASS" if ok else "DEAD", label))
@@ -337,19 +425,25 @@ def main():
             continue
         checked += 1
         bad = premature_figures(narrative)
-        if bad:
+        inverted = out_of_order_figures(narrative)
+        if bad or inverted:
             failures.append(name)
             print("  [FAIL] %s" % name)
             for num, alt in bad:
                 print("           figure %s above the deploy step: %s" % (num, alt))
+            for hi, lo in inverted:
+                print("           figure %02d appears before figure %02d - a "
+                      "walkthrough must ascend" % (hi, lo))
         else:
             print("  [ ok ] %s" % name)
 
     print()
     if failures:
-        print("%d post(s) show live state before the step that creates it." % len(failures))
-        print("Move the figure below the deploy step, or -- if the state really")
+        print("%d post(s) show a figure out of place." % len(failures))
+        print("Above the deploy step: move it below, or -- if the state really")
         print("does exist beforehand -- mark it <figure ... data-prereq>.")
+        print("Out of ascending order: a reader meets the figures in the order")
+        print("they are numbered, so renumber or re-place, never both silently.")
         return 1
     if not checked:
         print("0 lab posts checked. That is not a pass - nothing was examined.")
