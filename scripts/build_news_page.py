@@ -867,6 +867,11 @@ a:active,button:active{opacity:.72}
    columns into 360px -- the endpoint column is the one worth reading and it
    is the first thing squeezing would take. */
 .src-h{margin-top:2.4rem}
+.customer-sources{margin-top:1.75rem;border-top:1px solid var(--border);padding-top:1.25rem}
+.customer-sources h3{font-size:1.2rem;margin:0 0 .6rem}
+.customer-sources dt{font-weight:700;margin-top:.85rem}
+.customer-sources dd{margin:.2rem 0 0;font-size:.92rem;line-height:1.65}
+.customer-sources a{color:inherit;text-decoration:underline;text-underline-offset:.18em}
 .src-tbl{width:100%;border-collapse:collapse;font-size:.8rem;min-width:33rem}
 .src-tbl th,.src-tbl td{text-align:left;padding:.45rem .6rem;
   border-bottom:1px solid var(--border);vertical-align:top}
@@ -1020,13 +1025,27 @@ a:active,button:active{opacity:.72}
       <div class="row" id="svcs"></div>
     </details>
   </div>
+  <p id="coverage-note" hidden aria-live="polite"></p>
   <section id="story" hidden aria-live="polite"></section>
   <div id="list" class="list-reserved"></div>
   <button id="more" hidden>Show more</button>
   <p class="note">__NOTE__</p>
   <h2 class="src-h" id="sources">Where this comes from</h2>
-  <p class="note">Every row on this page is read from one of these, and links back to the vendor’s own page for it. Counts are what is held here, not what the vendor has published.</p>
+  <p class="note">The table covers the news feeds indexed here. <a href="#customer-sources">Customer story sources</a> are listed separately below.</p>
   __SOURCES__
+  <section aria-labelledby="customer-sources" class="customer-sources">
+    <h3 id="customer-sources">Customer story sources</h3>
+    <p class="note" id="story-refresh">The archive checks public English-language sources twice a day. Provider directories can omit older stories or publication dates.</p>
+    <dl>
+      <dt>AWS</dt>
+      <dd><a href="https://aws.amazon.com/solutions/case-studies/">AWS Customer Success Stories</a> · We combine the case study cards, customer references and case studies directories.</dd>
+      <dt>Azure</dt>
+      <dd>We search <a href="https://www.microsoft.com/en-us/customers/search?filters=product%3Aazure">Microsoft Customer Stories for Azure</a> and check individual stories for dates. You can also browse <a href="https://azure.microsoft.com/en-us/resources/customer-stories/">Azure customer and partner stories</a>.</dd>
+      <dt>Google Cloud</dt>
+      <dd>We combine the <a href="https://cloud.google.com/customers">Google Cloud customer directory</a> with the <a href="https://cloud.google.com/blog/topics/customers/">customer blog</a> through its <a href="https://cloudblog.withgoogle.com/topics/customers/rss/">RSS feed</a>.</dd>
+    </dl>
+    <p class="note">Choose <b>Customer stories</b> and <b>All time</b> to include undated entries. We group year-only records by year and put unverified dates last.</p>
+  </section>
 </main>
 
 <script>
@@ -1086,7 +1105,7 @@ var order = 'new', year = '', month = '';
 
 function archDir(){ return kind === 'story' ? 'stories' : 'blogs'; }
 
-function archWanted(){
+function archWanted(dir){
   // Only the views that show blogs, and only when the date range reaches
   // back past what the feeds themselves carry.
   if(kind !== 'blog' && kind !== 'all' && kind !== 'story') return [];
@@ -1096,29 +1115,47 @@ function archWanted(){
     // 0 -- and 0 is falsy, so the first version of this fell through to "this
     // year" and fetched 2026 alone. All time asked for everything and got
     // 5,986 of 39,559 posts, with nothing to say it had.
-    from = ARCH_FIRST_BY[archDir()] || ARCH_FIRST;
+    from = ARCH_FIRST_BY[dir] || ARCH_FIRST;
   } else {
     from = parseInt(lo.slice(0, 4), 10) || hi;
   }
-  var floor = ARCH_FIRST_BY[archDir()] || ARCH_FIRST;
+  var floor = ARCH_FIRST_BY[dir] || ARCH_FIRST;
   if(from < floor) from = floor;
   var out = [];
   for(var y = from; y <= hi; y++) out.push(String(y));
+  if(dir === 'stories' && !days) out.push('undated');
   return out;
 }
 
+var missingStories = {};
+function archiveResponse(r){
+  if(!r.ok) throw Error('Archive unavailable');
+  return r.json();
+}
+function archiveError(key){
+  if(key.indexOf('stories:') === 0){
+    missingStories[key] = true;
+    delete ARCH[key]; // Retry on the next filter change.
+  } else ARCH[key] = [];
+}
 function ensureArch(then){
-  var want = archWanted().filter(function(y){ return !(y in ARCH); });
+  var dirs = kind === 'all' ? ['blogs','stories'] : [archDir()];
+  var want = [];
+  dirs.forEach(function(dir){
+    archWanted(dir).forEach(function(y){
+      var key = dir + ':' + y;
+      if(!ARCH[key]) want.push(key);
+    });
+  });
   if(!want.length) return then && then();
   archLoading += want.length; buildPills();
   var left = want.length;
-  want.forEach(function(y){
-    var key = archDir() + ':' + y;
+  want.forEach(function(key){
     ARCH[key] = [];                     // claim it, so it is asked for once
-    fetch('/intelligence/' + archDir() + '/' + y + '.json')
-      .then(function(r){ return r.ok ? r.json() : {items:[]}; })
-      .then(function(d){ ARCH[key] = d.items || []; })
-      .catch(function(){ ARCH[key] = []; })
+    fetch('/intelligence/' + key.replace(':','/') + '.json')
+      .then(archiveResponse)
+      .then(function(d){ delete missingStories[key]; ARCH[key] = d.items || []; })
+      .catch(function(){ archiveError(key); })
       .then(function(){
         archLoading--; if(--left === 0){ buildPills(); then && then(); }
       });
@@ -1132,14 +1169,15 @@ function yearsAvailable(){
 }
 
 function ensureArchYear(y, then){
-  if(!y || (kind !== 'blog' && kind !== 'all')) return then && then();
+  if(kind === 'all') return ensureArch(then);
+  if(!y || (kind !== 'story' && kind !== 'blog' && kind !== 'all')) return then && then();
   var key = archDir() + ':' + y;
   if(ARCH[key] && ARCH[key].length) return then && then();
   archLoading++; buildPills();
   fetch('/intelligence/' + archDir() + '/' + y + '.json')
-    .then(function(r){ return r.ok ? r.json() : {items:[]}; })
-    .then(function(d){ ARCH[key] = d.items || []; })
-    .catch(function(){ ARCH[key] = []; })
+    .then(archiveResponse)
+    .then(function(d){ delete missingStories[key]; ARCH[key] = d.items || []; })
+    .catch(function(){ archiveError(key); })
     .then(function(){ archLoading--; buildPills(); then && then(); });
 }
 
@@ -1148,7 +1186,7 @@ function archRows(){
   var out = [];
   var pre = archDir() + ':';
   for(var k in ARCH)
-    if(ARCH.hasOwnProperty(k) && ARCH[k] && k.indexOf(pre) === 0)
+    if(ARCH.hasOwnProperty(k) && ARCH[k] && (kind === 'all' || k.indexOf(pre) === 0))
       out = out.concat(ARCH[k]);
   return out;
 }
@@ -1201,26 +1239,31 @@ function hasWord(hay, w){
 function qWords(q){ return q.split(/\s+/).filter(Boolean); }
 
 function pool(){
+  if(kind === 'story') return archRows();
   var base = (kind !== 'news' && MORE) ? DATA.concat(MORE) : DATA;
   var a = archRows();
+  if(kind === 'all'){
+    var links = new Set(base.map(function(r){ return r.u; }));
+    a = a.filter(function(r){
+      if(links.has(r.u)) return false;
+      links.add(r.u); return true;
+    });
+  }
   return a.length ? base.concat(a) : base;
 }
 
 function filtered(){
   var lo = cutoff(), q = document.getElementById('q').value.trim().toLowerCase();
   return pool().filter(function(r){
-    if(r.d < lo) return false;
+    if(!r.d && (days || year || month)) return false;
+    if(r.d && r.d < lo && !(kind === 'story' && year)) return false;
     if(year && r.d.slice(0,4) !== year) return false;
     if(month && r.d.slice(5,7) !== month) return false;
     if(kind === 'news'  && r.k !== 'announcement' && r.k !== 'release') return false;
     if(kind === 'blog'  && r.k !== 'blog') return false;
     if(kind === 'sec'   && r.k !== 'security') return false;
     if(kind === 'story' && r.k !== 'story') return false;
-    /* A story carries a YEAR, not a date -- AWS publishes no day for them,
-       and the day in the record is AWS's own sortDate, almost always the
-       1st of January. Answering a month filter with it would put four
-       thousand stories in January that were not published in January. */
-    if(month && r.approx) return false;
+    if(r.approx && (month || (days && !year))) return false;
     if(cloud !== 'all' && r.c !== cloud) return false;
     if(svc && r.s.indexOf(svc) === -1) return false;
     if(q){
@@ -1229,14 +1272,18 @@ function filtered(){
       // -- a-s-s-e-S-S-M-ents. \\b is the right tool here where Python needed a
       // lookbehind: JavaScript counts a hyphen as a non-word character, so
       // \\bssm\\b still finds "amazon-ssm-agent" while refusing "assessments".
-      var hay = r.t + ' ' + r.s.join(' ') + ' ' + (r.st || '');
+      var hay = [r.t, r.s.join(' '), r.st, r.customer, r.industry].join(' ');
       if(!qWords(q).every(function(w){ return hasWord(hay, w); })) return false;
     }
     return true;
   }).sort(function(a, b){
-    // Explicit, because the pool is no longer one pre-sorted list.
-    if(a.d === b.d) return 0;
-    return (a.d < b.d) === (order === 'new') ? 1 : -1;
+    // Keep year-only references together after the dated stories for that year.
+    if(!a.d || !b.d) return !a.d && !b.d ? a.t.localeCompare(b.t) : !a.d ? 1 : -1;
+    var ay = a.d.slice(0,4), by = b.d.slice(0,4);
+    if(ay === by && !!a.approx !== !!b.approx) return a.approx ? 1 : -1;
+    var ad = a.approx ? ay : a.d, bd = b.approx ? by : b.d;
+    if(ad === bd) return a.approx ? a.t.localeCompare(b.t) : 0;
+    return (ad < bd) === (order === 'new') ? 1 : -1;
   });
 }
 
@@ -1249,7 +1296,7 @@ function allMatching(){
     if(cloud !== 'all' && r.c !== cloud) return false;
     if(svc && r.s.indexOf(svc) === -1) return false;
     if(q){
-      var hay = r.t + ' ' + r.s.join(' ') + ' ' + (r.st || '');
+      var hay = [r.t, r.s.join(' '), r.st, r.customer, r.industry].join(' ');
       if(!qWords(q).every(function(w){ return hasWord(hay, w); })) return false;
     }
     return true;
@@ -1263,18 +1310,65 @@ function itemHtml(r){
   if(r.k === 'blog' || r.k === 'security')
     meta.push('<span class="kind">' + esc(r.k === 'blog' ? 'blog post'
                                           : 'security bulletin') + '</span>');
+  if(r.k === 'story' && r.industry) meta.push(esc(r.industry));
   if(r.st) meta.push('<span class="status">' + esc(r.st) + '</span>');
   if(r.s.length) meta.push(esc(r.s.join(' · ')));
   return '<div class="item">'
     + '<span class="chip ' + r.c + '">' + esc(SHORT[r.c] || r.c) + '</span>'
     + '<div class="body">'
-    + '<a class="title" href="' + esc(r.u) + '" target="_blank" rel="noopener">'
-    + esc(r.t) + '</a>'
+    + (r.unavailable ? '<span class="title">' + esc(r.t) + ' · Source unavailable</span>'
+        : '<a class="title" href="' + esc(r.u) + '" target="_blank" rel="noopener">' + esc(r.t) + '</a>')
     + (meta.length ? '<div class="meta">' + meta.join(' &middot; ') + '</div>' : '')
     + '</div></div>';
 }
 
+var storyIndex, storyRequest;
+function archiveAge(index){
+  var stamp = Date.parse(index.generated);
+  if(!Number.isFinite(stamp)) return 'Refresh date unavailable';
+  var overdue = Date.now() - stamp > 36 * 3600000;
+  return (overdue ? 'Refresh overdue · Last successful archive build ' : 'Archive refreshed ')
+    + index.generated.slice(0,16).replace('T',' ') + ' UTC';
+}
+function loadStoryIndex(){
+  if(storyRequest) return;
+  var footer = document.getElementById('story-refresh');
+  storyRequest = fetch('/intelligence/stories/index.json', {cache:'no-cache'}).then(archiveResponse)
+    .then(function(index){
+      storyIndex = index;
+      footer.textContent = archiveAge(index) + '. ' + footer.textContent;
+      storyCoverage();
+    })
+    .catch(function(){
+      footer.textContent = 'Refresh status unavailable. ' + footer.textContent;
+      document.getElementById('coverage-note').textContent = 'Archive coverage unavailable.';
+    });
+}
+function storyCoverage(){
+  var note = document.getElementById('coverage-note');
+  note.hidden = kind !== 'story';
+  var q = document.getElementById('q');
+  if(!q.dataset.original) q.dataset.original = q.placeholder;
+  q.placeholder = note.hidden ? q.dataset.original : 'Search by customer, industry, service or title';
+  if(note.hidden) return;
+  loadStoryIndex();
+  if(!storyIndex || !storyIndex.coverage) return;
+  var info = storyIndex.coverage[cloud];
+  var parts = [info ? NAMES[cloud] + ' · ' + info.count.toLocaleString() + ' indexed' :
+    storyIndex.count.toLocaleString() + ' indexed across three clouds'];
+  if(info){
+    parts.push('Dated coverage ' + info.earliest + ' to ' + info.newest);
+    if(info.undated) parts.push(info.undated.toLocaleString() + ' without a verified date, listed last under All time');
+    if(info.unavailable) parts.push(info.unavailable + ' source pages unavailable');
+    if(info.stale) parts.push('Coverage may be out of date');
+  }
+  parts.push(archiveAge(storyIndex));
+  if(Object.keys(missingStories).length) parts.push('Some years failed to load. Refresh to retry');
+  note.textContent = parts.join(' · ');
+}
+
 function render(){
+  storyCoverage();
   var rows = filtered(), list = document.getElementById('list');
   document.getElementById('count').textContent =
     rows.length + ' ' + (function(){
@@ -1292,18 +1386,8 @@ function render(){
     // misleading for SSM: the records existed but were blog and security, so no
     // date range could ever have reached them.
     list.innerHTML = '<p class="empty">Nothing matches.'
-      + (kind === 'story' && cloud !== 'all' && cloud !== 'aws'
-          /* Not a date problem, and saying "try a wider range" would send a
-             reader hunting for something that is not there. AWS publishes a
-             paginated directory of 4,143 customer stories; Microsoft and
-             Google render theirs in the browser and expose no index, so
-             there is nothing honest to show here. */
-          ? ' Customer stories are AWS only &mdash; ' + NAMES[cloud]
-            + ' publishes no index of theirs that can be read without'
-            + ' a browser driving the page.'
-        : kind === 'story'
-          ? ' Customer stories are dated by year, so they need <b>All time</b>'
-            + ' or a year from the picker.'
+      + (kind === 'story'
+          ? ' Try All time or clear the service and search filters. Year-only stories are excluded from month and recent views.'
         : kind !== 'news'
             ? ' Try a wider date range, or clear the service filter.'
             : ' This view covers announcements and releases only &mdash; try'
@@ -1327,8 +1411,9 @@ function render(){
   var budget = shown, html = '', shownCount = 0, total = rows.length;
   var byDay = [], order = [];
   rows.forEach(function(r){
-    if(!byDay.length || byDay[byDay.length - 1].d !== r.d){
-      byDay.push({ d: r.d, items: [] });
+    var dayKey = r.approx ? r.d.slice(0,4) : r.d || 'undated';
+    if(!byDay.length || byDay[byDay.length - 1].d !== dayKey){
+      byDay.push({ d: dayKey, items: [] });
     }
     byDay[byDay.length - 1].items.push(r);
   });
@@ -1336,7 +1421,7 @@ function render(){
   byDay.forEach(function(group){
     if(budget <= 0 && !collapsedDays[group.d]) return;
     var dt = new Date(group.d + 'T00:00:00');
-    var label = dt.toLocaleDateString('en-GB',
+    var label = group.d === 'undated' ? 'Publication date unverified' : group.d.length === 4 ? group.d + ' · Year only' : dt.toLocaleDateString('en-GB',
       {weekday:'short', day:'numeric', month:'long', year:'numeric'});
     var shut = !!collapsedDays[group.d];
     html += '<button type="button" class="day' + (shut ? ' shut' : '') + '"'
@@ -1482,8 +1567,8 @@ function renderStory(shownRows){
   var q = document.getElementById('q').value.trim();
   /* Only once the view is actually about something. An unfiltered 5,000-row
      page has no story to tell, and a panel there would be decoration. */
-  if(!svc && !q){ box.hidden = true; return; }
-  var rows = allMatching();
+  if(kind === 'story' || (!svc && !q)){ box.hidden = true; return; }
+  var rows = allMatching().filter(function(r){ return r.d && !r.approx; });
   if(rows.length < 2){ box.hidden = true; return; }
   rows.sort(function(a, b){ return a.d < b.d ? 1 : (a.d > b.d ? -1 : 0); });
   var hiddenByDate = rows.length - shownRows.length;
@@ -1744,9 +1829,10 @@ function fromUrl(){
   // view=more is the old spelling and still arrives from saved links; it
   // meant "announcements plus everything else", which is now 'all'.
   var k = p.get('kind');
-  if(k && ['news','blog','sec','all'].indexOf(k) !== -1) kind = k;
+  if(k && ['news','blog','sec','story','all'].indexOf(k) !== -1) kind = k;
   else if(p.get('view') === 'more') kind = 'all';
-  return kind !== 'news';
+  if(kind === 'story' && d === null) days = 0;
+  return kind !== 'news' && kind !== 'story';
 }
 
 function apply(){ shown = 60; buildPills(); render(); toUrl(); }
@@ -1771,21 +1857,12 @@ document.addEventListener('click', function(e){
   var b = e.target.closest('.pill'); if(!b) return;
   if(b.dataset.kind !== undefined){
     var k = b.dataset.kind;
-    /* Widen the window BEFORE anything can return.
-
-       Customer stories carry a year, not a date: every one sits on 1 January,
-       so against the default window the answer is always zero rows and the
-       filter looks broken. Reported from a phone as "0 customer stories".
-
-       This lived after the fetch branch below, which returns on the first
-       click because the records are not loaded yet -- so it only took effect
-       the SECOND time anyone pressed the pill, which is indistinguishable
-       from not working. Only widens, so a deliberate 90 days survives. */
+    // Show historical and year-only references on first selection.
     if(k === 'story' && days !== 0 && days < 366) days = 0;
     // Announcements is the default view and needs nothing extra. The other
     // three live in news-more.json, which is 3.4 MB and is not pushed at a
     // phone until it has been asked for.
-    if(k !== 'news' && !MORE){
+    if(k !== 'news' && k !== 'story' && !MORE){
       if(moreLoading) return;
       kind = k; moreLoading = true; buildPills();
       fetch('/intelligence/news-more.json').then(function(r){return r.json();})
@@ -1829,17 +1906,18 @@ document.addEventListener('change', function(e){
   if(id === 'f-order'){ order = v; apply(); return; }
   if(id === 'f-month'){ month = v; apply(); return; }
   if(id === 'f-when'){
-    if(v.charAt(0) === 'y'){ year = v.slice(1); }
+    if(v.charAt(0) === 'y'){ year = v.slice(1); days = 0; }
     else { year = ''; month = ''; days = parseInt(v.slice(1), 10); }
-    apply(); ensureArchYear(year, function(){ shown = 60; render(); });
+    apply();
+    if(year) ensureArchYear(year, function(){ shown = 60; render(); });
+    else ensureArch(function(){ shown = 60; render(); });
     return;
   }
   if(id === 'f-kind'){
-    // The same widening the pill did, for the same reason: customer stories
-    // carry a year, so no short window can ever match one.
+    if(v === 'story'){ svc = ''; allSvcs = false; }
     if(v === 'story' && !year && days !== 0 && days < 366) days = 0;
     kind = v;
-    if(!MORE && v !== 'news'){
+    if(!MORE && v !== 'news' && v !== 'story'){
       if(moreLoading) return;
       moreLoading = true; buildPills();
       fetch('/intelligence/news-more.json').then(function(r){return r.json();})
@@ -1872,6 +1950,7 @@ document.getElementById('q').addEventListener('input', function(){
 document.getElementById('more').addEventListener('click', function(){
   shown += 120; render(); });
 
+loadStoryIndex();
 fetch('/intelligence/news.json').then(function(r){return r.json();}).then(function(d){
   DATA = d.items || [];
   var wantMore = fromUrl();
@@ -1879,7 +1958,7 @@ fetch('/intelligence/news.json').then(function(r){return r.json();}).then(functi
   // service. Services come and go from the feeds, and a stale link should
   // show the cloud it asked for rather than an empty list with a pill on it.
   if(svc && !DATA.some(function(r){ return r.s.indexOf(svc) !== -1; })){
-    if(!wantMore) svc = '';
+    if(!wantMore && kind !== 'story') svc = '';
   }
   if(wantMore){
     // Restoring the blog and bulletin view means the 1.2 MB record set has to

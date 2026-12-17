@@ -1,36 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Fetch AWS customer stories into intelligence/stories/YYYY.json.
-
-    python scripts/fetch_aws_customer_stories.py
-    python scripts/fetch_aws_customer_stories.py --audit   # probe, write nothing
-
-Reads the same directory API the blog archive uses, with a different
-directoryId, and writes What's New records so the page needs no new reader:
-
-    customer-references   4,313 reported, 4,143 usable
-
-case-studies (197) is NOT read. It carries no date field at all, and this
-page is indexed by date -- see the note on DIRS below.
-
-THE DATE IS A YEAR, AND THE PAGE MUST NOT PRETEND OTHERWISE
------------------------------------------------------------
-These records carry `publishedDate: 2014` and a synthesised
-`sortDate: 2014-01-01`. There is no day. Written into a list sorted by day,
-every story in a year lands on 1 January -- so a reader filtering "January"
-would meet four thousand stories that were not published in January.
-
-So the day is kept as AWS gives it, and `approx: 1` marks the record. The
-page shows the year alone for those, and the month filter excludes them
-rather than answering with a date nobody published.
-
-WHAT IS NOT CARRIED
--------------------
-`industry` and `displayLocation` are real and useful -- Electronics, Gaming,
-Taiwan -- and What's New has nowhere to put them. They are written into the
-record anyway rather than dropped, so a later industry filter needs a page
-change and not another fetch of 4,313 records.
-"""
+"""Build the three-cloud customer archive. Use --audit for read-only checks."""
+import customer_sources as sources
 import argparse
 import collections
 import datetime
@@ -51,12 +22,7 @@ API = "https://aws.amazon.com/api/dirs/items/search?"
 SIZE = 500
 UA = {"User-Agent": "jayanthkatta.com cloud intelligence; contact "
                     "katta.jayant@gmail.com"}
-# customer-references only. case-studies reports 197 records and carries NO
-# date field of any kind -- not publishedDate, not sortDate -- so sorting by
-# sortDate returns totalHits 0 and a naive fetch reports success having read
-# nothing. This page is indexed by date; a record with no date cannot sit in
-# it honestly, and inventing one is worse than leaving it out.
-DIRS = ("customer-references",)
+DIRS = (sources.AWS, "customer-references", "case-studies")
 
 # AWS's own data has one broken year: "Onoko Limited" carries publishedDate
 # 1905 and sortDate 1905-07-06. One record in 4,313, and without a floor it
@@ -66,8 +32,10 @@ YEAR_MIN = 2004
 
 def search(directory, page=0, size=SIZE):
     params = {"item.directoryId": directory, "item.locale": "en_US",
-              "sort_by": "item.additionalFields.sortDate",
+              "sort_by": "item.additionalFields." + ("date" if directory == sources.AWS else "sortDate"),
               "sort_order": "desc", "size": size, "page": page}
+    if directory == "case-studies":
+        del params["sort_by"], params["sort_order"]
     for attempt in range(3):
         try:
             req = Request(API + urlencode(params), headers=UA)
@@ -91,7 +59,7 @@ def text(v):
 
 def record(item):
     f = item.get("item", {}).get("additionalFields", {}) or {}
-    url = (f.get("headlineUrl") or "").split("?")[0].strip()
+    url = sources.link(f.get("headlineUrl") or "")
     name = text(f.get("customer-name"))
     head = text(f.get("headline")) or name
     if not (url and head):
@@ -109,7 +77,7 @@ def record(item):
         "c": "aws",
         "t": head,
         "u": url,
-        "s": [],                       # no service tagging: see the note below
+        "s": [],
         "st": text(f.get("descriptionSummary") or f.get("description")),
         "k": "story",
         # The day is AWS's own synthesis, not a publication date. Marked so
@@ -148,7 +116,7 @@ def main():
     args = ap.parse_args()
     canary()
 
-    rows, totals, seen = [], {}, set()
+    rows, totals, seen, audit = [], {}, set(), {}
     for d in DIRS:
         first = search(d)
         total = first["metadata"]["totalHits"]
@@ -167,18 +135,28 @@ def main():
                                  % (d, p, pages))
             items.extend(more["items"])
             time.sleep(0.4)
+        if len(items) != total:
+            raise ValueError("Incomplete AWS directory: " + d)
         kept = 0
         for it in items:
-            rec = record(it)
+            rec = sources.aws_card(it) if d == sources.AWS else record(it)
+            if not rec:
+                f = it['item']['additionalFields']
+                href = f.get('headlineUrl') or f.get('ctaUrl')
+                if href and f.get('headline'):
+                    rec = sources.story('aws', '', f['headline'], href, f.get('description'),
+                                        industry=text(f.get('Industry')))
             if not rec or rec["u"] in seen:
                 continue
             seen.add(rec["u"])
             rows.append(rec)
             kept += 1
+        audit[d] = dict(reported=total, returned=len(items), added=kept)
         print("  %-20s %5d reported, %5d fetched, %5d kept"
               % (d, total, len(items), kept))
 
-    years = collections.Counter(r["d"][:4] for r in rows)
+    rows, coverage = sources.combine(rows, OUT, audit)
+    years = collections.Counter(r["d"][:4] for r in rows if r["d"])
     print("\n%d story(ies) across %d year(s): %s..%s"
           % (len(rows), len(years), min(years), max(years)))
     ind = collections.Counter(r["industry"] for r in rows if r["industry"])
@@ -196,7 +174,8 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     by_year = collections.defaultdict(list)
     for r in rows:
-        by_year[r["d"][:4]].append(r)
+        by_year[r["d"][:4] or "undated"].append(r)
+    by_year.setdefault("undated", [])
     for y, recs in by_year.items():
         recs.sort(key=lambda r: (r["d"], r["t"]), reverse=True)
         with io.open(os.path.join(OUT, "%s.json" % y), "w",
@@ -204,19 +183,18 @@ def main():
             json.dump({"items": recs}, f, ensure_ascii=False,
                       separators=(",", ":"))
             f.write("\n")
+    undated = by_year.pop("undated", [])
     index = {
+        "undated": len(undated),
         "generated": datetime.datetime.now(datetime.timezone.utc)
                      .strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "source": API + "item.directoryId=" + "|".join(DIRS),
-        "cloud": "aws", "kind": "story",
+        "sources": [API + "item.directoryId=" + d for d in DIRS] + [sources.MS, sources.GOOGLE, sources.directory.DIRECTORY],
+        "coverage": coverage, "kind": "story",
         "count": len(rows),
-        "reported": totals,
+        "reported": totals, "directories": audit,
         "years": sorted(by_year, reverse=True),
         "per_year": {y: len(v) for y, v in by_year.items()},
-        "note": ("AWS publishes a YEAR for these, not a date. The day shown "
-                 "is AWS's own sortDate and every record is marked approx, "
-                 "so the month filter leaves them out rather than claiming "
-                 "a day nobody published."),
+        "note": "Selected stories. Approximate AWS records have only a year.",
     }
     with io.open(os.path.join(OUT, "index.json"), "w",
                  encoding="utf-8", newline="\n") as f:
