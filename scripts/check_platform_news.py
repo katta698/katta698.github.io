@@ -13,6 +13,7 @@ kinds = set()
 for item in archive['items']:
     u = urlsplit(item['url'])
     assert u.scheme == 'https' and u.hostname in {
+        'redis.io','techcommunity.microsoft.com','www.tableau.com','mariadb.org','blogs.oracle.com','wf.fivetran.com','sqlite.org',
         'docs.snowflake.com','investors.snowflake.com','www.databricks.com',
         'docs.databricks.com','medium.com','community.fabric.microsoft.com','www.postgresql.org','github.com'}
     assert item['url'] not in urls and item['title'].strip()

@@ -1310,7 +1310,7 @@ def build():
         b.extend(rows)
         b.append("</tbody></table></div>")
         b.append('<p class="dt-foot">Checked each time the fetcher runs &mdash; '
-                 "weekly, Mondays 06:40 UTC. The cloud announcement feeds "
+                 "daily at 06:40 UTC. The cloud announcement feeds "
                  "behind the six stages are not in this table; they are "
                  "checked separately by <code>check_news.py</code>, which "
                  "asserts the ingest RAN rather than that its output looks "
@@ -1330,7 +1330,7 @@ def build():
         ("Project feeds in What’s new in data",
          "{} release and blog feeds, {:,} items held".format(
              len(ok), len(rel.get("releases", []))),
-         "weekly, Mondays"),
+         "daily"),
         ("What the independents earn",
          "SEC EDGAR company facts (XBRL) &mdash; each firm&rsquo;s own "
          "10-Q or 10-K", "weekly"),
@@ -1356,7 +1356,8 @@ def build():
     b.append("</details>")
     b = page
     with open(os.path.join(ROOT, "scripts", "platform_reader.html"), encoding="utf-8") as reader:
-        b.append(reader.read())
+        from platform_catalog import GROUPS
+        b.append(reader.read().replace("__PLATFORM_GROUPS__", json.dumps(GROUPS)))
     b.extend(stack)
     with open(os.path.join(ROOT, "scripts", "data_decisions.html"), encoding="utf-8") as guide:
         b.append(guide.read())

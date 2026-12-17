@@ -1,4 +1,4 @@
-"""Refresh the Databricks and Snowflake reader. Standard library only."""
+"""Refresh the data platform reader. Standard library only."""
 import concurrent.futures
 import datetime as dt
 import html
@@ -78,6 +78,8 @@ def directory(kind, old):
 
 def rss(url):
     for item in ElementTree.fromstring(get(url)).findall('./channel/item'):
+        if not clean(item.findtext('title') or ''):
+            continue
         link = item.findtext('link').split('?source=')[0]
         yield record(link, item.findtext('title'), parsedate_to_datetime(item.findtext('pubDate')).date().isoformat())
 
@@ -132,11 +134,48 @@ def bulletins(repo):
 def tags(url):
     for entry in ElementTree.fromstring(get(url)).findall('{*}entry'):
         title = entry.findtext('{*}title')
-        if not re.search(r'(?i)(?:alpha|beta|nightly|preview|[-.]rc)', title):
+        if not re.search(r'(?i)(?:alpha|beta|nightly|preview|tentative|[-.]rc)', title):
             yield record(entry.find('{*}link').get('href'), title, entry.findtext('{*}updated')[:10])
 
 
+SQLITE = 'https://sqlite.org/changes.html'
+
+
+def sqlite_changes():
+    for anchor, date, version in re.findall(
+            r'<a name="(version_[\d_]+)"></a>\s*<h3>(20\d\d-\d\d-\d\d) \(([\d.]+)\)', get(SQLITE)):
+        yield record(SQLITE+'#'+anchor, 'SQLite '+version, date)
+
+
+def additional():
+    yield 'SQLite','Releases','SQLite change history',SQLITE,sqlite_changes
+    for name, url in {
+        'Oracle Database':'https://blogs.oracle.com/database/rss',
+        'SQL Server':'https://techcommunity.microsoft.com/t5/s/gxcuf89792/rss/board?board.id=SQLServer',
+        'MySQL':'https://blogs.oracle.com/mysql/rss',
+        'MariaDB':'https://mariadb.org/feed/',
+        'Redis':'https://redis.io/blog/feed/',
+        'Power BI':'https://powerbi.microsoft.com/en-us/blog/feed/',
+        'Tableau':'https://www.tableau.com/blog/feed',
+        'Fivetran':'https://www.fivetran.com/blog/rss.xml',
+    }.items():
+        yield name,'Blogs',name+' blog',url,lambda url=url: rss(url)
+    for name, repo in {
+        'Apache Cassandra':'apache/cassandra','CockroachDB':'cockroachdb/cockroach',
+        'Weaviate':'weaviate/weaviate','Qdrant':'qdrant/qdrant','Milvus':'milvus-io/milvus',
+        'Airbyte':'airbytehq/airbyte','TimescaleDB':'timescale/timescaledb',
+        'Neo4j':'neo4j/neo4j','Redis':'redis/redis','MongoDB':'mongodb/mongo',
+        'Elastic':'elastic/elasticsearch','Pinecone':'pinecone-io/pinecone-python-client',
+        'Confluent':'confluentinc/confluent-kafka-python',
+    }.items():
+        url='https://github.com/'+repo+'/releases.atom'
+        label = name+(' Python client' if name in ('Pinecone','Confluent') else '')
+        yield name,'Releases',label+' releases',url,lambda url=url,label=label: (
+            dict(r,title=label+' · '+r['title']) for r in tags(url))
+
+
 def feeds(old):
+    yield from additional()
     fabric = 'https://blog.fabric.microsoft.com/en-us/blog/feed/'
     yield 'Microsoft Fabric', 'Blogs', 'Fabric Updates Blog', fabric, lambda: rss(fabric)
     pg = 'https://www.postgresql.org/news.rss'
@@ -168,7 +207,7 @@ def refresh():
     for platform, kind, source, url, fetch in feeds(old):
         try:
             batch = list(fetch())
-            if not batch and kind != 'Security' and not any(r['source']==source for r in items.values()):
+            if not batch and kind != 'Security' and (source not in ('Databricks customers','Databricks newsroom') or not any(r['source']==source for r in items.values())):
                 raise ValueError('No usable records')
             if not batch and (kind in ('Releases','Blogs') or source=='Snowflake newsroom'):
                 raise ValueError('Unexpected empty feed')

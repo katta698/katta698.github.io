@@ -102,7 +102,7 @@ SOURCES = [
     ("Azure SQL (devblog)",  "https://devblogs.microsoft.com/azure-sql/feed/"),
     ("Identity (devblog)",   "https://devblogs.microsoft.com/identity/feed/"),
     ("Azure Government",     "https://devblogs.microsoft.com/azuregov/feed/"),
-    ("ISE",                  "https://devblogs.microsoft.com/ise/feed/"),
+    ("Microsoft Frontier Company Engineering", "https://devblogs.microsoft.com/microsoft-frontier-company-engineering/feed/"),
 
     # Tech Community boards. Two id styles coexist since the 2025 platform
     # change — PascalCase for older boards, kebab-case for newer ones. Both are
