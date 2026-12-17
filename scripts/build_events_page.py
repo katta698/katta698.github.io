@@ -260,13 +260,15 @@ def row_html(e):
     if e.get("online"):
         bits.append("online")
     bits.append(TYPE_NAME.get(e.get("type"), e.get("type", "")))
+    if e.get('review'):
+        bits.append('Link check pending · last verified '+esc(e['verified']))
     tbd = "" if e.get("announced") else " ev-tbd"
     note = ('<div class="ev-note">%s</div>' % esc(e["note"])) \
         if e.get("note") and not e.get("announced") else ""
     return (
         '<a class="ev-row%(tbd)s" href="%(url)s" target="_blank" '
         'rel="noopener" data-cloud="%(cloud)s" data-type="%(type)s" '
-        'data-region="%(region)s" data-month="%(month)s">'
+        'data-start="%(start)s" data-end="%(end)s" data-region="%(region)s" data-month="%(month)s">'
         '<div class="ev-top">'
         '<span class="ev-when">%(when)s</span>'
         '<span class="ev-name">%(name)s</span>'
@@ -274,7 +276,7 @@ def row_html(e):
         '</div>'
         '<div class="ev-meta">%(meta)s</div>%(note)s</a>'
     ) % {
-        "tbd": tbd,
+        "tbd": tbd, "start":esc(e.get("start") or ""), "end":esc(e.get("end") or e.get("start") or ""),
         "url": esc(e.get("url", "")),
         "cloud": esc(cloud),
         "type": esc(e.get("type", "")),
@@ -353,7 +355,7 @@ def tail_html(jsv, page_id="intelligence-events"):
     )
 
 
-FILTER_JS = """<script>
+FILTER_JS = r"""<script>
 /* Filtering, done on the rows that are already here.
  *
  * No fetch and no framework: the whole store is a few dozen events, so the
@@ -367,6 +369,9 @@ FILTER_JS = """<script>
   var state = { period: 'upcoming', cloud: 'all', type: 'all', region: 'all' };
 
   function apply() {
+    const days=document.getElementById('ev-days'),q=document.getElementById('ev-find').value.trim().toLowerCase();
+    days.disabled=state.period==='past';
+    const until=new Date(Date.now()+Number(days.value)*86400000).toISOString().slice(0,10);
     var shown = 0, total = 0, awsCount = 0;
     var past = state.period === 'past';
     document.getElementById('ev-archive').hidden = !past;
@@ -376,7 +381,8 @@ FILTER_JS = """<script>
         total++;
         if (r.dataset.cloud === 'aws') awsCount++;
       }
-      var ok = inPeriod && (state.cloud === 'all' || r.dataset.cloud === state.cloud) &&
+      var ok = inPeriod && r.textContent.toLowerCase().includes(q) &&
+               (past || !days.value || (r.dataset.start && r.dataset.start<until)) && (state.cloud === 'all' || r.dataset.cloud === state.cloud) &&
                (state.type === 'all' || r.dataset.type === state.type) &&
                (state.region === 'all' || r.dataset.region === state.region);
       r.style.display = ok ? '' : 'none';
@@ -398,6 +404,9 @@ FILTER_JS = """<script>
       c.textContent = (shown === total ? shown : shown + ' of ' + total) +
         (past ? ' past' : ' upcoming') + (total === 1 ? ' event' : ' events');
     }
+    const n=rows.filter(r=>r.dataset.start&&r.style.display!=='none').length;
+    document.getElementById('ev-save').disabled=!n;
+    document.getElementById('ev-help').textContent=n?'Calendar file · '+n+' dated listings · all-day events in local calendar dates':'No confirmed dates in this view';
     var awsEmpty = !past && state.cloud === 'aws' && !awsCount;
     document.getElementById('ev-none').hidden = shown > 0 || awsEmpty;
     document.getElementById('ev-aws-empty').hidden = !awsEmpty;
@@ -418,6 +427,23 @@ FILTER_JS = """<script>
    * replaceState rather than pushState: tapping four filters should not put
    * four entries in the back stack for a reader to walk out through.
    */
+  document.getElementById('ev-find').oninput=apply;
+  document.getElementById('ev-days').onchange=apply;
+  document.getElementById('ev-save').onclick=()=>{
+    const clean=s=>s.replace(/([,;\\])/g,'\\$1').replace(/[\r\n]+/g,' ');
+    const stamp=d=>d.toISOString().replace(/[-:]/g,'').split('.')[0]+'Z';
+    const lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Jayanth Katta//Cloud events//EN'];
+    for(const r of rows.filter(r=>r.style.display!=='none'&&r.dataset.start)){
+      const title=r.querySelector('.ev-name').textContent;
+      lines.push('BEGIN:VEVENT','UID:'+r.dataset.start+'-'+encodeURIComponent(title)+'@jayanthkatta.com','DTSTAMP:'+stamp(new Date()),
+      'DTSTART;VALUE=DATE:'+r.dataset.start.replaceAll('-',''),'DTEND;VALUE=DATE:'+stamp(new Date(Date.parse(r.dataset.end)+86400000)).slice(0,8),
+      'SUMMARY:'+clean(title),'LOCATION:'+clean(r.querySelector('.ev-meta').textContent),'URL:'+r.href,'END:VEVENT')
+    }
+    lines.push('END:VCALENDAR','');
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob([lines.map(l=>l.replace(/(.{70})(?=.)/gu,'$1\r\n ')).join('\r\n')],{type:'text/calendar;charset=utf-8'}));
+    a.download='cloud-events.ics';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
+  };
   function toUrl() {
     var q = [];
     ['period', 'cloud', 'type', 'region'].forEach(function (k) {
@@ -569,6 +595,9 @@ def build():
 
     data = json.load(io.open(STORE, encoding="utf-8"))
     events = data.get("events", [])
+    for item in events:
+        if item['name'] in data.get('review', []):
+            item['review'] = True
     today = dt.date.today()
 
     # Keep confirmed history separate from the default upcoming list.
@@ -598,35 +627,19 @@ def build():
     body = []
     body.append('<div class="ev-wrap"><div class="ev-head">')
     body.append("<h1>Cloud events</h1>")
-    body.append(
-        '<p class="ev-lede">Conferences, community days, tours and summits across AWS, '
-        'Microsoft Azure and Google Cloud. Each listing links to an official source.</p>')
-    body.append(
-        '<p class="ev-lede ev-lede-2">Where a cloud has announced an event '
-        'but not its dates, it is listed without them. A date nobody '
-        'published is worse than no date: people book flights around '
-        'these.</p>')
-    # The same two-part pattern the other Intelligence pages carry: a
-    # freshness stamp a reader can act on, and a way down to where the data
-    # came from. Live status says "Last checked just now -- refresh is
-    # scheduled hourly and can run late, so this timestamp is the one to
-    # trust"; What's New has "Where this comes from" naming every feed. This
-    # page had half of it -- one bare date with no cadence beside it and no
-    # account of its sources at all -- so a reader had no way to tell a page
-    # refreshed this morning from one abandoned in March.
-    #
-    # Every class used here already exists in this page's stylesheet: the
-    # head is reused wholesale from build_news_page, which is where .src-h,
-    # .src-tbl, .tw, .note, .lede-links and .lede-go are defined. Same
-    # pattern, same components, no new CSS to drift.
-    body.append(
-        '<p class="ev-lede ev-lede-links">'
-        '<a class="lede-go" href="#sources">Where this comes from &darr;</a>'
-        '</p>')
-    body.append('<p class="ev-checked">Latest source check &middot; %s</p>'
-                % esc(max((e.get("verified") or "" for e in events), default="—")))
-    body.append("</div>")
-
+    from intel_notes import panel
+    body.append('<p class="ev-lede">Selected dates from official calendars. Confirm details with the organizer before booking.</p>')
+    counts = [sum(e['cloud']==c for e in upcoming) for c in clouds]
+    body.append(panel('events',max(e['verified'] for e in events),
+                      'Upcoming · AWS %d / Azure %d / Google Cloud %d' % tuple(counts),
+                      issues=data.get('review', [])))
+    body.append('</div>')
+    body.append("""<div class="iq"><div class="row"><label>Find a city or event<input id="ev-find" type="search" placeholder="City, country or event"></label>
+      <label>Dates<select id="ev-days"><option value="">All dates</option><option value="7">Next 7 days</option><option value="30">Next 30 days</option><option value="90">Next 90 days</option></select></label>
+      <button id="ev-save">Save calendar ↓</button></div><small id="ev-help"></small>
+      <details><summary>More event directories</summary><p>Browse the organizers’ calendars for other dates and registration.</p>
+      <p><a href="https://aws.amazon.com/events/">AWS</a> · <a href="https://events.microsoft.com/">Microsoft</a> · <a href="https://cloud.google.com/events">Google Cloud</a> · <a href="https://www.databricks.com/dataaisummit">Data + AI Summit</a> · <a href="https://www.snowflake.com/en/summit/">Snowflake Summit</a> · <a href="https://www.cncf.io/events/">KubeCon</a> · <a href="https://www.oracle.com/cloudworld/">Oracle</a></p>
+      <a href="#sources">Calendar sources ↓</a></details></div>""")
     body.append('<div class="ev-filters">')
     body.append('<div class="ev-group"><span class="ev-group-label">When</span>'
                 '<button type="button" class="ev-pill" data-group="period" data-value="upcoming" aria-pressed="true">Upcoming</button>'

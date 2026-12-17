@@ -130,8 +130,10 @@ def deep_check(events):
             ctx = b.new_context(viewport={"width": 1280, "height": 900})
             pg = ctx.new_page()
             try:
-                pg.goto(url, wait_until="load", timeout=70000)
-                pg.wait_for_timeout(4500)
+                pg.goto(url, wait_until="commit", timeout=35000)
+                # Validate rendered content without waiting for third-party resources.
+                pg.wait_for_function("document.body && document.body.innerText.trim().length >= 120", timeout=35000)
+                pg.wait_for_timeout(1200)
                 text = pg.evaluate("() => document.body.innerText") or ""
                 final = pg.url
             except Exception as exc:                        # noqa: BLE001
@@ -201,13 +203,37 @@ def reachable(url):
         return False, str(e)[:50]
 
 
+def retain_timeout(event, reason, previous):
+    """Only reuse an unchanged listing on a temporary browser timeout."""
+    if 'timeout' not in reason.lower() or not reason.startswith('could not render:'):
+        return False
+    def facts(row):
+        return {k: v for k, v in row.items() if k != 'verified'}
+    for old in previous:
+        if facts(old) == facts(event) and old.get('verified'):
+            age = (dt.date.today()-dt.date.fromisoformat(old['verified'])).days
+            if 0 <= age <= STALE_DAYS:
+                event['verified'] = old['verified']
+                return True
+    return False
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--offline", action="store_true",
                     help="skip the link checks")
     ap.add_argument("--deep", action="store_true",
                     help="render each link and require it to mention the event")
+    ap.add_argument("--upcoming", action="store_true", help="Check live links only for upcoming events")
+    ap.add_argument("--previous", help="Last published events file for unchanged timed-out listings")
     args = ap.parse_args()
+    if args.previous and (not args.deep or not args.upcoming or args.offline):
+        ap.error("--previous requires --deep --upcoming with the network enabled")
+    previous = []
+    review = []
+    if args.previous:
+        with open(args.previous, encoding='utf8') as f:
+            previous = json.load(f)['events']
 
     if not os.path.exists(STORE):
         print("  no intelligence/events.json")
@@ -337,6 +363,8 @@ def main():
     # checks are skipped with that said out loud. A genuine 404 arrives as an
     # HTTPError and is reported. This is also what lets the check sit in the
     # push gate, which has to work on a train.
+    if args.upcoming:
+        events = [e for e in events if (e.get("end") or e.get("start") or "9999") >= dt.date.today().isoformat()]
     if args.offline:
         print("  link checks skipped (--offline)")
     else:
@@ -348,6 +376,7 @@ def main():
                 continue
             ok, detail = reachable(url)
             if not ok and _transport_failure(detail):
+                if args.upcoming: problems.append("Network unavailable for upcoming events")
                 offline = True
                 print("  no network (%s) -- link checks skipped" % detail[:40])
                 break
@@ -360,7 +389,14 @@ def main():
 
     if args.deep and not args.offline:
         print("  rendering every link (--deep)")
-        for e, why in deep_check(events):
+        failures = deep_check(events)
+        if args.upcoming and failures:
+            failures = deep_check([e for e, _ in failures])
+        for e, why in failures:
+            if retain_timeout(e, why, previous):
+                review.append(e['name'])
+                print("::warning::Reusing previously verified event", e['name'])
+                continue
             problems.append("%s / %s: %s"
                             % (e.get("cloud"), e.get("name"), why))
             print("     BAD  %-44s %s" % ((e.get("url") or "")[-44:], why[:58]))
@@ -374,6 +410,14 @@ def main():
         print("  An events page is only worth having if every row can be")
         print("  clicked through to the company running the event.")
         return 1
+    if args.previous:
+        data['review'] = review
+        with open(STORE,'w',encoding='utf8') as f:
+            json.dump(data, f, indent=1, ensure_ascii=False)
+            f.write('\n')
+        if review:
+            print("Pending review", review)
+            return 0
     print("  Every event is on an official domain, dated only where the "
           "vendor announced,")
     print("  verified within %d days, and its link resolves." % STALE_DAYS)

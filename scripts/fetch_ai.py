@@ -155,6 +155,17 @@ HEADLINE = ["OpenAI", "Anthropic", "Google", "xAI", "Meta", "Microsoft",
 
 
 def fetch(url, cap=2_500_000, timeout=30):
+    import time
+    for attempt in range(3):
+        try:
+            return _request(url, cap, timeout)
+        except OSError:
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
+
+
+def _request(url, cap, timeout):
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         # Some feeds send gzip even when the request asks for identity.
@@ -364,7 +375,7 @@ def models():
 
         def rate(key):
             try:
-                v = float(price.get(key) or 0)
+                v = float(price.get(key))
             except (TypeError, ValueError):
                 return None
             # A NEGATIVE price is a sentinel, not a discount.
@@ -380,14 +391,26 @@ def models():
             # per token -> per million, which is how every vendor quotes it
             return round(v * 1_000_000, 4) if v else 0.0
 
+        def unit(key):
+            try:
+                value = float(price.get(key))
+                return value if value > 0 else None
+            except (TypeError, ValueError):
+                return None
+
+        request, image = unit("request"), unit("image")
+        supplemental = request or image or unit("audio") or unit("image_output")
         created = m.get("created")
         out.append({
             "id": mid,
             "name": m.get("name") or mid,
             "vendor": VENDOR.get(prefix, prefix),
             "context": m.get("context_length"),
-            "in_per_m": rate("prompt"),
-            "out_per_m": rate("completion"),
+            "request": request,
+            "image": image,
+            "extra": bool(supplemental),
+            "in_per_m": None if supplemental and rate("prompt") == 0 else rate("prompt"),
+            "out_per_m": None if supplemental and rate("completion") == 0 else rate("completion"),
             "created": (datetime.fromtimestamp(created, timezone.utc)
                         .date().isoformat() if created else None),
             "cutoff": m.get("knowledge_cutoff"),
@@ -487,13 +510,17 @@ def main():
     added = 0
     cutoff = (datetime.now(timezone.utc) - timedelta(days=args.days)).date()
 
+    missing = []
     def pull(row):
         vendor, _kind, url = row
         try:
             _code, body = fetch(url)
+            items = parse_feed(vendor, body)
+            if not items:
+                raise ValueError()
         except Exception:
+            missing.append(vendor)
             return []
-        items = parse_feed(vendor, body)
         if vendor == "AWS":
             items = [i for i in items
                      if AWS_AI.search(i["title"] + " " + i["summary"])]
@@ -512,9 +539,13 @@ def main():
     for vendor, url, prefixes in SITEMAPS:
         try:
             _code, body = fetch(url)
+            batch = parse_sitemap(vendor, body, prefixes)
+            if not batch:
+                raise ValueError()
         except Exception:
+            missing.append(vendor)
             continue
-        for i in parse_sitemap(vendor, body, prefixes):
+        for i in batch:
             if i["url"] in seen:
                 continue
             i["title"] = title_of(i["url"]) or i["url"].rstrip("/").split("/")[-1].replace("-", " ").title()
@@ -540,12 +571,17 @@ def main():
     # ---- models ------------------------------------------------------
     try:
         catalogue = models()
+        if len(catalogue) < max(1, len(old.get("models", [])) * .75):
+            raise ValueError("Unexpectedly small catalogue")
     except Exception as e:
         print("  model catalogue failed (%s); keeping the previous one"
               % str(e)[:60])
+        missing.append("OpenRouter")
         catalogue = old.get("models") or []
+        if not catalogue: raise
 
     payload = {
+        "missing": sorted(set(missing)),
         "fetched": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "releases": releases,
         "models": catalogue,

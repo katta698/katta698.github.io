@@ -682,7 +682,7 @@ def money(v):
     if v is None:
         return "&mdash;"
     if v == 0:
-        return "free"
+        return "$0"
     if v < 1:
         return "$%.2f" % v
     return "$%.2f" % v
@@ -833,7 +833,7 @@ def field_svg(models, today):
     free_y = FIELD_H - PAD_B + 4
     g.append('<line class="fg ffree" x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f"/>'
              % (PAD_L, free_y, FIELD_W - PAD_R, free_y))
-    g.append('<text class="fl" x="%.1f" y="%.1f" text-anchor="end">free</text>'
+    g.append('<text class="fl" x="%.1f" y="%.1f" text-anchor="end">$0</text>'
              % (PAD_L - 8, free_y + 3))
     # The two medians, drawn, because a number in prose under a chart is a
     # number nobody maps back onto it.
@@ -988,27 +988,20 @@ def build():
     b.append('<h1 class="ai-mark" aria-label="j dot A I">'
              '<span class="jm">j</span><span class="dot">.</span>'
              '<span class="ai">AI</span></h1>')
-    b.append('<p class="ai-sub">AI releases and models &mdash; what the '
-             'vendors shipped, and what is running</p>')
-    # The subtitle already says "what the vendors shipped, and what is
-    # running". This paragraph said it again in longer words directly
-    # underneath, which is how a page starts sounding like it is filling
-    # space. It keeps only what the subtitle cannot: who is watched, and
-    # where it comes from.
-    b.append('<p class="ai-lede">OpenAI, Anthropic, Google, xAI, Meta, '
-             'Microsoft, Mistral and DeepSeek &mdash; read from their own '
-             'feeds every day, and nothing here written by hand.</p>')
+    b.append('<p class="ai-sub">Model prices, capabilities and release notes.</p>')
     b.append("</div>")
 
     b.append('<div class="ai-stats">')
     for big, small in (("{:,}".format(len(models)), "models tracked"),
                        ("{:,}".format(len(releases)), "announcements"),
-                       (str(len(vendors)), "vendors"),
+                       (str(len(vendors)), "vendor filters"),
                        (str(len(fresh)), "new in %d days" % NEW_DAYS)):
         b.append('<div class="ai-stat"><b>%s</b><span>%s</span></div>'
                  % (big, small))
     b.append("</div>")
 
+    from intel_notes import panel
+    b.append(panel('ai', fetched, f'{len(models)} models · {len(fresh)} added in {NEW_DAYS} days', models, data.get('missing',[])))
     # Four ways in, at the top.
     #
     # Asked for as: "if I have to see where this comes from, I have to
@@ -1021,16 +1014,16 @@ def build():
     #
     # Real anchors rather than a script, so they work with JavaScript off,
     # can be opened in a new tab, and survive being shared.
-    b.append('<nav class="ai-jump" aria-label="Sections on this page">'
+    b.append('<div role="navigation" class="ai-jump" aria-label="Sections on this page">'
              '<a href="#field">The field</a>'
              '<a href="#models">New models</a>'
              '<a href="#shipped">What shipped</a>'
-             '<a href="#sources">Where this comes from</a></nav>')
+             '<a href="#sources">Where this comes from</a></div>')
 
     # ---- the field ---------------------------------------------------
     field, plotted, skipped = field_svg(models, today)
     b.append('<section class="ai-sec ai-field-sec" id="field">')
-    b.append("<h2>The field, tonight</h2>")
+    b.append("<h2>Price and context</h2>")
     # Define the words where they are FIRST met, not in a legend further
     # down the page.
     #
@@ -1041,33 +1034,7 @@ def build():
     #
     # A token is the unit under both, so it goes first, with a size a person
     # can picture rather than a number they have to trust.
-    b.append('<p class="ai-note"><b>Two words first.</b> Models read and '
-             'write in <b>tokens</b> &mdash; roughly three quarters of a '
-             'word each. <b>Context</b> is how much it can hold in mind at '
-             'once: a 1M-token context is about 750,000 words, or War and '
-             'Peace twice over. <b>Per million out</b> is what you pay for a '
-             'million tokens it writes back &mdash; output usually costs '
-             'three to five times more than what you send in.</p>')
-    b.append('<p class="ai-note">So: every model in the catalogue, placed by '
-             'how much it can hold (across, 4K to 2M) and what its writing '
-             'costs (up, three cents to six hundred dollars per million). '
-             'Both scales are logarithmic or the picture is a smear. Models '
-             'older than a year are grey; the pulsing ones arrived in the '
-             'last 30 days. Point at any of them.</p>')
-    story = field_story(models, today)
-    if story:
-        b.append('<p class="ai-note"><b>What it shows:</b> the field has '
-                 'moved right. A model published in %s had a median context '
-                 'window of %s tokens; one published in %s has %s &mdash; '
-                 '%.1f times larger, while the median price of a million '
-                 'output tokens went from $%.2f to $%.2f. %d models now hold '
-                 'a million tokens or more, the cheapest at $%.2f per '
-                 'million out (%s).</p>'
-                 % (story["from_q"], "{:,}".format(story["from_ctx"]),
-                    story["to_q"], "{:,}".format(story["to_ctx"]),
-                    story["to_ctx"] / float(story["from_ctx"] or 1),
-                    story["from_price"], story["to_price"], story["big"],
-                    story["cheap_price"] or 0, esc(story["cheap_name"])))
+    b.append('<p class="ai-note">Right means a longer context window. Higher means a higher price per million output tokens. Select a dot for details. The chart excludes request-only prices.</p>')
     b.append('<figure class="ai-field-wrap">')
     b.append(field)
     b.append('<figcaption class="ai-readout-row">%s'
@@ -1076,14 +1043,7 @@ def build():
              'to name it</span></span></figcaption>' % (WATCHER, plotted))
     b.append("</figure>")
     if skipped:
-        b.append('<p class="ai-note">%d router%s quote no price at all '
-                 '&mdash; they charge whatever the model they pick charges '
-                 '&mdash; so they are the only things missing from the '
-                 'picture: %s. They are counted everywhere else on this page. '
-                 'Leaving them out quietly would let the chart claim a '
-                 'completeness it does not have.</p>'
-                 % (len(skipped), "" if len(skipped) == 1 else "s",
-                    ", ".join(esc(m.get("name", "")) for m in skipped[:6])))
+        b.append('<p class="ai-note">%d entries lack a comparable token price or context window. Check individual pricing in the model comparison.</p>' % len(skipped))
     b.append("</section>")
 
     # ---- filters -----------------------------------------------------
@@ -1137,7 +1097,7 @@ def build():
                  % (esc(m.get("vendor", "")), esc(hay), esc(m["created"]),
                     esc(m.get("name", "")), esc(m.get("vendor", "")),
                     ctx(m.get("context")), money(m.get("in_per_m")),
-                    money(m.get("out_per_m")), esc(m.get("cutoff") or "—")))
+                    (("$%g / request" % m["request"]) if m.get("request") else money(m.get("out_per_m"))), esc(m.get("cutoff") or "—")))
     b.append("</tbody></table></div>")
     # The same hint the architecture diagram carries, for the same reason:
     # at 412px only two of the seven columns fit, and a table that scrolls
@@ -1213,9 +1173,7 @@ def build():
     # text -- and a <time> element lets the browser restate it in the
     # reader's zone, with how long ago it was, which is the thing a refresh
     # stamp is actually asked.
-    b.append('<p class="ai-note">A job on a clock reads these once a day and '
-             'commits what it finds, so the page is current whether or not I '
-             'open a laptop. Last refreshed '
+    b.append('<p class="ai-note">Scheduled daily. Last collection attempt '
              '<time class="ai-when" data-when datetime="%s"><b>%s UTC</b>'
              '</time>. The store only grows: Google&rsquo;s AI feed holds 20 '
              'items and Microsoft&rsquo;s 10, so anything not written down '

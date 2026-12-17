@@ -4,17 +4,8 @@
 
     python scripts/build_clouds_page.py
 
-Two questions, two sources, and one of them has a hole in it.
-
-THE MONEY comes from intelligence/cloud-economics.json, which
-fetch_cloud_economics.py parses out of each company's own 10-Q or 10-K. The
-hole is Microsoft: it does not disclose Azure's revenue or operating income,
-only a growth rate against an undisclosed base. Its "Microsoft Cloud" figure
-bundles Office 365, Dynamics and LinkedIn and is not comparable. So the page
-shows two numbers and one absence, and says why -- it does not reach for an
-analyst estimate to make the row look complete. Every market-share
-percentage in circulation is such an estimate, and this page would rather
-print a gap than borrow somebody's guess.
+Quarterly revenue is disclosed on two different axes. Azure is a product line,
+while AWS and Google Cloud are segments. Only the latter report operating income.
 
 THE FOOTPRINT comes from intelligence/status/regions.json, which the status
 page already maintains: 160 regions with coordinates, drawn on the Robinson
@@ -165,7 +156,7 @@ def sources_section(econ):
     return (
         '<section class="cl-sec"><h2 id="sources">Where this comes from</h2>'
         '<p class="cl-note">Every figure above is read out of the company&rsquo;s '
-        'own filing with the SEC &mdash; the audited document, not a press '
+        'own filing with the SEC. Quarterly statements are unaudited. Read the filing rather than a press '
         'release, a summary page or an analyst estimate. The exact XBRL '
         'member is named so the same number can be found in the same place '
         'by anyone who wants to check it.</p>'
@@ -232,14 +223,7 @@ def money_section(econ):
                        " (derived)" if latest.get("operating_income_derived")
                        else ""))
         else:
-            enc = c.get("enclosing_segment") or {}
             extra = ""
-            if enc.get("revenue"):
-                extra = (" It sits inside %s, which took %s revenue in the "
-                         "same quarter &mdash; a ceiling on Azure, not a "
-                         "measure of it."
-                         % (esc(enc.get("segment", "a larger segment")),
-                            usd(enc["revenue"])))
             tail = ('<p class="cl-op cl-none">operating income not '
                     'disclosed</p>'
                     '<p class="cl-why">%s%s</p>' % (esc(c.get("why", "")),
@@ -511,6 +495,7 @@ def alone_section(regions):
 
 
 def build():
+    from intel_notes import panel
     econ = load(ECON)
     regions = load(REGIONS)["regions"]
     import build_events_page as bep
@@ -525,9 +510,9 @@ def build():
     import page_head as ph
     head = ph.set_head_meta(
         head,
-        "The three clouds, as they report themselves | Jayanth Katta",
+        "Cloud economics | Jayanth Katta",
         "AWS, Azure and Google Cloud from their own SEC filings and region "
-        "lists &mdash; including the number Microsoft does not publish. No "
+        "lists &mdash; including Azure product revenue. No "
         "analyst estimates.",
         "/intelligence/clouds/")
     head += "<style>%s</style>\n</head>\n" % CSS
@@ -552,14 +537,10 @@ def build():
 
     body = [
         "<body>", bep.nav_html(), '<main class="cl">',
-        "<h1>The three clouds, as they report themselves</h1>",
-        '<p class="cl-lede">Every figure on this page comes from a company&rsquo;s '
-        'own SEC filing or its own published region list. Nothing here is an '
-        'analyst estimate, and where a company does not publish something, '
-        'the page says so rather than borrowing somebody&rsquo;s guess.</p>',
-
+        "<h1>Cloud economics</h1>",
+        '<p class="cl-lede">Quarterly revenue and the regions where each cloud operates.</p>',
         '<section class="cl-sec"><h2>What they earn</h2>',
-        '<p class="cl-note">Segment figures, read out of the XBRL in each '
+        '<p class="cl-note">Revenue from each '
         'company&rsquo;s latest 10-Q or 10-K. Captured %s.</p>'
         % esc(econ.get("captured", "")),
         '<div class="cl-cards">%s</div>' % money_section(econ),
@@ -568,19 +549,12 @@ def build():
         'comes from &darr;</a></p>',
         "</section>",
 
-        sources_section(econ),
+        panel('clouds', econ['captured'], 'Revenue and operating margins · '+str(len(regions))+' listed regions',
+              dict(money={k:v.get('quarters',{}) for k,v in econ['clouds'].items()}, regions=regions,updated=load(REGIONS)['updated']), issues=load(REGIONS).get('stale',[])),
+        '<details><summary>Financial sources</summary>', sources_section(econ), '</details>',
 
         '<section class="cl-sec"><h2>Where they are</h2>',
-        '<p class="cl-note">%d of the %d regions the three publish. '
-        'Drag it to turn the earth. Same basemap and the same published '
-        'coordinates as the incident map, read back to latitude and '
-        'longitude and drawn on a sphere &mdash; a flat map stretches the '
-        'high latitudes, which is where a good deal of this infrastructure '
-        'is. The other %d carry no published coordinates &mdash; they are '
-        'almost all government and sovereign regions (us-gov, us-dod, '
-        'eusc-de) plus a few announced since the geo data was last '
-        'refreshed, so they are counted everywhere else on this page but '
-        'cannot be drawn.</p>' % (plotted, len(regions), len(regions) - plotted),
+        '<p class="cl-note">%d of %d regions mapped. The other %d have no coordinates in this directory. Drag to rotate or select a cloud.</p>' % (plotted,len(regions),len(regions)-plotted),
         '<p class="cl-legend">%s</p>' % legend,
         globe_html(regions, plotted),
         "</section>",
@@ -605,11 +579,7 @@ def build():
         'and they are estimates &mdash; necessarily so, given the gap above.</li>'
         '<li><b>How many customers each has, or of what kind.</b> None of '
         'the three publishes it. Vendors cite selected logos, never totals.</li>'
-        '<li><b>Azure&rsquo;s revenue.</b> It is not that this page has not '
-        'found it. Microsoft does not publish it. The Intelligent Cloud '
-        'figure above is the audited segment Azure sits inside &mdash; a '
-        'ceiling, and an annual one. Subtracting your way from it to Azure '
-        'requires numbers Microsoft does not file either.</li>'
+        '<li><b>Azure operating margin.</b> Microsoft discloses product revenue, but reports profit at the broader segment level.</li>'
         '<li><b>Market capitalisation is not on this page on purpose.</b> It '
         'measures Amazon-the-retailer, Microsoft-including-Office and '
         'Alphabet-including-ads. It moves on holiday retail. It says nothing '

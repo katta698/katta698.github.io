@@ -38,9 +38,26 @@ def check(news, cloud, now):
     return errors
 
 
+def intelligence_checks(now, read=load):
+    errors = []
+    for key, days in [('ai',2),('events',2),('services',2),('clouds',9)]:
+        try:
+            entry = read('intelligence/'+key+'/pulse.json')
+            checked = datetime.fromisoformat(entry['date'][:10]).date()
+            if (now.date()-checked).days >= days:
+                errors.append(key+' overdue since '+str(checked))
+            if not entry['summary'] or entry['issues']:
+                errors.append(key+' partial coverage '+str(entry['issues']))
+            if key=='services' and checked.isoformat()!=read('intelligence/news.json')['generated']:
+                errors.append('Momentum and cloud announcement dates differ')
+        except (ValueError, KeyError, OSError, TypeError) as exc:
+            errors.append(key+' summary unavailable '+str(exc))
+    return errors
+
+
 if __name__ == '__main__':
     now = datetime.now(timezone.utc)
-    errors = check(load('data/platform-news.json'), load('data/platform-cloud.json'), now)
+    errors = intelligence_checks(now) + check(load('data/platform-news.json'), load('data/platform-cloud.json'), now)
     for path, key in [('intelligence/data/last_ingest.json','fetched_at'),
                       ('intelligence/news.json','checked_at'), ('intelligence/stories/index.json','generated'),
                       ('data/releases.json','generated')]:

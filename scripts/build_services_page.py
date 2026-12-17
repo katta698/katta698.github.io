@@ -114,7 +114,7 @@ JOBS = [
      ["EKS"],
      ["AKS", "Azure Kubernetes"],
      ["Google Kubernetes Engine"]),
-    ("Containers, serverless",
+    ("Container services",
      ["ECS"],
      ["Azure Container Apps"],
      ["Cloud Run"]),
@@ -412,46 +412,34 @@ def build():
         '<li><a href="/intelligence/" class="active" '
         'aria-current="page">Intelligence</a></li>')
 
-    b = ['<main class="sv-wrap">', '<div class="sv-head">',
-         "<h1>What the three clouds are betting on</h1>",
-         '<p class="sv-sub">Thirteen jobs every cloud has to answer, and how '
-         'much of its own output each one spends on them. Measured from the '
-         'vendors&rsquo; own announcement feeds &mdash; <b>what they '
-         'shipped, not what anyone runs</b>.</p>',
-         '<p class="sv-meta">%s-day window from %s &middot; store generated '
-         "%s &middot; rolled-up announcements &mdash; AWS %s &middot; "
-         "Azure %s &middot; Google Cloud %s</p>"
-         % (WINDOW_DAYS, esc(since), esc(generated),
-            "{:,}".format(totals["aws"]), "{:,}".format(totals["azure"]),
-            "{:,}".format(totals["gcp"])),
-         "</div>", grid_html(rows)]
-
-    b.append('<div class="sv-note">')
-    b.append("<h2>How to read this, and how it could mislead you</h2>")
-    b.append("<p>The percentage is each service&rsquo;s share of <b>its own "
-             "cloud&rsquo;s</b> output, never a count. Google&rsquo;s "
-             "combined feed is day-granular and produces several times as "
-             "many rows as AWS&rsquo;s, so raw totals would say Google ships "
-             "four times as much. It does not; the feed is simply shaped "
-             "differently.</p>")
-    b.append("<p>One announcement repeated is counted once. Without that, "
-             "Container-Optimized OS alone would top the Google column "
-             "&mdash; a single kernel fix shipped across four releases "
-             "arrives as four notes.</p>")
-    b.append("<p><b>This is vendor attention, not adoption.</b> A high "
-             "share means that cloud spent a lot of its announcements there. "
-             "It says nothing about how many companies run the service. That "
-             "question needs survey data, which is annual and citable rather "
-             "than measurable from a feed, so it is left off rather than "
-             "guessed at.</p>")
-    b.append("<p>Faded cells carry one item or none &mdash; too thin to read "
-             "as a finding. The thirteen jobs, and which service answers each, "
-             "are an editorial judgement: nothing in the data says S3 and "
-             "Cloud Storage are the same question.</p>")
-    b.append("<p>The sparkline runs from %s, the first month the store holds "
-             "enough to plot. A longer window would draw growth that belongs "
-             "to this page, not to the services.</p>" % esc(months[0]))
-    b.append("</div>")
+    from intel_notes import panel
+    keys = {}
+    records = []
+    clouds = ['aws','azure','gcp']
+    for item in sorted(items, key=lambda r:r['d'], reverse=True):
+        c = clouds.index(item['c'])
+        name = norm(item['t']) or item['t']
+        hits = []
+        for j,job in enumerate(JOBS):
+            if not any(matches(tag, job[c+1]) for tag in item.get('s', [])):
+                continue
+            if job[0]=='Managed Postgres' and 'postgres' not in (item['t']+' '+' '.join(item['s'])).lower():
+                continue
+            hits.append(j)
+        records.append([item['d'],c,keys.setdefault(name,len(keys)),item['t'] if hits else '',item['u'] if hits else '',hits])
+    start = max(min(row[0] for row in records if row[1]==c) for c in range(3))
+    if any(not any(row[1]==c and row[0]>=since for row in records) for c in range(3)):
+        raise ValueError('Missing cloud in current window')
+    week_start=(datetime.date.fromisoformat(generated)-datetime.timedelta(days=6)).isoformat()
+    week_total=sum(len({row[2] for row in records if row[1]==c and week_start<=row[0]<=generated}) for c in range(3))
+    labels = [[r[0]]+[' / '.join(v) for v in r[1:]] for r in JOBS]
+    b = ['<main class="sv-wrap"><div class="sv-head"><h1>Cloud momentum</h1>',
+         '<p class="sv-sub">Which services are getting more attention in cloud announcements?</p></div>',
+         panel('services', generated, f'{week_total:,} announcements in 7 days · {len(JOBS)} workloads',
+               dict(rows=records,jobs=labels,end=generated,start=start)),
+         '<details class="sv-note"><summary>How the comparison works</summary>',
+         '<p>Each percentage counts unique matching headlines divided by all unique headlines from that cloud in the same window. A headline may cover several services. Managed Postgres requires an explicit Postgres mention. The bars show announcement share, not adoption, investment or revenue.</p>',
+         '<p>The opening observation shows the largest absolute change with at least eight mentions across both periods. Feed coverage varies. Longer windows unlock when every archive reaches the start date.</p></details>']
     b.append(sources_html(items))
     b.append("</main>")
 

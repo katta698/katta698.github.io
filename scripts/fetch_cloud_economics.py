@@ -345,10 +345,7 @@ def main():
     out = {
         "captured": dt.date.today().isoformat(),
         "source": "SEC EDGAR -- each company's own 10-Q/10-K XBRL instance",
-        "note": ("Microsoft does not disclose Azure revenue or operating "
-                 "income. It reports a growth rate against an undisclosed "
-                 "base. A like-for-like three-way comparison is therefore "
-                 "not possible from public filings."),
+        "note": 'AWS and Google Cloud report segment revenue. Microsoft reports Azure as a product line, without a separate operating margin. The boundaries differ.',
         "clouds": {},
     }
 
@@ -441,13 +438,7 @@ def main():
         "growth": g,
         "enclosing_segment": enclosing,
         "segments_seen": seg_seen,
-        "why": ("Microsoft tags Azure revenue on the product axis of its "
-                "own 10-Q, so the figure is audited and comparable. What it "
-                "does not publish is an Azure operating income: Azure is a "
-                "product line, not a reportable segment, and only segments "
-                "carry a profit and loss. AWS and Google Cloud are each a "
-                "reportable segment, which is why those two have a margin "
-                "and this one does not."),
+        "why": 'Azure revenue comes from Microsoft’s product disclosures. Azure operating income is not separately reported.',
     }
     if g:
         print("     %s" % g["sentence"][:96])
