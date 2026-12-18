@@ -1095,6 +1095,11 @@ def check_verification(slug, name, fm, parsed, body, spec):
 
     verified = parsed.get('verified')
     claims = parsed.get('verified_claims')
+    if 'measured_claims' in parsed:
+        err(slug, '%s measured_claims is not verified. Keep lab measurements in '
+            'verified_claims with a dated observation, immutable raw result JSON '
+            'as source and the identical link in References.' % name)
+
 
     # A post with vendor figures and no badge is fine -- the badge is opt-in and
     # its absence is honest. A badge with no evidence is not.
