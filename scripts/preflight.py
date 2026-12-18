@@ -361,6 +361,23 @@ def scopable_checks():
         return set()
 
 
+def guard_main_update(old, new):
+    """Stop legacy article pushes before they can block every Pages build."""
+    if set(old) == {"0"} or set(new) == {"0"}:
+        raise SystemExit("Refusing a create/delete of website main through a publishing hook.")
+    try:
+        changed = subprocess.check_output(
+            ["git", "diff", "--no-renames", "--diff-filter=A", "--name-only", "-z",
+             old, new, "--", "posts", ".github/article-receipts"], cwd=ROOT, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise SystemExit("Cannot verify destination. Fetch main and reconcile before retry.") from exc
+    for name in changed.split(bytes(1)):
+        if name.startswith(b".github/article-receipts/") or name.lower().endswith((b".html", b".md")):
+            raise SystemExit("Central publishing required. Keep the local commit. Reconcile "
+                             "the task and stage only the source and approved assets through "
+                             "the gateway. Never retry this direct main push.")
+
+
 def pushed_posts():
     """Post slugs this push actually contains, or None if we cannot tell.
 
@@ -379,7 +396,13 @@ def pushed_posts():
     ranges = []
     try:
         if not sys.stdin.isatty():
-            for line in sys.stdin.read().splitlines():
+            lines = sys.stdin.read().splitlines()
+            # Check main first even in a multi-ref push creating another branch.
+            for line in lines:
+                bits = line.split()
+                if len(bits) == 4 and bits[2] == "refs/heads/main":
+                    guard_main_update(bits[3], bits[1])
+            for line in lines:
                 bits = line.split()
                 if len(bits) != 4:
                     continue
@@ -613,8 +636,7 @@ def install():
         pass
     print("  installed .git/hooks/pre-push")
     print("  every push now runs the checks first; a failure stops the push.")
-    print("  git push --no-verify still works, deliberately -- a gate that")
-    print("  cannot be opened in an emergency gets deleted instead.")
+    print("  route new articles through the central publishing gateway.")
     return 0
 
 
