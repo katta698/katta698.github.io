@@ -923,6 +923,25 @@ def check_svg(slug, src):
         warn(slug, msg)
 
 
+def lab_result_linked(source, references):
+    """Only call after lab_result_source has validated the raw capture."""
+    from html.parser import HTMLParser
+    owner, repo, path = source[len('https://raw.githubusercontent.com/'):].split('/', 2)
+    expected = f'https://github.com/{owner}/{repo}/blob/{path}'
+
+    class Links(HTMLParser):
+        matched = False
+
+        def handle_starttag(self, tag, attrs):
+            if tag == 'a' and [v for k, v in attrs if k == 'href'] == [expected]:
+                self.matched = True
+
+    links = Links()
+    links.feed(references)
+    links.close()
+    return links.matched
+
+
 def lab_result_source(spec, source, note):
     """Only immutable first-party lab captures can support local measurements."""
     repos = {"datalab": "DataPlatform", "awslab": "AWS-Platform-Engineering-Lab",
@@ -1184,8 +1203,9 @@ def check_verification(slug, name, fm, parsed, body, spec):
             continue
         src = str(c['source']).strip()
         if lab_result_source(spec, src, c.get('observation')):
-            if not re.search(r'''href=["']''' + re.escape(src) + r'''["']''', ref):
-                err(slug, '%s verified_claims[%d] must link the exact capture in References' % (name, i))
+            if not lab_result_linked(src, ref):
+                err(slug, '%s verified_claims[%d] needs a GitHub /blob/ link in References '
+                          'for the same repo, full commit and file. Keep source raw.' % (name, i))
             continue
         if not src.startswith('https://'):
             err(slug, '%s verified_claims[%d] source is not https: %s' % (name, i, src))

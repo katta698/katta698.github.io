@@ -23,8 +23,9 @@ For supported lab measurements keep every claim in `verified_claims`.
 Never relocate evidence into `measured_claims`. Use the current lab skeleton.
 Each measurement needs an `observation` formatted as
 `Observed YYYY-MM-DD: command and measured result`, an immutable sanitized
-raw JSON result URL pinned to the full lab commit in `source`, and the same
-URL in References. Check that the capture actually supports the result.
+raw JSON result URL pinned to the full lab commit in `source`, and a readable GitHub
+file link in References (`https://github.com/OWNER/REPO/blob/SHA/PATH`)
+for the exact same repository, commit and result file. Check that the capture actually supports the result.
 Vendor facts still require vendor documentation. Preserve evidence on hold.
 
 If sandbox access fails, stop and request narrowly scoped owner permission.
