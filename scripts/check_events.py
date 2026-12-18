@@ -112,6 +112,7 @@ def deep_check(events):
     The daily workflow runs it, which is the right place for something that
     guards against the outside world changing rather than against an edit.
     """
+    import time
     from playwright.sync_api import sync_playwright
 
     bad = []
@@ -132,9 +133,16 @@ def deep_check(events):
             try:
                 pg.goto(url, wait_until="commit", timeout=35000)
                 # Validate rendered content without waiting for third-party resources.
-                pg.wait_for_function("document.body && document.body.innerText.trim().length >= 120", timeout=35000)
+                # Some vendor pages forbid JS eval. Read the rendered body
+                # through the browser locator and test its length in Python.
+                body = pg.locator("body")
+                deadline = time.monotonic() + 35
+                while len(body.inner_text(timeout=35000).strip()) < 120:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Timeout waiting for event page content")
+                    pg.wait_for_timeout(500)
                 pg.wait_for_timeout(1200)
-                text = pg.evaluate("() => document.body.innerText") or ""
+                text = body.inner_text(timeout=35000)
                 final = pg.url
             except Exception as exc:                        # noqa: BLE001
                 bad.append((e, "could not render: %s" % str(exc)[:45]))
@@ -392,6 +400,11 @@ def main():
         failures = deep_check(events)
         if args.upcoming and failures:
             failures = deep_check([e for e, _ in failures])
+            # Only retry transient timeouts. Preserve all content failures.
+            transient = [e for e, why in failures if 'timeout' in why.lower()]
+            if transient:
+                failures = [(e, why) for e, why in failures if 'timeout' not in why.lower()]
+                failures.extend(deep_check(transient))
         for e, why in failures:
             if retain_timeout(e, why, previous):
                 review.append(e['name'])
