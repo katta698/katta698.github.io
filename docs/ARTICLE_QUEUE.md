@@ -4,8 +4,19 @@ One queue serves the local worktrees under C:\Projects\Engineering. The worker
 builds in a temporary sibling directory on the same machine so existing lab
 configuration and Git hooks stay available. No server, cloud token or service
 installation is required. Each writer submits one new HTML source and its
-article images. The worker groups up to eight ready requests after a three-second
-collection window and makes one ordinary, non-forced push to main per passing group.
+article images. Each request gets its own isolated build, checks, commit and ordinary push.
+Preview applies the same output restrictions as release.
+
+## Shared maintenance
+
+Use the same central gateway from Claude and Codex when configured. The
+commands below describe the underlying worker. Do not submit a second copy.
+Before retrying a held request, compare its source and assets to main and
+other queued submissions. If cache tokens drift, run the independent
+Refresh shared asset references workflow on main, review its result and
+preview again. Never add unrelated files to the article. Run
+`python scripts/check_reader_health.py --live` to diagnose feed issues.
+Repair failing sources separately and retain all local hooks.
 
 ## Before first use
 
@@ -67,13 +78,13 @@ python scripts/submit_post.py drain
 * Submit tries to fast-forward the writer only when its inputs are unchanged.
   For queue-only use, run refresh from the originating worktree after publication.
   Preserve and review local edits if it refuses. Never force-update an author branch.
-* Held means the group was split on build or check failure and the isolated
+* Held means the isolated
   request needs review, or a shared push/hook failed. See the indicated log in
   the status directory. Retry requeues the same bytes. For new bytes, cancel
   the old request and submit the corrected file. Normal validation stays on.
 * A background refresh can advance main. The worker rebuilds from the new tip
-  up to four attempts. Only status-only changes allow reuse of article checks
-  for the same batch. Site-wide checks and push hooks still run. Exhausted
+  up to eight attempts. Only status-only changes allow reuse of article checks
+  for the same request. Site-wide checks and push hooks still run. Exhausted
   retries, network interruptions and crashes leave unfinished work queued.
   Drain again. Git commit trailers recover receipts after a lost response.
 * Queue payloads, logs and disposable build-cache data live under the common
@@ -92,7 +103,7 @@ python scripts/submit_post.py drain
    at a time. Build any architecture page, run `python scripts/publish.py`
    with the source stem, inspect the changes, commit only intended paths and
    push through ordinary hooks. Keep the queue paused during manual work.
-3. To undo a whole published batch, start a clean recovery branch at the latest
+3. To undo a published request, start a clean recovery branch at the latest
    origin/main and run `git revert <receipt-commit>`. Inspect the resulting
    diff and regenerate the index and navigation if newer articles have landed.
    Re-run the normal checks before merging the recovery branch. If a revert

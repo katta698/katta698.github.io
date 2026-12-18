@@ -119,13 +119,26 @@ Path('blog/cards.json').write_text(json.dumps(cards))
         for w, response in zip(roots, responses):
             self.assertIn("published", response)
             self.assertEqual(git(w, "status", "--porcelain"), "", response)
-        self.assertEqual(git(r, "rev-list", "--count", "main..origin/main"), "1")
+        self.assertEqual(git(r, "rev-list", "--count", "main..origin/main"), "3")
         self.assertEqual(
             len(json.loads(git(r, "show", "origin/main:blog/cards.json"))), 3
         )
         git(r, "merge", "--ff-only", "origin/main")
-        git(r, "revert", "--no-edit", "HEAD")
-        self.assertEqual(git(r, "diff", "HEAD~2", "HEAD"), "")
+        git(r, "revert", "--no-edit", "HEAD~3..HEAD")
+        self.assertEqual(git(r, "diff", "HEAD~6", "HEAD"), "")
+
+    def test_preview_and_release_reject_unrelated_output(self):
+        r = self.root
+        with (r / "scripts/sync_blog.py").open("a") as script:
+            script.write("\nPath('unrelated.html').write_text('unrelated')\n")
+        git(r, "commit", "-am", "fixture")
+        git(r, "push", "origin", "main")
+        source = article(r, "unexpected")
+        for action in ("preview", "submit"):
+            with self.assertRaises(subprocess.CalledProcessError):
+                agent(r, action, source)
+        self.assertIn("Unexpected output", agent(r, "status"))
+        self.assertEqual(git(r, "rev-parse", "origin/main"), git(r, "rev-parse", "main"))
 
     def test_hold_recover(self):
         r = self.root

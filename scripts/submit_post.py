@@ -254,6 +254,34 @@ def fetch():
     return git("rev-parse", MAIN)
 
 
+def stage_outputs(root, jobs):
+    """Use the same output boundary in the disposable preview and release trees."""
+    for job in jobs:
+        git("add", "--", *job["files"], cwd=root)
+    # Restrict output to known generated paths, never a blanket git add.
+    git(
+        "add",
+        "-u",
+        "--",
+        "blog",
+        "sitemap.xml",
+        "how-this-was-made",
+        "sw.js",
+        "index.html",
+        "resume.html",
+        "now.html",
+        cwd=root,
+    )
+    for job in jobs:
+        git("add", "--", "blog/" + job["slug"] + "/index.html", cwd=root)
+    git("add", "--", "blog/page", cwd=root)
+    extra = git("diff", "--name-only", cwd=root) or git(
+        "ls-files", "--others", "--exclude-standard", cwd=root
+    )
+    if extra:
+        raise Held("Unexpected output: " + extra[:300] + "\nCheck shared asset versions in a separate maintenance checkout. Do not stage unrelated files.")
+
+
 def publish(rows, folder):
     jobs = [json.loads(row[1]) for row in rows]
     keys = [row[0] for row in rows]
@@ -290,30 +318,7 @@ def publish(rows, folder):
                     if fetch() != base:
                         continue
                     raise
-                for job in jobs:
-                    git("add", "--", *job["files"], cwd=root)
-                # Restrict output to known generated paths, never a blanket git add.
-                git(
-                    "add",
-                    "-u",
-                    "--",
-                    "blog",
-                    "sitemap.xml",
-                    "how-this-was-made",
-                    "sw.js",
-                    "index.html",
-                    "resume.html",
-                    "now.html",
-                    cwd=root,
-                )
-                for job in jobs:
-                    git("add", "--", "blog/" + job["slug"] + "/index.html", cwd=root)
-                git("add", "--", "blog/page", cwd=root)
-                extra = git("diff", "--name-only", cwd=root) or git(
-                    "ls-files", "--others", "--exclude-standard", cwd=root
-                )
-                if extra:
-                    raise Held("Unexpected output: " + extra[:300])
+                stage_outputs(root, jobs)
                 git(
                     "commit",
                     "-qm",
@@ -356,11 +361,9 @@ def drain(db, folder):
     with leader(folder, wait=True):
         if (folder / "paused").exists():
             raise RuntimeError("Queue paused")
-        if db.execute("SELECT 1 FROM jobs WHERE state='queued'").fetchone():
-            time.sleep(3)
         while not (folder / "paused").exists():
             rows = db.execute(
-                "SELECT id,payload FROM jobs WHERE state='queued' ORDER BY rowid LIMIT 8"
+                "SELECT id,payload FROM jobs WHERE state='queued' ORDER BY rowid LIMIT 1"
             ).fetchall()
             if not rows:
                 return
@@ -479,6 +482,7 @@ def main():
         with checkout(base) as root:
             apply(root, jobs)
             build(root, jobs, sys.stdout)
+            stage_outputs(root, jobs)
         return
     if action in ("cancel", "retry"):
         if len(opts.args) != 1:

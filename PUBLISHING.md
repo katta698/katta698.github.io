@@ -4,7 +4,11 @@
 
 This section supersedes the manual push instructions below for new HTML
 articles with a unique slug. Keep all editorial, evidence and lab standards.
-When authorized to publish, use `python scripts/submit_post.py submit posts/FILE.html`.
+Claude and Codex must use one route per article. If the owner has configured
+the central publishing gateway, use its stage, preview and approved release
+steps for one immutable article and its assets per task. Never also submit
+that article locally. Otherwise, for authorized site worktree releases,
+use `python scripts/submit_post.py submit posts/FILE.html`.
 For review only use `preview`. The worker owns the build, checks, commit and push.
 Do not also run sync, stage generated pages or push HEAD:main for that article.
 Report the request ID and status. Stop on held or paused requests. Consult
