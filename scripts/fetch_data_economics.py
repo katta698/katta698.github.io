@@ -22,6 +22,9 @@ import io
 import json
 import os
 import sys
+import re
+import html
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
@@ -46,6 +49,8 @@ DATABRICKS = {
 }
 # Confluent stopped reporting. FY less nine months gives its final Q4.
 CONFLUENT = {
+    "prior_fy": 963642000, "prior_nine": 702422000,
+    "net_fy": -295275000, "net_nine": -216028000,
     "quarter_end": "2025-12-31", "fy_usd": 1_166_748_000, "nine_months_usd": 851_929_000,
     "annual": "0001699838-26-000006", "interim": "0001699838-25-000013",
     "deregistered": "0000950142-26-000892",
@@ -65,6 +70,24 @@ def quarters(rows):
             continue
         if 80 <= days <= 100:
             out.append(x)
+    # Some 10-Ks give only the full year. Use a matching fiscal start and
+    # an earlier nine-month report, never a calendar-quarter approximation.
+    direct = {x["end"] for x in out}
+    for annual in rows:
+        if annual.get("form") != "10-K" or not annual.get("start") or annual["end"] in direct:
+            continue
+        start = datetime.date.fromisoformat(annual["start"])
+        end = datetime.date.fromisoformat(annual["end"])
+        if not 360 <= (end-start).days <= 372:
+            continue
+        interim = [x for x in rows if x.get("form") == "10-Q"
+                   and x.get("start") == annual["start"] and x["filed"] <= annual["filed"]
+                   and 81 <= (end-datetime.date.fromisoformat(x["end"])).days <= 101]
+        if interim:
+            nine = max(interim, key=lambda x:x["filed"])
+            qstart = datetime.date.fromisoformat(nine["end"]) + datetime.timedelta(days=1)
+            out.append(dict(annual, start=qstart.isoformat(), val=annual["val"]-nine["val"],
+                            interim=nine["accn"]))
     out.sort(key=lambda x: (x["end"], x.get("filed", "")))
     return out
 
@@ -88,7 +111,12 @@ def firm(get, name, tick, cik, covers):
                  if x["end"][5:7] == last["end"][5:7]
                  and int(x["end"][:4]) == int(last["end"][:4]) - 1]
         yoy = ((last["val"] / prior[-1]["val"] - 1) * 100) if prior and prior[-1]["val"] else None
-        return {"name": name, "ticker": tick, "cik": cik, "covers": covers,
+        profit = json.loads(get(url.replace(concept, "NetIncomeLoss"), tries=2))
+        matches = {x["val"] for x in quarters(profit["units"]["USD"])
+                   if all(x[k] == last[k] for k in ("accn", "start", "end"))}
+        if len(matches) != 1:
+            raise ValueError(f"Net income does not match the revenue period for {tick}")
+        return {"net_income_usd": matches.pop(), "interim": last.get("interim"), "name": name, "ticker": tick, "cik": cik, "covers": covers,
                 "concept": concept, "quarter_end": last["end"],
                 "revenue_usd": last["val"], "yoy_pct": yoy,
                 "filed": last["filed"], "prior_usd": prior[-1]["val"] if prior else None,
@@ -98,9 +126,54 @@ def firm(get, name, tick, cik, covers):
                      % len(CONCEPTS)}
 
 
+def daily(payload, get):
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    quotes = payload.setdefault("quotes", {})
+    for row in payload["firms"]:
+        symbol = row["ticker"]
+        try:
+            url = f"https://api.nasdaq.com/api/quote/{symbol}/summary?assetclass=stocks"
+            quote = json.loads(get(url, tries=2))["data"]
+            value = int(quote["summaryData"]["MarketCap"]["value"].replace(",", ""))
+            if quote["symbol"] != symbol or value <= 0:
+                raise ValueError("Unexpected symbol or amount")
+            quotes[symbol] = dict(usd=value, checked=now)
+        except Exception as exc:
+            print(f"::warning::Nasdaq {symbol} refresh failed: {exc}")
+            quotes.setdefault(symbol, {})["failed"] = True
+
+    # Accept only explicit, co-dated figures in an official announcement.
+    db = payload["databricks"]
+    news = json.loads(Path(OUT).with_name("platform-news.json").read_text())["items"]
+    for row in sorted(news, key=lambda r:r["date"], reverse=True):
+        if (row["source"] != "Databricks newsroom" or row["date"] <= db["announced"]
+                or not re.fullmatch(r"https://www[.]databricks[.]com/company/newsroom/press-releases/[a-zA-Z0-9-]+", row["url"])
+                or not re.search(r"valuation|funding|revenue run.rate", row["title"], re.I)):
+            continue
+        try:
+            page = get(row["url"], tries=2).decode()
+            page = re.sub(r"<(script|style)\b.*?</\1>", "", page, flags=re.I|re.S)
+            text = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", page)).split())
+            value = set(re.findall(r"at (?:a )?\$([0-9.]+) billion valuation", text, re.I))
+            rates = set(re.findall(r"Databricks (?:surpasses|crosses) (?:an? )?\$([0-9.]+) billion revenue run.rate, growing >([0-9.]+)% year.over.year", text, re.I))
+            if len(value)!=1 or len(rates)!=1:
+                raise ValueError("Review new disclosure")
+            rate, growth = rates.pop()
+            db.update(valuation_usd=int(float(value.pop())*1e9), run_rate_above_usd=int(float(rate)*1e9),
+                      growth_above_pct=float(growth), announced=row["date"], url=row["url"])
+            break
+        except Exception as exc:
+            print(f"::warning::Databricks disclosure needs review: {exc}")
+
+
 def main():
     import fetch_cloud_economics as fce
 
+    old = json.loads(Path(OUT).read_text()) if Path(OUT).exists() else {}
+    if "--daily" in sys.argv:
+        daily(old, fce.get)
+        Path(OUT).write_text(json.dumps(old, indent=1, ensure_ascii=False)+"\n")
+        return 0
     rows = [firm(fce.get, *f) for f in FIRMS]
     failed = [r["name"] for r in rows if "error" in r]
 
@@ -131,7 +204,9 @@ def main():
     payload = {"generated": datetime.datetime.now(datetime.timezone.utc)
                             .strftime("%Y-%m-%dT%H:%M:%SZ"),
                "firms": rows,
-               "databricks": DATABRICKS, "confluent": CONFLUENT}
+               "databricks": old.get("databricks", DATABRICKS), "confluent": CONFLUENT,
+               "quotes": old.get("quotes", {})}
+    daily(payload, fce.get)
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with io.open(OUT, "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=1, ensure_ascii=False)

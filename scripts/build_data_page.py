@@ -1034,7 +1034,7 @@ def build():
     b.append("</details>")
 
     b = health
-    b.append(fold("Company revenue and valuation"))
+    b.append(fold("Company value, revenue and profit"))
     db = eco["databricks"]
     b.append(f'<p class="dt-note"><b>Databricks</b> · Private funding round · '
              f'<a href="{esc(db["url"])}" rel="noopener">{esc(db["announced"])}</a></p>')
@@ -1042,30 +1042,48 @@ def build():
              f'Databricks reported an annualized revenue run rate above '
              f'${db["run_rate_above_usd"]/1e9:g}B, up more than {db["growth_above_pct"]}% year over year.</p>')
     b.append('<p class="dt-note">Valuation estimates the company’s worth at that round. '
-             'Run rate projects a year at the current pace. Neither measures sales earned in a quarter.</p>')
-    b.append('<h3>Quarterly revenue</h3>')
-    b.append(f'<p class="dt-note">Company-wide sales in USD, compared with the same quarter a year earlier. '
-             f'SEC data checked {esc(eco["generated"][:10])} UTC. Select a filing for the original figures.</p>')
+             'Run rate projects a year at the current pace. The announcement gives no quarterly revenue or net income.</p>')
+    b.append('<h3>Public companies</h3>')
+    b.append(f'<p class="dt-note">USD · Growth compares sales with the same quarter last year. Annualized sales equal four times quarterly revenue, a simple estimate that ignores seasonality. '
+             f'SEC data checked {esc(eco["generated"][:10])} UTC. Market cap is the stock market value at the last Nasdaq check and may be delayed.</p>')
     def filing(cik, accn, label):
         url = f'https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accn.replace("-", "")}/{accn}-index.html'
         return f'<a href="{url}" rel="noopener">{esc(label)}</a>'
-    b.append('<div class="dt-scroll"><table class="dt-tbl"><thead><tr>'
-             '<th>Company</th><th>Quarter ended</th><th>Revenue</th><th>YoY</th><th>Filed</th></tr></thead><tbody>')
+    b.append('<ul class="dt-list">')
+    def money(n):
+        return f'${abs(n)/1e6:,.3f}M'
     for f in eco["firms"]:
         yoy = f.get("yoy_pct")
-        shown = "&mdash;" if yoy is None else f'{yoy:+.1f}%'
+        growth = "" if yoy is None else f' ({yoy:+.1f}% YoY)'
         link = filing(f["cik"], f["accn"], f["form"]+" · "+f["filed"])
-        b.append(f'<tr><th>{esc(f["name"])}</th><td class="dt-num">{esc(f["quarter_end"])}</td>'
-                 f'<td class="dt-num">${f["revenue_usd"]/1e6:,.3f}M</td>'
-                 f'<td class="dt-num">{shown}</td><td>{link}</td></tr>')
-    b.append("</tbody></table></div>")
+        if f.get("interim"):
+            link += " less " + filing(f["cik"], f["interim"], "nine months")
+        q = eco.get("quotes", {}).get(f["ticker"], {})
+        cap = "Market cap unavailable"
+        if q.get("usd"):
+            url = "https://www.nasdaq.com/market-activity/stocks/"+f["ticker"].lower()
+            stamp = esc(q["checked"][:16].replace("T", " "))
+            cap = f'<a href="{url}" rel="noopener">${q["usd"]/1e9:,.2f}B market cap</a> · {stamp} UTC'
+            if q.get("failed"):
+                cap += " · Last known value, refresh failed"
+        profit = f["net_income_usd"]
+        outcome = "Net loss" if profit < 0 else "Net income"
+        sales = f["revenue_usd"]
+        b.append(f'<li><b>{esc(f["name"])}</b> · {cap}<br>'
+                 f'Quarter ended {esc(f["quarter_end"])} · {link}<br>'
+                 f'Revenue {money(sales)}{growth} · Annualized ${sales*4/1e9:.3f}B<br>'
+                 f'{outcome} {money(profit)} · Net margin {profit/sales:+.2%}</li>')
+    b.append("</ul>")
     cf = eco["confluent"]
-    quarter = (cf["fy_usd"] - cf["nine_months_usd"])/1e6
-    b.append(f'<p class="dt-note"><b>Confluent · Historical</b> · ${quarter:,.3f}M for the quarter ended '
-             f'{esc(cf["quarter_end"])}, calculated from the '
-             f'{filing(1699838, cf["annual"], "full year")} less the '
+    quarter = cf["fy_usd"] - cf["nine_months_usd"]
+    growth = quarter/(cf["prior_fy"]-cf["prior_nine"])-1
+    loss = cf["net_nine"]-cf["net_fy"]
+    b.append(f'<p class="dt-note"><b>Confluent · Historical</b> · Quarter ended {esc(cf["quarter_end"])}<br>'
+             f'Revenue {money(quarter)} ({growth:+.1%} YoY) · Annualized ${quarter*4/1e9:.3f}B<br>'
+             f'Net loss {money(loss)} · Net margin {-loss/quarter:+.2%}<br>'
+             f'Calculated from the {filing(1699838, cf["annual"], "full year")} less the '
              f'{filing(1699838, cf["interim"], "first nine months")}. '
-             f'{filing(1699838, cf["deregistered"], "Form 15")} filed March 27, 2026.</p>')
+             f'{filing(1699838, cf["deregistered"], "Form 15")} filed March 27, 2026. No current standalone market cap.</p>')
     b.append("</details>")
 
     b = stack
@@ -1327,8 +1345,8 @@ def build():
          "{} release and blog feeds, {:,} items held".format(
              len(ok), len(rel.get("releases", []))),
          "daily"),
-        ("Company revenue and valuation",
-         "SEC filings · Databricks funding announcement", "SEC weekly · funding dated separately"),
+        ("Company value, revenue and profit",
+         "SEC filings · Nasdaq · Databricks newsroom", "SEC weekly · market cap and announcements daily"),
         ("The support cliff",
          "endoflife.date, a community-maintained index; each engine links "
          "to the vendor&rsquo;s own lifecycle page", "weekly"),
