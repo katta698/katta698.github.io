@@ -39,7 +39,8 @@ permissions:
 concurrency:
   # One at a time. Two runs importing the same store would race on the commit,
   # and the loser would silently drop whatever the winner added.
-  group: refresh-events
+  group: website-maintenance-writes
+  queue: max
   cancel-in-progress: false
 
 jobs:
@@ -47,6 +48,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -102,8 +106,16 @@ jobs:
           git commit -m "Cloud events: refresh from vendor feeds (${n} events)"
           # Rebase rather than force: the hourly status job and a person may
           # both have pushed since checkout.
-          git pull --rebase --autostash origin main
-          git push origin HEAD:main
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git rebase --autostash FETCH_HEAD
+            if git push origin HEAD:main; then exit 0; fi
+            git fetch origin main
+            if git merge-base --is-ancestor HEAD FETCH_HEAD; then exit 0; fi
+            test "$(git rev-parse HEAD^)" != "$(git rev-parse FETCH_HEAD)" || exit 1
+            sleep "$attempt"
+          done
+          exit 1
           # verify-events.yml checks archived links independently.
 
       - name: Signal any pending link checks

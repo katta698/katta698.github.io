@@ -215,6 +215,9 @@ def build(root, jobs, log, reuse=False):
         if run(root, log, sys.executable, "scripts/" + script + ".py", *args):
             raise Held(script + " failed")
 
+    for job in jobs:
+        if Path(job["source"]).name.startswith("data-"):
+            check("check_data_route", job["source"], job["slug"])
     architecture = [
         job["source"] for job in jobs if ARCH.match(Path(job["source"]).name)
     ]
@@ -250,12 +253,42 @@ def checkout(base):
 
 
 def fetch():
-    git("fetch", "--quiet", "origin", "refs/heads/main:" + MAIN)
-    return git("rev-parse", MAIN)
+    # Never treat a failed fetch as an up-to-date remote.
+    for delay in (1, 3, None):
+        try:
+            git("fetch", "--quiet", "origin", "refs/heads/main:" + MAIN)
+            return git("rev-parse", MAIN)
+        except subprocess.CalledProcessError:
+            if delay is None:
+                raise
+            time.sleep(delay)
 
 
-def stage_outputs(root, jobs):
+def guard_package(root, job):
+    from publication_gate import receipt, verify
+    payload = receipt(root, job)
+    path = root / ".github/article-receipts" / (job["slug"] + ".json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x", encoding="utf8") as stream:
+        json.dump(payload, stream, sort_keys=True, indent=2)
+        stream.write("\n")
+    verify(root)
+    git("add", "--", path.relative_to(root).as_posix(), cwd=root)
+
+
+def stage_outputs(root, jobs, release=False):
     """Use the same output boundary in the disposable preview and release trees."""
+    if (root / ".github/publication-baseline.json").is_file():
+        if len(jobs) != 1:
+            raise Held("One article per release required")
+        if release and not (os.environ.get("GITHUB_ACTIONS") == "true"
+                            and os.environ.get("GITHUB_REPOSITORY") == "katta698/engineering-agents"
+                            and re.fullmatch("[a-f0-9]{40}", os.environ.get("ARTICLE_RELEASE_REVISION",""))):
+            raise Held("Use the private central publisher. No local release fallback.")
+        try:
+            guard_package(root, jobs[0])
+        except (OSError, ValueError, KeyError) as exc:
+            raise Held("Receipt validation failed: " + str(exc)) from exc
     for job in jobs:
         git("add", "--", *job["files"], cwd=root)
     # Restrict output to known generated paths, never a blanket git add.
@@ -318,7 +351,7 @@ def publish(rows, folder):
                     if fetch() != base:
                         continue
                     raise
-                stage_outputs(root, jobs)
+                stage_outputs(root, jobs, release=True)
                 git(
                     "commit",
                     "-qm",
@@ -332,12 +365,25 @@ def publish(rows, folder):
                     raise RuntimeError("Paused before push. Requests retained.")
                 if fetch() != base:
                     continue
-                rc = run(root, log, "git", "push", "origin", "HEAD:refs/heads/main")
+                # Capture rejection type. A hook failure must stay held even
+                # when a scheduled writer advances main at the same instant.
+                pushed = subprocess.run(
+                    ["git", "push", "--porcelain", "origin", "HEAD:refs/heads/main"],
+                    cwd=root, capture_output=True, text=True, errors="replace",
+                    env=dict(os.environ, LC_ALL="C"))
+                print(pushed.stdout, pushed.stderr, file=log, flush=True)
                 tip = fetch()
                 if git("merge-base", commit, tip) == commit:
                     return commit
-                if tip == base or not rc:
+                race = any(reason in pushed.stdout for reason in (
+                    "[rejected] (fetch first)", "[rejected] (non-fast-forward)",
+                    "[remote rejected] (incorrect old value provided)",
+                    "[remote rejected] (failed to update ref)",
+                    "[remote rejected] (cannot lock ref 'refs/heads/main': is at"))
+                if tip == base or not pushed.returncode or not race:
                     raise Held("Push or hook failed. Inspect log before retrying.")
+                print("Concurrent update, rebuilding from current main", file=log, flush=True)
+                time.sleep(min(2 ** attempt, 8))
     raise RuntimeError("Main moved repeatedly. Submissions retained for drain.")
 
 
