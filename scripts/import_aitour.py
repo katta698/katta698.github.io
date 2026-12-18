@@ -175,7 +175,7 @@ def main():
         ctx = b.new_context(viewport={"width": 1440, "height": 1600})
         pg = ctx.new_page()
         # Wait for directory content, not every third-party asset.
-        pg.goto(TOUR, wait_until="domcontentloaded", timeout=90000)
+        pg.goto(TOUR, wait_until="commit", timeout=90000)
         pg.wait_for_function("() => (" + SCRAPE + ")().length > 0", timeout=60000)
         pg.wait_for_timeout(7000)
         found = pg.evaluate(SCRAPE)
