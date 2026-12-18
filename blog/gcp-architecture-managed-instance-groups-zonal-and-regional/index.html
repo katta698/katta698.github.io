@@ -1,0 +1,681 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>GCP Architecture Series #127 — Managed Instance Groups: Zonal and Regional | Jayanth Katta Blog</title>
+<meta name="description" content="A regional managed instance group is the standard answer to zonal failure, and it does what it says — the surviving zones keep serving. What it does not do, unless you have configured autoscaling, is replace the capacity the failed zone was carrying. The group reports healthy on a third less compute, indefinitely, until the zone comes back. Google&#x27;s remedy is not a setting but arithmetic you have to do at creation time, and the zone choice that arithmetic depends on cannot be changed afterwards."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="Managed Instance Groups: Zonal and Regional"/>
+<meta property="og:description" content="A regional managed instance group is the standard answer to zonal failure, and it does what it says — the surviving zones keep serving. What it does not do, unless you have configured autoscaling, is replace the capacity the failed zone was carrying. The group reports healthy on a third less compute, indefinitely, until the zone comes back. Google&#x27;s remedy is not a setting but arithmetic you have to do at creation time, and the zone choice that arithmetic depends on cannot be changed afterwards."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/gcp-architecture-managed-instance-groups-zonal-and-regional/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="Managed Instance Groups: Zonal and Regional"/>
+<meta name="twitter:description" content="A regional managed instance group is the standard answer to zonal failure, and it does what it says — the surviving zones keep serving. What it does not do, unless you have configured autoscaling, is replace the capacity the failed zone was carrying. The group reports healthy on a third less compute, indefinitely, until the zone comes back. Google&#x27;s remedy is not a setting but arithmetic you have to do at creation time, and the zone choice that arithmetic depends on cannot be changed afterwards."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/gcp-architecture-managed-instance-groups-zonal-and-regional/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/brand-mark-96.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=7bb683fb"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=38d103c8" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=38d103c8">
+<script src="/blog/assets/site-footer.js?v=38d103c8" data-site-footer defer></script>
+<script type="application/ld+json" id="blog-schema">{"@context":"https://schema.org","@graph":[{"@type":"BlogPosting","headline":"GCP Architecture Series #127 — Managed Instance Groups: Zonal and Regional","url":"https://jayanthkatta.com/blog/gcp-architecture-managed-instance-groups-zonal-and-regional/","mainEntityOfPage":"https://jayanthkatta.com/blog/gcp-architecture-managed-instance-groups-zonal-and-regional/","datePublished":"2026-12-18","author":{"@type":"Person","name":"Jayanth Katta","url":"https://jayanthkatta.com/"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://jayanthkatta.com/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://jayanthkatta.com/blog/"},{"@type":"ListItem","position":3,"name":"GCP Architecture Series #127 — Managed Instance Groups: Zonal and Regional","item":"https://jayanthkatta.com/blog/gcp-architecture-managed-instance-groups-zonal-and-regional/"}]}]}</script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>GCP Architecture Series #127 — Managed Instance Groups: Zonal and Regional…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">GCP</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">GCP Architecture Series</span></div>
+      <h1>GCP Architecture Series #127 — Managed Instance Groups: Zonal and Regional</h1>
+      <p class="post-description">A regional managed instance group is the standard answer to zonal failure, and it does what it says — the surviving zones keep serving. What it does not do, unless you have configured autoscaling, is replace the capacity the failed zone was carrying. The group reports healthy on a third less compute, indefinitely, until the zone comes back. Google's remedy is not a setting but arithmetic you have to do at creation time, and the zone choice that arithmetic depends on cannot be changed afterwards.</p>
+      <div class="post-info">
+        <span>Dec 18, 2026</span>
+        <span class="post-info-dot"></span>
+        <span>13 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 18 December 2026.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="gcp-architecture-managed-instance-groups-zonal-and-regional" data-topics="GCP,Architecture,GCP Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official Google Cloud Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      #126 ended on the artefact; this is the thing that consumes it. The vocabulary first, because it is simpler than the marketing suggests: <em>a managed instance group (MIG) that spreads its VMs across multiple zones in a region is also known as a regional MIG. A MIG that is confined to a single zone is also known as a zonal MIG.</em> One object, two footprints.
+    </p>
+    <p>
+      Google has a stated default &mdash; <em>when you design resilient and scalable applications, Google recommends regional MIGs over zonal MIGs for the following reasons</em> &mdash; and the headline reason is the obvious one: <em>spreading your workload across multiple zones in a region helps protect you from extreme cases where all instances in a single zone fail.</em>
+    </p>
+    <p>
+      Both kinds need #126's output, referenced the way #126 recommended. <em>Create an instance template, which is required in order to create a managed instance group</em>, and <em>when you create the MIG, you can specify either the ID or the name of an instance template. Google recommends that you specify the ID because, unlike names, instance template IDs can't be reused.</em> That recommendation appears on the MIG creation page too, which is where it actually bites.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">1</div>
+        <strong>"A zone went down, the group stayed green, and we were overloaded"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>
+          Both halves of that are the documented behaviour. <em>Instances in the remaining zones continue to serve traffic. Unless you configure autoscaling, the MIG doesn't add new instances or redistribute existing instances. After the failed zone recovers, the MIG resumes serving traffic from that zone.</em>
+        </p>
+        <p>
+          So a regional MIG protects the <em>service</em> from disappearing, not the <em>capacity</em> from shrinking. A three-zone group that loses a zone keeps running at two thirds of its size for as long as the outage lasts, and from the group's own point of view nothing is wrong &mdash; it has no instruction to grow.
+        </p>
+        <span class="fix-label">Correct approach</span>
+        <p>
+          Either configure autoscaling, or buy the headroom at creation. The creation page carries the instruction most people read past: <em>remember to provision enough VMs to support your application if a zone failure happens.</em> The arithmetic for that is published, and is the subject of the next section.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">2</div>
+        <strong>"We need to add a fourth zone to this group"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>
+          Not to an existing one. <em>If you want to choose the number of zones or choose the specific zones the group runs in, you must do that when you first create the group. After you choose specific zones during creation, you can't change or update the zones later.</em>
+        </p>
+        <p>
+          And the default does not do what people assume in either direction. <em>To select more than three zones within a region, you must explicitly specify the individual zones. For example, to select all four zones within a region, you must provide all four zones explicitly in your request. If you don't, Compute Engine selects three zones by default.</em> Equally, <em>to select two or fewer zones in a region, you must explicitly specify the individual zones. Even if the region only contains two zones, you must still explicitly specify the zones in your request.</em>
+        </p>
+        <span class="fix-label">Correct approach</span>
+        <p>
+          Decide the zone list deliberately at creation and write it into your infrastructure code explicitly, even when it matches the default. "We are in a four-zone region so we get four zones" is wrong, and it is wrong permanently, because the only remedy is a new group.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">3</div>
+        <strong>"We have one VM that needs to fail over between zones"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>
+          Then a MIG is the wrong tool, and Google says so directly: <em>if your workload runs on a single VM instead of a group of VMs and requires automated failovers across zones, then use a high availability controller instead of a regional MIG.</em>
+        </p>
+        <p>
+          The reason follows from the first challenge. A regional MIG's resilience is statistical &mdash; it works because losing one zone leaves others running. With a group of one, there is nothing left over. Google is explicit about the degenerate case: <em>creating a single-zone regional MIG is not recommended because it offers the minimum guarantee for highly available applications. If the zone fails, your entire MIG is unavailable, potentially disrupting your users.</em>
+        </p>
+        <span class="fix-label">Correct approach</span>
+        <p>
+          Match the mechanism to the shape of the workload. Groups get regional MIGs; singletons get a high availability controller, which is the component built for exactly that failover.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <p>
+      One object, two footprints, four distribution shapes, and a capacity rule you apply before anything breaks.
+    </p>
+
+    <figure class="screenshot">
+      <img src="/blog/assets/diagrams/gcp-127-managed-instance-groups-zonal-and-regional.svg" alt="Diagram: managed instance groups on Compute Engine, zonal and regional; a managed instance group spread across multiple zones in a region is a regional MIG while one confined to a single zone is a zonal MIG, and Google recommends regional over zonal, with both requiring an instance template referenced by its identifier rather than its reusable name, and regional groups managing up to two thousand instances, twice the zonal ceiling, raisable to four thousand, though a single virtual machine needing automated cross-zone failover should use a high availability controller instead; the central catch is that when a zone fails the instances in the remaining zones continue serving but, unless autoscaling is configured, the group adds no new instances and redistributes none of the existing ones until the failed zone recovers, so a three-zone group that loses a zone serves on at two thirds of its size indefinitely while reporting itself healthy, which is why the creation page instructs you to provision enough virtual machines to support the application if a zone failure happens; the published arithmetic is explicit, since three zones preserve at least two thirds of serving capacity but overprovisioning to 150 percent ensures that losing one third of capacity still supports 100 percent of traffic, worked through as twenty needed instances across three zones requiring an additional fifty percent, that is ten more for a total of thirty, so that any single zone failure still leaves twenty serving, while two zones instead require doubling to forty so each zone holds twenty, and a single-zone regional group is not recommended because a zone failure makes the entire group unavailable; zone selection is a create-time decision that cannot be revisited, since the default is three zones chosen automatically and choosing the number or the specific zones must happen at creation with no later change permitted, where selecting four zones requires naming all four explicitly or Compute Engine picks three, and selecting two or fewer also requires explicit naming even in a two-zone region, while a group left to its defaults periodically checks hardware availability and begins scheduling into zones that support the required machines, so excluding a zone means not selecting it at creation; four target distribution shapes encode different priorities, namely EVEN as the default keeping zone counts within one of each other and recommended for highly available serving, BALANCED prioritising zones with available resources while spreading evenly to limit zonal failure impact, ANY fulfilling the requested count within resource constraints and maximising use of unused zonal reservations for batch workloads not requiring high availability, and ANY SINGLE ZONE placing everything in one zone chosen on hardware, quota and matching reservations, with the three non-default shapes also removing the need to verify manually which zones support the specified hardware; and finally an unmanaged instance group is a collection of virtual machines in a single project, zone, network and subnet, useful for machines needing individual tuning, with Google steering toward managed groups for consistent configuration and noting that no regional unmanaged instance group exists" />
+      <figcaption>What happens when a zone fails, and the capacity arithmetic that decides whether it matters.</figcaption>
+    </figure>
+
+    <h3>The overprovisioning rule, with Google's own numbers</h3>
+    <p>
+      The starting position is already good: three zones <em>already helps you preserve at least 2/3 of your serving capacity, and if a single zone fails, the other two zones in the region can continue to serve traffic without interruption.</em> Two thirds is not nothing. It is also not enough if your service was sized for the whole.
+    </p>
+    <p>
+      So the documented target is explicit: <em>by overprovisioning to 150%, you can ensure that if 1/3 of the capacity is lost, 100% of traffic is supported by the remaining zones.</em> Worked out: <em>if you need 20 instances in your MIG across three zones, we recommend, at a minimum, an additional 50% of instances. In this case, 50% of 20 is 10 more instances, for a total of 30 instances in the group.</em> Then the payoff &mdash; <em>if any single zone fails, you still have 20 instances serving traffic.</em>
+    </p>
+    <p>
+      Fewer zones costs more, not less, which is the counterintuitive part. <em>To provision your instances in two zones instead of three, Google recommends doubling the number of instances. For example, if you need 20 instances for your service, distributed across two zones, we recommend that you configure a regional MIG with 40 instances, so that each zone has 20 instances.</em> Two zones means each zone must be able to carry the whole service alone; three zones means each carries half the loss.
+    </p>
+    <p>
+      One detail for anyone whose numbers do not divide cleanly: <em>if the number of instances in your group is not equally divisible across two zones, Compute Engine evenly divides the group of VMs and randomly puts the remaining instances in one of the zones.</em> Randomly &mdash; so on an odd count, which zone carries the extra is not something you control or should plan around.
+    </p>
+
+    <h3>Size ceilings differ, and that is a real reason to go regional</h3>
+    <p>
+      Resilience is the headline reason for regional, but there is a capacity reason too: <em>you can use regional MIGs to manage up to 2,000 instances, twice as many as zonal MIGs. If you need more instances, then you can increase the size limit of a regional MIG to 4,000 instances.</em>
+    </p>
+    <p>
+      Worth reading alongside the overprovisioning rule, because the two interact: the headroom you buy for resilience counts against the group's size ceiling, not just against your bill. A fleet large enough to need most of the default regional limit for its serving capacity is a fleet whose 150% target sits beyond it, and that is a raised-limit conversation rather than a configuration change.
+    </p>
+
+    <h3>The group follows the hardware unless you stop it</h3>
+    <p>
+      A regional MIG is not static about where it can place instances. <em>Google regularly expands its infrastructure by making specialized hardware available in more zones. A regional MIG periodically checks hardware availability and automatically starts scheduling instances in zones which support required machines.</em>
+    </p>
+    <p>
+      That is mostly helpful and occasionally not, and the control is the same create-time decision as everything else here: <em>if for any reason you don't want to run your instances in some zones, don't select those zones when creating your group.</em> There is no "exclude this zone later" lever, because there is no changing the zone list later.
+    </p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <p>
+      Four target distribution shapes decide how the group spreads itself, and each one is really a statement about what you are optimising for. Google frames the choice around a specific trigger: <em>but if you need hardware that is not available in all zones, or if you need to prioritize the use of zonal reservations, you might prefer a different distribution.</em>
+    </p>
+    <p>
+      <strong>EVEN</strong> is the default and the availability choice: <em>EVEN (default): the group creates and deletes VMs to achieve and maintain the same number of VMs across the selected zones. In an EVEN distribution, the number of VMs does not differ by more than 1 between any two zones. Recommended for highly available serving workloads.</em> The within-one guarantee is what makes the overprovisioning arithmetic above reliable &mdash; if the group can drift, "one third of capacity" stops being the loss you planned for.
+    </p>
+    <p>
+      <strong>BALANCED</strong> trades a little evenness for availability of supply: <em>BALANCED: the group prioritizes creation of VMs in zones where resources are available, while distributing VMs as evenly as possible across selected zones to minimize the impact of zonal failure.</em> The right answer when capacity constraints are real but you still care about zonal spread.
+    </p>
+    <p>
+      <strong>ANY</strong> drops the spread requirement entirely in favour of getting the machines: <em>ANY: the group picks zones for creating VM instances to fulfill the requested number of VMs within present resource constraints and to maximize utilization of unused zonal reservations. Recommended for batch workloads that do not require high availability.</em> Note the explicit scoping to batch &mdash; this shape will happily concentrate your fleet.
+    </p>
+    <p>
+      <strong>ANY&nbsp;SINGLE&nbsp;ZONE</strong> goes further and is honest about it: <em>ANY SINGLE ZONE: the group creates all VM instances within a single zone. The zone is chosen based on hardware support, current resource and quota availability, and matching reservations.</em> A regional MIG deliberately behaving like a zonal one, which is sensible when inter-VM communication matters more than surviving a zone.
+    </p>
+    <p>
+      There is a practical bonus to the three non-default shapes that is easy to miss, and it removes a genuinely tedious job: <em>if you set its shape to BALANCED, ANY, or ANY_SINGLE_ZONE, you don't need to manually verify which zones support the hardware that you specify in the MIG's configuration.</em> Select every zone in the region, pick one of those shapes, and the group works out where your machine type actually exists. With EVEN you are back to checking by hand.
+    </p>
+    <p>
+      That creates a mild tension worth naming. EVEN is recommended for high-availability serving and gives the predictable distribution the capacity planning depends on; BALANCED gives you automatic hardware discovery and better odds of getting instances at all under constraint. For a serving workload on a common machine type, EVEN. For a serving workload on scarce hardware &mdash; GPUs, from #120 &mdash; BALANCED is likely the pragmatic choice, with the caveat that your loss-per-zone assumption becomes approximate.
+    </p>
+
+    <h3>Where an unmanaged group still fits</h3>
+    <p>
+      For completeness, since the alternative is one menu item away. <em>An unmanaged instance group is a collection of virtual machine (VM) instances that reside in a single project, zone, VPC network, and subnet</em>, and it exists for the opposite requirement: it is <em>useful for grouping together VMs that require individual configuration settings or tuning.</em>
+    </p>
+    <p>
+      Google steers away from it clearly: <em>for VMs that require consistent configuration settings, you can use a managed instance group (MIG) that's based on an instance template. When possible, consider using managed instance groups instead of unmanaged ones.</em> And there is a structural limit that matters for this post's subject: <em>while you can create a regional managed instance group, you cannot create a regional unmanaged instance group.</em>
+    </p>
+    <p>
+      So everything in this post about surviving a zonal failure is available only on the managed side. An unmanaged group is single-zone by construction. #132 takes that properly; the short version is that choosing unmanaged means choosing to handle zonal resilience yourself.
+    </p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>Situation</th>
+            <th>Decision</th>
+            <th>Because</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Regional MIG sized to current demand</strong></td>
+            <td><strong>Overprovision to 150%, or configure autoscaling</strong></td>
+            <td><strong>Without autoscaling the group does not replace a failed zone's capacity.</strong></td>
+          </tr>
+          <tr>
+            <td>Three zones, 20 instances needed</td>
+            <td>Provision 30</td>
+            <td>Google's worked example; leaves 20 serving after a zone loss.</td>
+          </tr>
+          <tr>
+            <td>Two zones, 20 instances needed</td>
+            <td>Provision 40</td>
+            <td>Each zone must carry the whole service alone.</td>
+          </tr>
+          <tr>
+            <td>Single-zone regional MIG</td>
+            <td>Do not</td>
+            <td>A zone failure takes the entire group down.</td>
+          </tr>
+          <tr>
+            <td>One VM needing cross-zone failover</td>
+            <td>High availability controller, not a MIG</td>
+            <td>Stated explicitly for single-VM workloads.</td>
+          </tr>
+          <tr>
+            <td>Any new group</td>
+            <td>Name the zones explicitly in code</td>
+            <td>The default is three, whatever the region contains.</td>
+          </tr>
+          <tr>
+            <td>Four-zone region, want all four</td>
+            <td>List all four</td>
+            <td>Otherwise Compute Engine selects three.</td>
+          </tr>
+          <tr>
+            <td>Two-zone region</td>
+            <td>Still list both explicitly</td>
+            <td>Required even when the region has only two.</td>
+          </tr>
+          <tr>
+            <td>Needing to change a group's zones</td>
+            <td>Create a new group</td>
+            <td>Zones cannot be changed after creation.</td>
+          </tr>
+          <tr>
+            <td>Excluding a zone</td>
+            <td>Omit it at creation</td>
+            <td>The group otherwise follows hardware availability into new zones.</td>
+          </tr>
+          <tr>
+            <td>Highly available serving workload</td>
+            <td>EVEN</td>
+            <td>Counts stay within one of each other, so loss is predictable.</td>
+          </tr>
+          <tr>
+            <td>Serving workload on scarce hardware</td>
+            <td>BALANCED</td>
+            <td>Prioritises zones with resources while still spreading.</td>
+          </tr>
+          <tr>
+            <td>Batch workload</td>
+            <td>ANY</td>
+            <td>Explicitly for workloads not requiring high availability.</td>
+          </tr>
+          <tr>
+            <td>Heavy inter-VM communication</td>
+            <td>ANY SINGLE ZONE</td>
+            <td>All VMs in one zone, chosen on hardware and reservations.</td>
+          </tr>
+          <tr>
+            <td>Unsure which zones have your machine type</td>
+            <td>Select all zones, use a non-EVEN shape</td>
+            <td>Those shapes check resource availability for you.</td>
+          </tr>
+          <tr>
+            <td>Fleet beyond the zonal size ceiling</td>
+            <td>Regional, not zonal</td>
+            <td>Regional manages up to 2,000, twice the zonal ceiling.</td>
+          </tr>
+          <tr>
+            <td>Needing beyond 2,000</td>
+            <td>Request the raised limit</td>
+            <td>A regional MIG can be raised to 4,000.</td>
+          </tr>
+          <tr>
+            <td>VMs needing individual tuning</td>
+            <td>Unmanaged group, and own the resilience</td>
+            <td>There is no regional unmanaged instance group.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The one to look at today</h3>
+    <p>
+      For every regional MIG you run, compare its target size against the traffic it is sized to serve, and ask what happens at two thirds of that number. If the honest answer is "we would be overloaded", then the group is multi-zone for availability of the service and not for availability of the capacity &mdash; which is a real but much weaker property than most dashboards imply. Then check whether autoscaling is configured, because that is the one mechanism that turns a zonal failure into a self-correcting event rather than a permanent shortfall.
+    </p>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      The thing I keep noticing about Google's resilience documentation is how carefully it declines to overclaim. It would have been easy to write "a regional MIG protects you from zonal failure" and leave it there. Instead the page says the surviving zones keep serving, then immediately says the group will not add or move anything unless you configured autoscaling, then devotes a section to arithmetic for buying headroom.
+    </p>
+    <p>
+      That is three sentences describing a feature honestly rather than one describing it well, and the honest version is the one that changes what you build. The failure mode this post is about is not Google's &mdash; it is reading the first sentence, recognising it as the thing you wanted, and not needing the other two. A green group on two thirds of its compute is exactly what was promised. It is just not what was planned for.
+    </p>
+
+    <div class="callout">
+      <strong>Next in this series</strong>
+      <p>#128 takes the mechanism that decides an instance is broken in the first place: autohealing and health checks.</p>
+    </div>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official Google Cloud Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official Google Cloud Reference</h2>
+    <ul>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups" target="_blank" rel="noopener">Instance groups</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/regional-migs" target="_blank" rel="noopener">About regional MIGs</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/distributing-instances-with-regional-instance-groups" target="_blank" rel="noopener">Create a MIG with VMs in multiple zones in a region</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/creating-groups-of-managed-instances" target="_blank" rel="noopener">Creating managed instance groups</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/creating-groups-of-unmanaged-instances" target="_blank" rel="noopener">Group unmanaged VMs together</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/about-repair" target="_blank" rel="noopener">About repairing VMs in a MIG</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/autohealing-instances-in-migs" target="_blank" rel="noopener">Managed instance group health checks</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/rolling-out-updates-to-managed-instance-groups" target="_blank" rel="noopener">Updating MIGs</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/stateful-migs" target="_blank" rel="noopener">Stateful MIGs</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/about-resize-requests-mig" target="_blank" rel="noopener">About resize requests in a MIG</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/adding-an-instance-group-to-a-load-balancer" target="_blank" rel="noopener">Adding an instance group to a load balancer</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-templates" target="_blank" rel="noopener">Instance templates</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">GCP</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">GCP Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/aws-daily-intelligence-rds-encryption-changes/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">AWS Daily Intelligence #105 — Encryption you can change, on an instance you cannot modify</span></a><a href="/blog/azure-architecture-azure-hybrid-benefit/" class="post-nav-link next"><span class="post-nav-dir">Next →</span><span class="post-nav-title">Azure Architecture Series #127 — Azure Hybrid Benefit</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/gcp-architecture-managed-instance-groups-zonal-and-regional/';
+      this.page.identifier = 'gcp-architecture-managed-instance-groups-zonal-and-regional';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=38d103c8"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>
