@@ -12,4 +12,15 @@ def check(path, slug):
 
 
 if __name__ == '__main__':
-    check(*sys.argv[1:])
+    if len(sys.argv) == 1:
+        # Full-site preflight must catch a broken registry even before Data #01.
+        check("posts/data-01-routing-probe.html", "data-01-routing-probe")
+        from pathlib import Path
+        import yaml
+        for source in sorted((Path(__file__).resolve().parents[1] / "posts").glob("data-*.html")):
+            front = source.read_text(encoding="utf-8-sig").split("---", 2)
+            if len(front) != 3 or front[0].strip():
+                raise SystemExit(f"Missing front matter in {source.name}")
+            check(str(source), yaml.safe_load(front[1])["slug"])
+    else:
+        check(*sys.argv[1:])
