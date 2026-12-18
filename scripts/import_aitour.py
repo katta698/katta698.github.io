@@ -169,16 +169,26 @@ def main():
     ap.add_argument("--write", action="store_true")
     args = ap.parse_args()
 
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import sync_playwright, TimeoutError as BrowserTimeout
     with sync_playwright() as pw:
         b = pw.chromium.launch()
         ctx = b.new_context(viewport={"width": 1440, "height": 1600})
-        pg = ctx.new_page()
-        # Wait for directory content, not every third-party asset.
-        pg.goto(TOUR, wait_until="commit", timeout=90000)
-        pg.wait_for_function("() => (" + SCRAPE + ")().length > 0", timeout=60000)
-        pg.wait_for_timeout(7000)
-        found = pg.evaluate(SCRAPE)
+        # Retry transient directory timeouts with a fresh document. Never
+        # treat a timeout or incomplete response as an empty calendar.
+        for attempt in range(3):
+            pg = ctx.new_page()
+            try:
+                pg.goto(TOUR, wait_until="commit", timeout=90000)
+                pg.wait_for_function("() => (" + SCRAPE + ")().length > 0", polling=1000, timeout=60000)
+                pg.wait_for_timeout(7000)
+                found = pg.evaluate(SCRAPE)
+                break
+            except BrowserTimeout:
+                if attempt == 2:
+                    raise
+                print("Tour directory timed out. Retrying.", flush=True)
+            finally:
+                pg.close()
         ctx.close()
         b.close()
 
