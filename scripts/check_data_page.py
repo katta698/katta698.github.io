@@ -32,6 +32,7 @@ import datetime
 import io
 import json
 import os
+import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -52,12 +53,12 @@ def tagged(items, cloud, days=None):
     cut = None
     if days is not None:
         cut = (datetime.date.today()
-               - datetime.timedelta(days=days)).isoformat()
+               - datetime.timedelta(days=days - 1)).isoformat()
     seen = set()
     for i in items:
         if i.get("c") != cloud:
             continue
-        if cut and (i.get("d") or "") < cut:
+        if cut and not cut <= (i.get("d") or "") <= datetime.date.today().isoformat():
             continue
         seen.update(i.get("s") or [])
     return seen
@@ -104,11 +105,7 @@ def check_graveyard(bdp, items):
     """
     bdp.graveyard_canary()
     today = datetime.date.today()
-    cut = (today - datetime.timedelta(days=bdp.WINDOW_DAYS)).isoformat()
-    totals = {}
-    for i in items:
-        if (i.get("d") or "") >= cut:
-            totals[i.get("c")] = totals.get(i.get("c"), 0) + 1
+    totals = bdp.measure(items, today)[3]
     g = bdp.graveyard(items, today, totals)
 
     html = ""
@@ -219,6 +216,22 @@ def main():
         if "data-lifecycle.svg" not in html:
             print("\nFAIL: the page no longer references the diagram")
             problems += 1
+
+    financials = bdp.load(bdp.ECONOMICS, {})
+    for firm in financials.get("firms", []):
+        prior = firm.get("prior_usd")
+        growth = firm.get("yoy_pct")
+        if (not prior or growth is None or
+                abs((firm["revenue_usd"]/prior - 1)*100 - growth) > 0.0001 or
+                not firm["quarter_end"] <= firm["filed"] <= financials["generated"][:10]):
+            print("FAIL: inconsistent SEC comparison", firm["name"])
+            problems += 1
+    for row in bdp.load(os.path.join(bdp.ROOT, "data", "platform-news.json"), {})["items"]:
+        if (row["platform"] == "Databricks" and row["date"] > financials["databricks"]["announced"]
+                and re.search(r"valuation|funding round|revenue run.rate", row["title"], re.I)
+                and row["source"] == "Databricks newsroom"):
+            print("::warning::Review newer Databricks disclosure", row["url"])
+            break
 
     for path, what in ((bdp.RELEASES, "engine releases"),
                        (bdp.ECONOMICS, "vendor economics"),

@@ -74,7 +74,7 @@ STAGES = [
      {"aws": ["Kinesis", "Kafka", "Managed Streaming for Kafka",
               "DataSync", "Kinesis Video Streams", "DynamoDB Streams",
               "OpenSearch Ingestion", "AWS DMS Schema Conversion",
-              "Storage Gateway", "Amazon MSK", "Managed Streaming for Kafka"],
+              "Storage Gateway", "Amazon MSK"],
       "azure": ["Azure Event Hubs", "Azure Database Migration",
                 "Azure Storage Mover", "Azure Data Share",
                 "Azure Stream Analytics", "Stream Analytics"],
@@ -285,15 +285,15 @@ def load(path, default=None):
 
 def norm(title):
     """Roll up on the normalised headline, so one note repeated counts once."""
-    return re.sub(r"[^a-z0-9 ]", " ", (title or "").lower())[:70].strip()
+    return " ".join(re.findall(r"\w+", (title or "").casefold()))
 
 
 def measure(items, today):
-    cut = (today - datetime.timedelta(days=WINDOW_DAYS)).isoformat()
-    win = [i for i in items if (i.get("d") or "") >= cut]
-    totals = collections.Counter()
-    for i in win:
-        totals[i.get("c")] += 1
+    cut = (today - datetime.timedelta(days=WINDOW_DAYS - 1)).isoformat()
+    win = [i for i in items if cut <= (i.get("d") or "") <= today.isoformat()]
+    # Use the same unit for both sides of every share.
+    unique = {(i.get("c"), norm(i.get("t"))) for i in win}
+    totals = collections.Counter(cloud for cloud, title in unique)
 
     table, newest, counted = {}, {}, {}
     for key, _t, _m, _r, svc in STAGES:
@@ -355,11 +355,11 @@ def data_relevant(items, stages, today, days=14):
         r"data ?lake|warehouse|catalog(?:ue)?|lineage|data quality|"
         r"vector (?:search|database)|embeddings?)\b", re.I)
 
-    cut = (today - datetime.timedelta(days=days)).isoformat()
+    cut = (today - datetime.timedelta(days=days - 1)).isoformat()
     seen, out = set(), []
     for i in items:
         d = i.get("d") or ""
-        if d < cut:
+        if not cut <= d <= today.isoformat():
             continue
         tags = set(i.get("s") or [])
         text = (i.get("t") or "") + " " + (i.get("st") or "")
@@ -471,7 +471,7 @@ def graveyard(items, today, totals):
     count invites exactly the wrong comparison, and a reader cannot tell the
     two cases apart from the number alone. `announced` carries which it is.
     """
-    cut = (today - datetime.timedelta(days=WINDOW_DAYS)).isoformat()
+    cut = (today - datetime.timedelta(days=WINDOW_DAYS - 1)).isoformat()
     rx = re.compile("|".join(p for _n, p in KILL_PATTERNS), re.I)
 
     def text(i):
@@ -481,7 +481,7 @@ def graveyard(items, today, totals):
     for cloud, _label in CLOUDS:
         mine = [i for i in items if i.get("c") == cloud]
         ever = [i for i in mine if rx.search(text(i))]
-        win = [i for i in ever if (i.get("d") or "") >= cut]
+        win = [i for i in ever if cut <= (i.get("d") or "") <= today.isoformat()]
         rolled = {}
         for i in sorted(win, key=lambda i: i.get("d") or "", reverse=True):
             rolled.setdefault(norm(i.get("t")), i)
@@ -537,14 +537,14 @@ def format_counts(items, today):
     FILE_FORMATS = [("Parquet", r"\bparquet\b"), ("ORC", r"\borc\b"),
                     ("Avro", r"\bavro\b"), ("Arrow", r"\bapache arrow\b")]
     FORMATS = TABLE_FORMATS + FILE_FORMATS
-    cut = (today - datetime.timedelta(days=WINDOW_DAYS)).isoformat()
+    cut = (today - datetime.timedelta(days=WINDOW_DAYS - 1)).isoformat()
     out = {}
     for name, pat in FORMATS:
         rx = re.compile(pat, re.I)
         seen = set()
         for i in items:
             d = i.get("d") or ""
-            if d < cut:
+            if not cut <= d <= today.isoformat():
                 continue
             if rx.search((i.get("t") or "") + " " + (i.get("st") or "")):
                 seen.add((d[:7], norm(i.get("t"))))
@@ -880,13 +880,10 @@ def build():
 
     stack = b = []
     b.append(fold("Explore the six stages", True))
-    b.append('<p class="dt-note">Every data platform does these six things, '
-             "whatever it is called this year and whoever sells it. The bars "
-             "are each cloud&rsquo;s share of its <em>own</em> announcements "
-             "in the window &mdash; not raw counts, which are not "
-             "comparable: Google&rsquo;s feed is day-granular and carries "
-             "{:,} rows against AWS&rsquo;s {:,}.</p>".format(
-                 totals.get("gcp", 0), totals.get("aws", 0)))
+    b.append('<p class="dt-note">Each bar shows the share of a cloud’s distinct announcements '
+             'that mention a stage. Repeated headlines count once per cloud. A single '
+             'announcement can cover several stages. Over {} days we counted {}.</p>'.format(
+                 WINDOW_DAYS, ", ".join(f"{totals[c]:,} from {label}" for c, label in CLOUDS)))
     b.append('<div class="dt-diagram"><img src="/blog/assets/diagrams/'
              'data-lifecycle.svg" alt="Diagram: the six stages of a data '
              'platform, ingest, store, transform, serve and decide drawn '
@@ -1037,39 +1034,38 @@ def build():
     b.append("</details>")
 
     b = health
-    b.append(fold("What the independents earn"))
-    b.append('<p class="dt-note">Total company revenue for the most recent '
-             "quarter each firm has filed, read from its own 10-Q or 10-K at "
-             "the SEC. Not a data-platform segment &mdash; none of them "
-             "break one out, and inventing a split would be the error that "
-             "makes a page like this worthless.</p>")
+    b.append(fold("Company revenue and valuation"))
+    db = eco["databricks"]
+    b.append(f'<p class="dt-note"><b>Databricks</b> · Private funding round · '
+             f'<a href="{esc(db["url"])}" rel="noopener">{esc(db["announced"])}</a></p>')
+    b.append(f'<p><b>${db["valuation_usd"]/1e9:g}B valuation</b> at the funding round. '
+             f'Databricks reported an annualized revenue run rate above '
+             f'${db["run_rate_above_usd"]/1e9:g}B, up more than {db["growth_above_pct"]}% year over year.</p>')
+    b.append('<p class="dt-note">Valuation estimates the company’s worth at that round. '
+             'Run rate projects a year at the current pace. Neither measures sales earned in a quarter.</p>')
+    b.append('<h3>Quarterly revenue</h3>')
+    b.append(f'<p class="dt-note">Company-wide sales in USD, compared with the same quarter a year earlier. '
+             f'SEC data checked {esc(eco["generated"][:10])} UTC. Select a filing for the original figures.</p>')
+    def filing(cik, accn, label):
+        url = f'https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accn.replace("-", "")}/{accn}-index.html'
+        return f'<a href="{url}" rel="noopener">{esc(label)}</a>'
     b.append('<div class="dt-scroll"><table class="dt-tbl"><thead><tr>'
-             "<th>Firm</th><th>What the revenue covers</th><th>Quarter</th>"
-             "<th>Revenue</th><th>Year on year</th></tr></thead><tbody>")
-    for f in eco.get("firms", []):
+             '<th>Company</th><th>Quarter ended</th><th>Revenue</th><th>YoY</th><th>Filed</th></tr></thead><tbody>')
+    for f in eco["firms"]:
         yoy = f.get("yoy_pct")
-        shown = "&mdash;"
-        if yoy is not None:
-            shown = ('<span class="%s">%+.0f%%</span>'
-                     % ("dt-up" if yoy >= 0 else "dt-down", yoy))
-        b.append('<tr><th>%s <span class="dt-tick">%s</span></th><td>%s</td>'
-                 '<td class="dt-num">%s</td><td class="dt-num">$%.2fB</td>'
-                 '<td class="dt-num">%s</td></tr>'
-                 % (esc(f["name"]), esc(f["ticker"]), esc(f["covers"]),
-                    esc(f["quarter_end"]), f["revenue_usd"] / 1e9, shown))
-    for p in eco.get("private", []):
-        last = "&mdash;"
-        if p.get("last_quarter_end"):
-            last = ("$%.2fB at %s" % (p["last_revenue_usd"] / 1e9,
-                                      p["last_quarter_end"]))
-        b.append('<tr><th>%s</th><td>%s</td><td class="dt-num">&mdash;</td>'
-                 '<td class="dt-num">%s</td><td class="dt-num">&mdash;</td>'
-                 "</tr>" % (esc(p["name"]), esc(p["why"]), last))
+        shown = "&mdash;" if yoy is None else f'{yoy:+.1f}%'
+        link = filing(f["cik"], f["accn"], f["form"]+" · "+f["filed"])
+        b.append(f'<tr><th>{esc(f["name"])}</th><td class="dt-num">{esc(f["quarter_end"])}</td>'
+                 f'<td class="dt-num">${f["revenue_usd"]/1e6:,.3f}M</td>'
+                 f'<td class="dt-num">{shown}</td><td>{link}</td></tr>')
     b.append("</tbody></table></div>")
-    b.append('<div class="dt-gap">The row worth sitting with is '
-             "<b>Teradata</b>, and it is here precisely because it is "
-             "shrinking. A table that printed only the firms going up would "
-             "be making its argument by choosing the rows.</div>")
+    cf = eco["confluent"]
+    quarter = (cf["fy_usd"] - cf["nine_months_usd"])/1e6
+    b.append(f'<p class="dt-note"><b>Confluent · Historical</b> · ${quarter:,.3f}M for the quarter ended '
+             f'{esc(cf["quarter_end"])}, calculated from the '
+             f'{filing(1699838, cf["annual"], "full year")} less the '
+             f'{filing(1699838, cf["interim"], "first nine months")}. '
+             f'{filing(1699838, cf["deregistered"], "Form 15")} filed March 27, 2026.</p>')
     b.append("</details>")
 
     b = stack
@@ -1331,9 +1327,8 @@ def build():
          "{} release and blog feeds, {:,} items held".format(
              len(ok), len(rel.get("releases", []))),
          "daily"),
-        ("What the independents earn",
-         "SEC EDGAR company facts (XBRL) &mdash; each firm&rsquo;s own "
-         "10-Q or 10-K", "weekly"),
+        ("Company revenue and valuation",
+         "SEC filings · Databricks funding announcement", "SEC weekly · funding dated separately"),
         ("The support cliff",
          "endoflife.date, a community-maintained index; each engine links "
          "to the vendor&rsquo;s own lifecycle page", "weekly"),

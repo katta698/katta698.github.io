@@ -7,24 +7,8 @@
 Writes data/economics.json. Reuses fetch_cloud_economics.get() so there is
 one place that knows the SEC's rate limit and its User-Agent rule.
 
-WHY THESE FIRMS
----------------
-The page argues that the data platform moved from a box in a rack to a line
-item in a cloud bill. These are the firms that argument can be checked
-against: the cloud-native platforms, and the incumbent they displaced.
-Teradata is in the list precisely because it is shrinking -- a page that
-printed only the winners would be making the case by selection.
-
-Two have no filing to read and are listed anyway, with the reason, because a
-missing vendor reads as a vendor doing nothing.
-
-WHAT THE NUMBER IS
-------------------
-Total company revenue for the most recent quarter, from the company's own
-10-Q or 10-K. NOT a data-platform segment: none of these break one out, and
-inventing a split would be the error that makes a page like this worthless.
-For Snowflake and MongoDB total revenue IS the data platform; for Elastic it
-is search plus observability plus security, and the page says so.
+Public quarterly reports, dated private financing disclosures and archived
+filings have distinct measures and dates. Never infer sales from valuation.
 
 THE CONCEPT NAME IS NOT THE SAME EVERYWHERE
 -------------------------------------------
@@ -54,17 +38,18 @@ FIRMS = [
     ("Elastic", "ESTC", "0001707753", "search, observability and security"),
     ("Teradata", "TDC", "0000816761", "the incumbent warehouse"),
 ]
-# No filing to read, for two different reasons, and the page states which.
-# Confluent is here because the staleness check caught it: its newest
-# quarterly fact was 418 days old, which looked like a broken fetcher and was
-# not -- it filed Form 15-12G on 2026-03-27 and deregistered. A page that had
-# simply printed the newest number it could find would have shown a year-old
-# quarter under a heading promising the latest, indefinitely.
-PRIVATE = [
-    ("Databricks", "private; has never filed", None, None),
-    ("Confluent", "deregistered 2026-03-27 (Form 15-12G); last reported "
-                  "quarter stands", "2025-09-30", 298_900_000),
-]
+# Reviewed snapshot. A new funding headline requires source review.
+DATABRICKS = {
+    "announced": "2026-12-16", "valuation_usd": 236_000_000_000,
+    "run_rate_above_usd": 8_000_000_000, "growth_above_pct": 70,
+    "url": "https://www.databricks.com/company/newsroom/press-releases/databricks-surpasses-8-billion-revenue-run-rate-growing-70-year",
+}
+# Confluent stopped reporting. FY less nine months gives its final Q4.
+CONFLUENT = {
+    "quarter_end": "2025-12-31", "fy_usd": 1_166_748_000, "nine_months_usd": 851_929_000,
+    "annual": "0001699838-26-000006", "interim": "0001699838-25-000013",
+    "deregistered": "0000950142-26-000892",
+}
 
 
 def quarters(rows):
@@ -80,7 +65,7 @@ def quarters(rows):
             continue
         if 80 <= days <= 100:
             out.append(x)
-    out.sort(key=lambda x: x["end"])
+    out.sort(key=lambda x: (x["end"], x.get("filed", "")))
     return out
 
 
@@ -102,10 +87,11 @@ def firm(get, name, tick, cik, covers):
         prior = [x for x in q
                  if x["end"][5:7] == last["end"][5:7]
                  and int(x["end"][:4]) == int(last["end"][:4]) - 1]
-        yoy = ((last["val"] / prior[-1]["val"] - 1) * 100) if prior else None
+        yoy = ((last["val"] / prior[-1]["val"] - 1) * 100) if prior and prior[-1]["val"] else None
         return {"name": name, "ticker": tick, "cik": cik, "covers": covers,
                 "concept": concept, "quarter_end": last["end"],
                 "revenue_usd": last["val"], "yoy_pct": yoy,
+                "filed": last["filed"], "prior_usd": prior[-1]["val"] if prior else None,
                 "form": last.get("form"), "accn": last.get("accn", "")}
     return {"name": name, "ticker": tick, "cik": cik, "covers": covers,
             "error": "no quarterly revenue found under %d concepts"
@@ -129,10 +115,6 @@ def main():
                  r["revenue_usd"] / 1e9,
                  ("%+.0f%%" % r["yoy_pct"]) if r["yoy_pct"] is not None
                  else "-", r.get("form")))
-    for name, why, qe, val in PRIVATE:
-        extra = ("  last %s $%.3fB" % (qe, val / 1e9)) if qe else ""
-        print("%-10s %-6s  %s%s" % (name, "-", why, extra))
-
     if failed:
         print("\nREFUSING TO WRITE: no revenue for %s" % ", ".join(failed))
         return 1
@@ -149,9 +131,7 @@ def main():
     payload = {"generated": datetime.datetime.now(datetime.timezone.utc)
                             .strftime("%Y-%m-%dT%H:%M:%SZ"),
                "firms": rows,
-               "private": [{"name": n, "why": w, "last_quarter_end": qe,
-                             "last_revenue_usd": v}
-                           for n, w, qe, v in PRIVATE]}
+               "databricks": DATABRICKS, "confluent": CONFLUENT}
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with io.open(OUT, "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=1, ensure_ascii=False)
