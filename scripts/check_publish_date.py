@@ -54,11 +54,32 @@ def publication_day(instant):
     return instant.astimezone(zone).date().isoformat()
 
 
-def verdict(front_matter, built_page_in_head, today):
+def personal_essay(text, filename):
+    """Recognize only the minimal Life template without sources or a facts badge."""
+    if not text.startswith("---\n"):
+        return False
+    header, end, body = text[4:].partition("\n---\n")
+    lines = header.splitlines()
+    if not end or len(lines) != 4:
+        return False
+    fields = dict(line.partition(": ")[::2] for line in lines)
+    if set(fields) != {"title", "date", "labels", "slug"}:
+        return False
+    slug = fields["slug"]
+    if fields["labels"] not in ("['Life']", '["Life"]', "[Life]"):
+        return False
+    if not re.fullmatch(r"[a-z]+(?:-[a-z]+)*", slug) or filename != slug + ".html":
+        return False
+    if slug.split("-")[0] in {"aws", "gcp", "azure", "week", "arch", "lab", "data"}:
+        return False
+    return not re.search(r"https?://|verified|references|\b(?:aws|azure|gcp|databricks|snowflake|google cloud)\b",
+                         fields["title"] + "\n" + body, re.I)
+
+
+def verdict(front_matter, built_page_in_head, today, filename=None):
     """Reason the post's date is wrong, or None.
 
-    Pure, so --self-test can exercise it without a repo. The three inputs are
-    the only things the rule depends on.
+    Pure, so --self-test can exercise it without a repo.
     """
     if DRAFT_RE.search(front_matter):
         return None                      # a draft's date is a plan, not a claim
@@ -81,6 +102,8 @@ def verdict(front_matter, built_page_in_head, today):
     # gap and the largest in 257 posts. Nothing was wrong in it -- the prices
     # had not moved -- but nobody had looked.
     v = VERIFIED_RE.search(front_matter)
+    if not v and personal_essay(front_matter, filename):
+        return None  # Publication date checked above. No vendor badge to date.
     if not v:
         return "no verified date in front matter"
     if v.group(1) != today:
@@ -100,7 +123,19 @@ def in_head(path):
 
 def self_test():
     TODAY = "2026-09-26"
+    essay = "---\ntitle: Test\ndate: '2026-09-26'\nlabels: ['Life']\nslug: my-essay\n---\nText"
+    def accepted(text):
+        return verdict(text, False, TODAY, 'my-essay.html') is None
     cases = [
+        ("personal essay", accepted(essay)),
+        ("wrong filename", verdict(essay, False, TODAY, 'week-21.html') is not None),
+        ("series slug", verdict(essay.replace("my-essay", "aws-test"), False, TODAY, "aws-test.html") is not None),
+        ("technical source", not accepted(essay + " https://example.org")),
+        ("stale essay", not accepted(essay.replace(TODAY, "2026-09-25"))),
+        ("missing date", not accepted(essay.replace("date:", "other:"))),
+        ("mixed labels", not accepted(essay.replace("'Life'", "'Life', 'AWS'"))),
+        ("claims", not accepted(essay.replace("slug:", "verified_claims: []\nslug:"))),
+        ("stale badge", not accepted(essay.replace("slug:", "verified: '2026-09-24'\nslug:"))),
         ("winter before Texas midnight", publication_day(dt.datetime(2026,12,18,5,59,tzinfo=dt.timezone.utc)) == "2026-12-17"),
         ("winter Texas midnight", publication_day(dt.datetime(2026,12,18,6,tzinfo=dt.timezone.utc)) == "2026-12-18"),
         ("summer Texas midnight", publication_day(dt.datetime(2026,7,18,5,tzinfo=dt.timezone.utc)) == "2026-07-18"),
@@ -166,7 +201,7 @@ def main():
             continue
         slug = m.group(1)
         checked += 1
-        why = verdict(head, in_head("blog/%s/index.html" % slug), today)
+        why = verdict(head, in_head("blog/%s/index.html" % slug), today, name)
         if why:
             problems.append((name, why))
 
