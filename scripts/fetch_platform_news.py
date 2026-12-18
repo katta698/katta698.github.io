@@ -3,6 +3,7 @@ import concurrent.futures
 import datetime as dt
 import html
 import json
+import os
 import re
 import sys
 from email.utils import parsedate_to_datetime
@@ -20,7 +21,11 @@ SFDOC = 'https://docs.snowflake.com/en/release-notes/new-features'
 
 
 def get(url):
-    with urlopen(Request(url, headers={'User-Agent': 'JayanthKatta-DataReader/1.0'}), timeout=25) as response:
+    request = Request(url, headers={'User-Agent': 'JayanthKatta-DataReader/1.0'})
+    token = os.environ.get('ADVISORY_TOKEN')
+    if token and url.startswith('https://api.github.com/repos/'):
+        request.add_unredirected_header('Authorization', 'Bearer ' + token)
+    with urlopen(request, timeout=25) as response:
         return response.read().decode('utf8')
 
 
