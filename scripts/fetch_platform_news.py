@@ -203,7 +203,7 @@ def feeds(old):
 
 
 def refresh():
-    previous = json.loads(OUT.read_text()) if OUT.exists() else {}
+    previous = json.loads(OUT.read_text(encoding="utf-8")) if OUT.exists() else {}
     items = {r['url']:r for r in previous.get('items', [])}
     old = set(items)
     sources = previous.get('sources', {})
@@ -217,7 +217,7 @@ def refresh():
             if not batch and (kind in ('Releases','Blogs') or source=='Snowflake newsroom'):
                 raise ValueError('Unexpected empty feed')
             if source=='Databricks blog':
-                history = json.loads((OUT.parent/'releases.json').read_text())['releases']
+                history = json.loads((OUT.parent/'releases.json').read_text(encoding="utf-8"))['releases']
                 batch += [record(x['url'], x['title'], x['date']) for x in history if x['vendor']==platform and x['kind']=='blog']
             if kind=='Security':
                 if not batch and any(v['source']==source for v in items.values()):

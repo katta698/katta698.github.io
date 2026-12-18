@@ -144,7 +144,7 @@ def daily(payload, get):
 
     # Accept only explicit, co-dated figures in an official announcement.
     db = payload["databricks"]
-    news = json.loads(Path(OUT).with_name("platform-news.json").read_text())["items"]
+    news = json.loads(Path(OUT).with_name("platform-news.json").read_text(encoding="utf-8"))["items"]
     for row in sorted(news, key=lambda r:r["date"], reverse=True):
         if (row["source"] != "Databricks newsroom" or row["date"] <= db["announced"]
                 or not re.fullmatch(r"https://www[.]databricks[.]com/company/newsroom/press-releases/[a-zA-Z0-9-]+", row["url"])
@@ -169,10 +169,10 @@ def daily(payload, get):
 def main():
     import fetch_cloud_economics as fce
 
-    old = json.loads(Path(OUT).read_text()) if Path(OUT).exists() else {}
+    old = json.loads(Path(OUT).read_text(encoding="utf-8")) if Path(OUT).exists() else {}
     if "--daily" in sys.argv:
         daily(old, fce.get)
-        Path(OUT).write_text(json.dumps(old, indent=1, ensure_ascii=False)+"\n")
+        Path(OUT).write_text(json.dumps(old, indent=1, ensure_ascii=False)+"\n", encoding="utf-8")
         return 0
     rows = [firm(fce.get, *f) for f in FIRMS]
     failed = [r["name"] for r in rows if "error" in r]
