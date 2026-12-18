@@ -25,6 +25,7 @@ later does not change when it was published. Drafts are exempt: a draft's date
 is a plan, and it gets checked on the run that actually publishes it.
 """
 import datetime as dt
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import os
 import re
 import subprocess
@@ -38,6 +39,19 @@ DATE_RE = re.compile(r"^date:\s*'?([0-9]{4}-[0-9]{2}-[0-9]{2})", re.M)
 SLUG_RE = re.compile(r"^slug:\s*([A-Za-z0-9._-]+)", re.M)
 DRAFT_RE = re.compile(r"^draft:\s*true\s*$", re.M | re.I)
 VERIFIED_RE = re.compile(r"^verified:\s*'?([0-9]{4}-[0-9]{2}-[0-9]{2})", re.M)
+
+
+def publication_day(instant):
+    """The website uses the author's Texas civil day, including DST."""
+    try:
+        zone = ZoneInfo("America/Chicago")
+    except ZoneInfoNotFoundError:
+        # Windows may have no IANA database. Require Central time on that host.
+        import time
+        if os.name != "nt" or time.tzname[0] != "Central Standard Time":
+            raise RuntimeError("Install tzdata for America/Chicago publishing checks")
+        zone = None
+    return instant.astimezone(zone).date().isoformat()
 
 
 def verdict(front_matter, built_page_in_head, today):
@@ -87,6 +101,9 @@ def in_head(path):
 def self_test():
     TODAY = "2026-09-26"
     cases = [
+        ("winter before Texas midnight", publication_day(dt.datetime(2026,12,18,5,59,tzinfo=dt.timezone.utc)) == "2026-12-17"),
+        ("winter Texas midnight", publication_day(dt.datetime(2026,12,18,6,tzinfo=dt.timezone.utc)) == "2026-12-18"),
+        ("summer Texas midnight", publication_day(dt.datetime(2026,7,18,5,tzinfo=dt.timezone.utc)) == "2026-07-18"),
         ("stale date on a first publish is caught",
          verdict("slug: x\ndate: '2026-09-24T18:00:00'\n", False, TODAY) is not None),
         ("the real Week 20 case",
@@ -126,7 +143,7 @@ def main():
         return 2
 
     posts = os.path.join(ROOT, "posts")
-    today = dt.date.today().isoformat()
+    today = publication_day(dt.datetime.now(dt.timezone.utc))
     problems, checked, unknown = [], 0, []
 
     for name in sorted(os.listdir(posts)):
