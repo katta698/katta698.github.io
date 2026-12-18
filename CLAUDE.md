@@ -4,16 +4,18 @@
 
 This section supersedes the manual push instructions below for new HTML
 articles with a unique slug. Keep all editorial, evidence and lab standards.
-Claude and Codex must use one route per article. If the owner has configured
-the central publishing gateway, use its stage, preview and approved release
-steps for one immutable article and its assets per task. Never also submit
-that article locally. Otherwise, for authorized site worktree releases,
-use `python scripts/submit_post.py submit posts/FILE.html`.
-For review only use `preview`. The worker owns the build, checks, commit and push.
-Do not also run sync, stage generated pages or push HEAD:main for that article.
-Report the request ID and status. Stop on held or paused requests. Consult
-[the queue and rollback guide](docs/ARTICLE_QUEUE.md) for recovery.
-The manual path below remains for other changes and deliberate fallback.
+Claude and Codex must stage one source and its selected assets through the
+central publisher. Review the preview and obtain owner approval for the exact
+revision. Only the controller may submit a release. Verify the live page and
+index after deployment. Never set release variables locally or retry a held
+request without reconciling the remote, receipts and prior attempts.
+If sandbox access fails, stop and request narrowly scoped owner permission.
+Keep tooling changes and feed refreshes separate from the article.
+The local commands and recovery instructions below are worker or maintenance
+references only. They never authorize direct article pushes or bypasses.
+Rollback requires pausing submissions, recording pending IDs and backing up
+receipts, then reverting the paired controller and site changes in reviewed
+commits. Reconcile again before resuming.
 
 ## The lab documentation standard — ALL THREE CLOUDS
 

@@ -93,6 +93,22 @@ LAB_SCHEMAS = [('Master Standard', MASTER_LAB_HEADINGS),
 
 
 SERIES = {
+    'datalab': {
+        'label': 'Data Engineering Lab',
+        'file_prefix': 'data-',
+        'slug_glob': 'data-*',
+        'labels': ['Databases & Ops'],
+        'labels_subset': True,
+        'externally_built': False,
+        'ref_heading': 'References',
+        'first_section': '<h2',
+        'vendor': 'Data platform',
+        'doc_hosts': ('docs.databricks.com', 'www.databricks.com', 'docs.delta.io'),
+        'shell_hosts': (),
+        'headings': [MASTER_LAB_HEADINGS[0],
+                     ('Services and Concepts', r'^(?:Cloud )?Services and Concepts\b'),
+                     *MASTER_LAB_HEADINGS[2:]],
+    },
     # Observability Series. Cross-cloud and evidence-led rather than a reading
     # of documentation, so its shape differs from the Architecture series: it
     # opens on the operational problem, carries an incident walkthrough, and
@@ -769,6 +785,10 @@ def check_page(slug, spec):
     # Scoped to the series that explain a design. Roundups are inventories, not
     # explanations, so the weeklies are exempt; the legacy Weekly Lab uses
     # inline <symbol>/<use> rather than a file and would false-positive here.
+    if spec is SERIES['datalab'] and not diagrams and not re.search(
+            r'<img[^>]+src="https://raw\.githubusercontent\.com/katta698/DataPlatform/'
+            r'(?:main|[0-9a-f]{40})/labs/[a-z0-9-]+/docs/blog/diagrams/[\w-]+\.svg"', visible):
+        err(slug, 'missing data lab diagram in the post or DataPlatform repository')
     if spec.get("requires_diagram") and not diagrams:
         err(slug, 'no diagram. CLAUDE.md makes a standalone SVG referenced with '
                   '<img> the standard for this series, and nothing else notices '

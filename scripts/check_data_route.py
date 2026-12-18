@@ -6,7 +6,7 @@ from validate_arch_post import series_for_slug
 
 def check(path, slug):
     key, spec = series_for_slug(slug)
-    if (not key or spec.get('file_prefix') != 'data-' or not series_of(path)):
+    if (key != 'datalab' or spec.get('file_prefix') != 'data-' or series_of(path) != 'data'):
         raise SystemExit('Data post held: publish the reviewed data- source and series rules first.')
     print('Data validator routes:', key, series_of(path))
 

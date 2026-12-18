@@ -226,7 +226,7 @@ TOPIC_RULES = {
 # posts it should have flagged. A rule that cannot be reached looks exactly
 # like a corpus with nothing wrong in it.
 SERIES_PREFIXES = ("gcpweekly", "arch", "azw", "az", "gcp", "weekly", "week",
-                   "daily")
+                   "daily", "data")
 
 
 def series_of(path):

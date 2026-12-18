@@ -1,11 +1,17 @@
 # Publish independent articles
 
-One queue serves the local worktrees under C:\Projects\Engineering. The worker
-builds in a temporary sibling directory on the same machine so existing lab
-configuration and Git hooks stay available. No server, cloud token or service
-installation is required. Each writer submits one new HTML source and its
-article images. Each request gets its own isolated build, checks, commit and ordinary push.
-Preview applies the same output restrictions as release.
+Claude and Codex must stage one source and its selected assets through the
+central publisher. Review the preview and obtain owner approval for the exact
+revision. Only the controller may submit a release. Verify the live page and
+index after deployment. Never set release variables locally or retry a held
+request without reconciling the remote, receipts and prior attempts.
+If sandbox access fails, stop and request narrowly scoped owner permission.
+Keep tooling changes and feed refreshes separate from the article.
+The local commands and recovery instructions below are worker or maintenance
+references only. They never authorize direct article pushes or bypasses.
+Rollback requires pausing submissions, recording pending IDs and backing up
+receipts, then reverting the paired controller and site changes in reviewed
+commits. Reconcile again before resuming.
 
 ## Shared maintenance
 
