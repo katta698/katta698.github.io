@@ -117,7 +117,11 @@ def deep_check(events):
 
     bad = []
     with sync_playwright() as pw:
+        from urllib.parse import urlsplit
         b = pw.chromium.launch()
+        # Reuse the browser cache for a host's scripts. Each listing
+        # still opens a new page and must pass every content and URL check.
+        contexts = {}
         for e in events:
             url = e.get("url")
             if not url:
@@ -128,7 +132,10 @@ def deep_check(events):
                 parts = [w for w in parts if len(w) > 4 and w.lower() not in
                          ("microsoft", "google", "cloud", "amazon")]
                 want = parts[0] if parts else ""
-            ctx = b.new_context(viewport={"width": 1280, "height": 900})
+            host = urlsplit(url).netloc
+            if host not in contexts:
+                contexts[host] = b.new_context(viewport={"width": 1280, "height": 900})
+            ctx = contexts[host]
             pg = ctx.new_page()
             try:
                 pg.goto(url, wait_until="commit", timeout=35000)
@@ -146,9 +153,9 @@ def deep_check(events):
                 final = pg.url
             except Exception as exc:                        # noqa: BLE001
                 bad.append((e, "could not render: %s" % str(exc)[:45]))
-                ctx.close()
+                pg.close()
                 continue
-            ctx.close()
+            pg.close()
 
             flat = " ".join(text.split())
 
