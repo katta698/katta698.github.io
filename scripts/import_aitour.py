@@ -174,7 +174,9 @@ def main():
         b = pw.chromium.launch()
         ctx = b.new_context(viewport={"width": 1440, "height": 1600})
         pg = ctx.new_page()
-        pg.goto(TOUR, wait_until="load", timeout=90000)
+        # Wait for directory content, not every third-party asset.
+        pg.goto(TOUR, wait_until="domcontentloaded", timeout=90000)
+        pg.wait_for_function("() => (" + SCRAPE + ")().length > 0", timeout=60000)
         pg.wait_for_timeout(7000)
         found = pg.evaluate(SCRAPE)
         ctx.close()
@@ -229,6 +231,11 @@ def main():
     TOUR_HOSTS = ("https://aitour.microsoft.com/",
                   "https://frontiertour.microsoft.com/")
     current = {(e["name"], e.get("start")) for e in rows}
+    active = {(e["name"], e.get("start")) for e in data["events"]
+              if e.get("url", "").startswith(TOUR_HOSTS)
+              and (e.get("end") or e.get("start") or "") >= today}
+    if not rows or active - current:
+        raise RuntimeError(f"Incomplete directory or changed dates, review before replacing: {sorted(active-current)}")
     others = []
     for e in data["events"]:
         if (e.get("url") or "").startswith(TOUR_HOSTS):
