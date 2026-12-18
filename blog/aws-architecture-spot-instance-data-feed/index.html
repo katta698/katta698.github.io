@@ -1,0 +1,708 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>AWS Architecture Series #146 — A billing feed that still asks for an ACL | Jayanth Katta Blog</title>
+<meta name="description" content="The Spot Instance data feed is a per-instance, per-hour billing artefact for Spot: tab-delimited files naming the instance, the request, the maximum price, the market price at the timestamp and the charge. Three things about it are worth knowing before you turn it on. Its documented setup mechanism is an S3 ACL change, because subscribing uses your FULL_CONTROL permission to update the bucket ACL and give the AWS data feed account FULL_CONTROL, while Amazon S3 now sets Object Ownership to Bucket owner enforced by default and all ACLs are disabled, where ACLs no longer affect permissions to data in the S3 bucket. You can create only one Spot Instance data feed per AWS account. And deleting the subscription does not undo the grant: Amazon EC2 doesn&#x27;t remove the read and write permissions for the AWS data feed account on either the bucket or the data files, and you must remove these permissions yourself."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="A billing feed that still asks for an ACL"/>
+<meta property="og:description" content="The Spot Instance data feed is a per-instance, per-hour billing artefact for Spot: tab-delimited files naming the instance, the request, the maximum price, the market price at the timestamp and the charge. Three things about it are worth knowing before you turn it on. Its documented setup mechanism is an S3 ACL change, because subscribing uses your FULL_CONTROL permission to update the bucket ACL and give the AWS data feed account FULL_CONTROL, while Amazon S3 now sets Object Ownership to Bucket owner enforced by default and all ACLs are disabled, where ACLs no longer affect permissions to data in the S3 bucket. You can create only one Spot Instance data feed per AWS account. And deleting the subscription does not undo the grant: Amazon EC2 doesn&#x27;t remove the read and write permissions for the AWS data feed account on either the bucket or the data files, and you must remove these permissions yourself."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/aws-architecture-spot-instance-data-feed/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="A billing feed that still asks for an ACL"/>
+<meta name="twitter:description" content="The Spot Instance data feed is a per-instance, per-hour billing artefact for Spot: tab-delimited files naming the instance, the request, the maximum price, the market price at the timestamp and the charge. Three things about it are worth knowing before you turn it on. Its documented setup mechanism is an S3 ACL change, because subscribing uses your FULL_CONTROL permission to update the bucket ACL and give the AWS data feed account FULL_CONTROL, while Amazon S3 now sets Object Ownership to Bucket owner enforced by default and all ACLs are disabled, where ACLs no longer affect permissions to data in the S3 bucket. You can create only one Spot Instance data feed per AWS account. And deleting the subscription does not undo the grant: Amazon EC2 doesn&#x27;t remove the read and write permissions for the AWS data feed account on either the bucket or the data files, and you must remove these permissions yourself."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/aws-architecture-spot-instance-data-feed/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/brand-mark-96.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=7bb683fb"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=38d103c8" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=38d103c8">
+<script src="/blog/assets/site-footer.js?v=38d103c8" data-site-footer defer></script>
+<script type="application/ld+json" id="blog-schema">{"@context":"https://schema.org","@graph":[{"@type":"BlogPosting","headline":"AWS Architecture Series #146 — A billing feed that still asks for an ACL","url":"https://jayanthkatta.com/blog/aws-architecture-spot-instance-data-feed/","mainEntityOfPage":"https://jayanthkatta.com/blog/aws-architecture-spot-instance-data-feed/","datePublished":"2026-12-17","author":{"@type":"Person","name":"Jayanth Katta","url":"https://jayanthkatta.com/"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://jayanthkatta.com/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://jayanthkatta.com/blog/"},{"@type":"ListItem","position":3,"name":"AWS Architecture Series #146 — A billing feed that still asks for an ACL","item":"https://jayanthkatta.com/blog/aws-architecture-spot-instance-data-feed/"}]}]}</script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>AWS Architecture Series #146 — A billing feed that still asks for an ACL…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span></div>
+      <h1>AWS Architecture Series #146 — A billing feed that still asks for an ACL</h1>
+      <p class="post-description">The Spot Instance data feed is a per-instance, per-hour billing artefact for Spot: tab-delimited files naming the instance, the request, the maximum price, the market price at the timestamp and the charge. Three things about it are worth knowing before you turn it on. Its documented setup mechanism is an S3 ACL change, because subscribing uses your FULL_CONTROL permission to update the bucket ACL and give the AWS data feed account FULL_CONTROL, while Amazon S3 now sets Object Ownership to Bucket owner enforced by default and all ACLs are disabled, where ACLs no longer affect permissions to data in the S3 bucket. You can create only one Spot Instance data feed per AWS account. And deleting the subscription does not undo the grant: Amazon EC2 doesn't remove the read and write permissions for the AWS data feed account on either the bucket or the data files, and you must remove these permissions yourself.</p>
+      <div class="post-info">
+        <span>Dec 17, 2026</span>
+        <span class="post-info-dot"></span>
+        <span>12 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 17 December 2026.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="aws-architecture-spot-instance-data-feed" data-topics="AWS,Architecture,AWS Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official AWS Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      #145 ended on the roles that let a fleet act. This one is about what the fleet costs, at the grain of
+      one instance for one hour.
+      <em>&ldquo;To help you understand the charges for your Spot Instances, Amazon EC2 provides a data feed
+      that describes your Spot Instance usage and pricing.&rdquo;</em> One line per instance per clock hour,
+      carrying the market price at the moment the charge was struck.
+    </p>
+    <p>
+      It is also one of the oldest surfaces in EC2, and it shows. The setup mechanism, the field names and
+      the per-account ceiling all date from an earlier era, and one of them now collides with an Amazon S3
+      default.
+    </p>
+    <p>
+      This post is about the feed on its own terms. Where it sits against the Cost and Usage Report is a real
+      question and not one I have tested, so it is not a comparison I am going to make here.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>Subscribing works by changing the bucket ACL, and new buckets have ACLs disabled</strong></div>
+      <div class="challenge-body">
+        <p>
+          The bucket requirement is a permission you hold:
+          <em>&ldquo;You must have FULL_CONTROL permission to the bucket.&rdquo;</em> And the mechanism is
+          what that permission is spent on:
+          <em>&ldquo;When you subscribe to a data feed, these permissions are used to update the bucket ACL to
+          give the AWS data feed account FULL_CONTROL permission.&rdquo;</em> The grant is an ACL entry, and
+          the files inherit the pattern &mdash;
+          <em>&ldquo;Each data feed file has its own ACL (separate from the ACL for the bucket).&rdquo;</em>
+        </p>
+        <p>
+          Now read the current Amazon S3 default:
+          <em>&ldquo;By default, Object Ownership is set to the Bucket owner enforced setting and all ACLs are
+          disabled.&rdquo;</em> With that setting,
+          <em>&ldquo;ACLs no longer affect permissions to data in the S3 bucket.&rdquo;</em> S3's own position
+          on the mechanism is explicit:
+          <em>&ldquo;A majority of modern use cases in Amazon S3 no longer require the use of ACLs&rdquo;</em>.
+        </p>
+        <p>
+          Two documented facts, pointing in opposite directions, and the data feed page does not mention
+          Object Ownership at all. What it does carry is a pointer for the symptom &mdash;
+          <em>&ldquo;If you get an error that the bucket does not have enough permissions&rdquo;</em>, go to
+          the troubleshooting article. So the first thing to establish about a bucket you are about to point
+          the feed at is which Object Ownership setting it carries, because a bucket created with today's
+          default is not a bucket where an ACL grant means anything.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>One feed per account, and the account is the only axis</strong></div>
+      <div class="challenge-body">
+        <p>
+          <em>&ldquo;You can create only one Spot Instance data feed per AWS account.&rdquo;</em> Not one per
+          Region, not one per fleet, not one per team. The subscription names a single bucket and an optional
+          prefix, and every Spot Instance in the account that the feed covers lands there.
+        </p>
+        <p>
+          That shapes the multi-account conversation more than it looks. In an organisation where each
+          workload account runs its own Spot capacity, the feed is a per-account artefact landing in a
+          per-account bucket, and consolidating it is your pipeline's job rather than a setting. The page
+          describes no organisation-level or delegated-administrator path for it.
+        </p>
+        <p>
+          The coverage is also narrower than most EC2 features:
+          <em>&ldquo;Spot Instance data feed is supported in all AWS Regions except China (Beijing), China
+          (Ningxia), AWS GovCloud (US), and the Regions that are disabled by default .&rdquo;</em> An estate
+          with GovCloud Spot capacity cannot get this record there at all, which matters precisely because
+          GovCloud is where someone is most likely to be asked for one.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>Deleting the subscription leaves the access behind</strong></div>
+      <div class="challenge-body">
+        <p>
+          This is the one that turns into an audit finding years later:
+          <em>&ldquo;If you delete your data feed subscription, Amazon EC2 doesn't remove the read and write
+          permissions for the AWS data feed account on either the bucket or the data files. You must remove
+          these permissions yourself.&rdquo;</em>
+        </p>
+        <p>
+          So the lifecycle is asymmetric. Subscribing grants an external AWS account write access to your
+          bucket; unsubscribing stops the files and leaves the grant in place, on the bucket and on every file
+          already delivered. Nothing reports it, and the grant is in an ACL rather than in the bucket policy
+          most reviews read.
+        </p>
+        <p>
+          The reverse direction has its own trap, and it is the reason to resist tidying an ACL you do not
+          recognise: <em>&ldquo;If you update the ACL and remove the permissions for the AWS data feed
+          account, the data feed files cannot be written to the bucket. You must resubscribe to the data feed
+          to receive the data feed files.&rdquo;</em> Removing the grant does not pause the feed &mdash; it
+          breaks it until somebody subscribes again.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <img src="/blog/assets/diagrams/arch-146-spot-data-feed.svg" alt="Diagram: what the Spot Instance data feed records, and the access model it depends on. Amazon EC2 provides a data feed that describes your Spot Instance usage and pricing, to help you understand the charges for your Spot Instances. Files are tab-delimited and each line in the data file corresponds to one clock hour of instance usage, carrying the timestamp used to determine the price charged for this instance usage, the usage type and instance type, the operation, the instance ID, the ID for the Spot Instance request that generated this instance usage, the maximum price specified for the request, the Spot price at the time specified in the Timestamp field, the charge, and a data feed version whose only possible version is 1.0. Two of those field names, MyBidID and MyMaxPrice, are from the era when a Spot request was called a bid. Delivery is hourly: data feed files arrive in your bucket typically once an hour, and if you don't have a Spot Instance running during a certain hour you don't receive a data feed file for that hour, so a missing hour is not necessarily a missing record; Amazon EC2 can also write multiple files for a given hour of usage where files are large, for example when file contents for the hour exceed 50 MB before compression. The scope is one subscription: you can create only one Spot Instance data feed per AWS account, and the feed is supported in all AWS Regions except China Beijing, China Ningxia, AWS GovCloud US, and the Regions that are disabled by default. The access model is the finding. You must have FULL_CONTROL permission to the bucket, and when you subscribe to a data feed these permissions are used to update the bucket ACL to give the AWS data feed account FULL_CONTROL permission, while each data feed file has its own ACL separate from the ACL for the bucket. Against that, Amazon S3 states that by default Object Ownership is set to the Bucket owner enforced setting and all ACLs are disabled, that ACLs no longer affect permissions to data in the S3 bucket, and that a majority of modern use cases in Amazon S3 no longer require the use of ACLs. The data feed page does not mention Object Ownership, so the bucket's Object Ownership setting is the first thing to establish before pointing the feed at it. Two lifecycle asymmetries complete the picture: if you update the ACL and remove the permissions for the AWS data feed account, the data feed files cannot be written to the bucket and you must resubscribe to receive them; and if you delete your data feed subscription, Amazon EC2 doesn't remove the read and write permissions for the AWS data feed account on either the bucket or the data files, so you must remove these permissions yourself. Finally, if you encrypt your Amazon S3 bucket using server-side encryption with an AWS KMS key stored in AWS Key Management Service, you must use a customer managed key, and subscribing cannot be completed using the Amazon EC2 console.">
+
+    <h3>What a line actually carries</h3>
+    <p>
+      <em>&ldquo;The Spot Instance data feed files are tab-delimited. Each line in the data file corresponds
+      to one clock hour of instance usage&rdquo;</em>, and the pairing in the middle is the reason to bother:
+      <em>&ldquo;The Spot price at the time specified in the Timestamp field.&rdquo;</em> sits beside the
+      charge, with <em>&ldquo;The timestamp used to determine the price charged for this instance
+      usage.&rdquo;</em> naming the moment the price was struck. Market price, charge and the deciding
+      timestamp on one line, per instance, is what lets you reconstruct why an hour cost what it cost.
+    </p>
+    <p>
+      The identifiers tie a charge back to its origin &mdash;
+      <em>&ldquo;The ID for the Spot Instance request that generated this instance usage.&rdquo;</em> &mdash;
+      which pairs with #144's point that requests and instances are counted separately against your quota.
+      And the field names carry their age: <code>MyBidID</code> and
+      <code>MyMaxPrice</code> are from when a Spot request was a bid. The version has never moved:
+      <em>&ldquo;The data feed version. The possible version is 1.0.&rdquo;</em>
+    </p>
+
+    <h3>A missing hour is not necessarily a missing record</h3>
+    <p>
+      Two delivery behaviours need to be in any consumer you write.
+      <em>&ldquo;Data feed files arrive in your bucket typically once an hour. If you don't have a Spot
+      Instance running during a certain hour, you don't receive a data feed file for that hour.&rdquo;</em>
+      So absence is ambiguous between "no Spot usage" and "delivery problem", and only your own fleet history
+      disambiguates it.
+    </p>
+    <p>
+      And an hour is not reliably one object:
+      <em>&ldquo;Amazon EC2 can write multiple files for a given hour of usage where files are large (for
+      example, when file contents for the hour exceed 50 MB before compression).&rdquo;</em> A consumer that
+      assumes one file per hour silently drops the overflow on exactly the busiest hours &mdash; which are the
+      hours anyone asking about Spot cost cares about.
+    </p>
+
+    <h3>Two more requirements that bite on a hardened bucket</h3>
+    <p>
+      If the destination bucket is encrypted with KMS, the key cannot be the default one:
+      <em>&ldquo;If you encrypt your Amazon S3 bucket using server-side encryption with a AWS KMS key stored
+      in AWS Key Management Service (SSE-KMS), you must use a customer managed key.&rdquo;</em> That is the
+      same shape as the cross-account snapshot restriction in RDS &mdash; an AWS managed key cannot carry a
+      grant to another account, so any cross-account writer needs a customer managed key.
+    </p>
+    <p>
+      And the subscription itself is not a console action:
+      <em>&ldquo;You can subscribe to your Spot Instance data feed at any time. You can't complete this task
+      using the Amazon EC2 console.&rdquo;</em> CLI, SDK or PowerShell only &mdash; which, combined with
+      challenge 1, means the people most likely to turn this on are the ones least likely to have clicked
+      through the bucket's Object Ownership screen.
+    </p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <h3>Keeping the market price next to the charge is the point</h3>
+    <p>
+      A charge on its own tells you what you paid; a charge beside the market price at the deciding timestamp
+      tells you why. The feed is built around that pairing, per instance, per clock hour, and its age is not
+      an argument against its content. Whether another billing surface in your account already answers the
+      same question is worth checking before you wire this up &mdash; the point here is what this artefact
+      contains, not a ranking of the alternatives.
+    </p>
+
+    <h3>One subscription per account is coherent with what it is</h3>
+    <p>
+      The feed is an account-level billing export, and billing is an account-level concern. A per-fleet or
+      per-Region feed would multiply the ACL surface from challenge 1 by every fleet, and the aggregation
+      people actually want is across accounts, which a per-account feed composes into perfectly well.
+    </p>
+
+    <h3>Leaving the permissions in place on delete is defensible, barely</h3>
+    <p>
+      Removing an ACL grant automatically would mean a service editing your bucket's permissions during a
+      delete, and a service that quietly rewrites bucket ACLs is worse than one that leaves a grant for you to
+      clean up. The documentation says plainly that the cleanup is yours. The cost is that nothing reminds
+      you, which is why it belongs in a checklist rather than in a memory.
+    </p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <h3>What the feed gives you, and what it does not</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Question</th><th>Answered by the data feed?</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>What was the market price when this hour was charged?</td>
+            <td>Yes &mdash; <code>MarketPrice</code> beside <code>Charge</code>, with the deciding timestamp</td>
+          </tr>
+          <tr>
+            <td>Which Spot request produced this instance's charge?</td>
+            <td>Yes &mdash; the request ID is in the line</td>
+          </tr>
+          <tr>
+            <td>What did Spot cost across the organisation?</td>
+            <td>No &mdash; one feed per account, aggregation is yours</td>
+          </tr>
+          <tr>
+            <td>What did Spot cost in GovCloud?</td>
+            <td>No &mdash; those Regions are excluded</td>
+          </tr>
+          <tr>
+            <td>Did an interruption happen in this hour?</td>
+            <td>No &mdash; usage and pricing only</td>
+          </tr>
+          <tr>
+            <td>Was an hour with no file an hour with no usage?</td>
+            <td>No &mdash; absence is ambiguous by design</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Choosing the destination bucket</td>
+            <td>Check its Object Ownership setting first</td>
+            <td>The documented grant is an ACL entry, and the current S3 default disables ACLs</td>
+          </tr>
+          <tr>
+            <td>Encrypting that bucket with KMS</td>
+            <td>Use a customer managed key</td>
+            <td>Stated requirement; an AWS managed key will not do</td>
+          </tr>
+          <tr>
+            <td>Writing a consumer</td>
+            <td>Handle several files per hour, and absent hours</td>
+            <td>Large hours split above 50 MB before compression, and idle hours produce nothing</td>
+          </tr>
+          <tr>
+            <td>Reporting across accounts</td>
+            <td>Build the aggregation; do not look for a setting</td>
+            <td>One feed per account is the documented ceiling</td>
+          </tr>
+          <tr>
+            <td>Decommissioning the feed</td>
+            <td>Remove the data feed account's ACL grants by hand</td>
+            <td>Deleting the subscription leaves them on the bucket and the files</td>
+          </tr>
+          <tr>
+            <td>Tidying unrecognised bucket ACL entries</td>
+            <td>Find out whether a feed depends on them first</td>
+            <td>Removing the grant breaks delivery until someone resubscribes</td>
+          </tr>
+          <tr>
+            <td>Automating the setup</td>
+            <td>Script it; there is no console path</td>
+            <td>Subscribing cannot be completed in the EC2 console</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running</h3>
+    <ul>
+      <li>
+        Any bucket named in a data feed subscription, for Object Ownership &mdash; the setting decides whether
+        the documented mechanism applies at all.
+      </li>
+      <li>
+        Bucket and object ACLs for an external AWS account's grants in accounts that once had a feed and no
+        longer do.
+      </li>
+      <li>
+        Consumers that assume one object per hour, against the busiest hour in the archive.
+      </li>
+      <li>
+        Whether any Spot-running account in the organisation has no feed at all, which is the common state and
+        is only visible per account.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Six posts on Spot, and the last one is the smallest: a tab-delimited file, nine fields, version 1.0,
+      delivered to a bucket by a mechanism that predates the bucket setting AWS now applies by default. The
+      content is a per-hour, per-instance record with the market price attached, which is a specific and
+      useful thing to have.
+    </p>
+    <p>
+      What makes it worth a post is the shape of the mismatch rather than the feature. A capability documented
+      against one era's access model, pointed at a service that changed its default, with neither page
+      mentioning the other. The documentation is accurate on both sides, which is exactly why reading only one
+      of them leaves you confident and wrong.
+    </p>
+    <p>
+      The finding I would act on is challenge 3, because it is silent and it accumulates: an account that
+      trialled the feed years ago may still be granting an external AWS account write access to a bucket, in
+      an ACL nobody reads, with nothing running that depends on it.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Cost Optimization &mdash; Spot Instance interruption notices: the two-minute warning and the rebalance recommendation as separate signals, what each one promises about timing, and why handling only one of them leaves a gap.</p>
+    </div>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official AWS Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-data-feeds.html" target="_blank" rel="noopener">Spot Instance data feed &#8212; what the feed describes, the hourly delivery behaviour and the empty-hour case, the 50 MB split, the one-feed-per-account limit and the excluded Regions, the tab-delimited record and every field in it including the version, the bucket's FULL_CONTROL requirement and the ACL update that subscribing performs, the per-file ACLs, what breaks if the grant is removed, the permissions that survive deleting the subscription, the customer managed key requirement under SSE-KMS, and that subscribing cannot be done in the console</a></li>
+      <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/about-object-ownership.html" target="_blank" rel="noopener">Controlling ownership of objects and disabling ACLs for your bucket &#8212; that Bucket owner enforced is the default Object Ownership setting with all ACLs disabled, that ACLs no longer affect permissions to data in the bucket under that setting, and AWS's position that most modern use cases no longer require ACLs</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-spot-limits.html" target="_blank" rel="noopener">Spot Instance quotas &#8212; further reading, the separate counting of requests and running instances referred to here; covered in post #144, and no claims in this post are drawn from it</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/azure-architecture-savings-plans-for-compute/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">Azure Architecture Series #126 — Savings Plans for Compute</span></a><a href="/blog/aws-daily-intelligence-rds-encryption-changes/" class="post-nav-link next"><span class="post-nav-dir">Next →</span><span class="post-nav-title">AWS Daily Intelligence #105 — Encryption you can change, on an instance you cannot modify</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/aws-architecture-spot-instance-data-feed/';
+      this.page.identifier = 'aws-architecture-spot-instance-data-feed';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=38d103c8"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>
