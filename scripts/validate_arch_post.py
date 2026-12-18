@@ -923,6 +923,27 @@ def check_svg(slug, src):
         warn(slug, msg)
 
 
+def lab_result_source(spec, source, note):
+    """Only immutable first-party lab captures can support local measurements."""
+    repos = {"datalab": "DataPlatform", "awslab": "AWS-Platform-Engineering-Lab",
+             "azlab": "Azure-Platform-Engineering-Lab", "gcplab": "GCP-Platform-Engineering-Lab"}
+    repo = next((r for key, r in repos.items() if spec is SERIES[key]), None)
+    if not repo or not isinstance(note, str):
+        return False
+    match = re.fullmatch(r"(?:Observed|Measured) (\d{4}-\d{2}-\d{2}): \S.+", note.strip())
+    if not match:
+        return False
+    try:
+        if datetime.fromisoformat(match[1]).date() > datetime.now().date():
+            return False
+    except ValueError:
+        return False
+    folder = r"labs/[0-9]+-[a-z0-9-]+" if repo == "DataPlatform" else r"week-[0-9]+-[a-z0-9-]+"
+    return bool(re.fullmatch(r"https://raw[.]githubusercontent[.]com/katta698/" + repo +
+                             r"/[0-9a-f]{40}/" + folder +
+                             r"/results/[a-zA-Z0-9_-]+[.]json", source))
+
+
 def check_source(slug, spec):
     """The posts/ file is what the RAG indexer reads."""
     pattern = '%s*.html' % spec['file_prefix']
@@ -1157,6 +1178,10 @@ def check_verification(slug, name, fm, parsed, body, spec):
             err(slug, '%s verified_claims[%d] needs both "claim:" and "source:"' % (name, i))
             continue
         src = str(c['source']).strip()
+        if lab_result_source(spec, src, c.get('observation')):
+            if not re.search(r'''href=["']''' + re.escape(src) + r'''["']''', ref):
+                err(slug, '%s verified_claims[%d] must link the exact capture in References' % (name, i))
+            continue
         if not src.startswith('https://'):
             err(slug, '%s verified_claims[%d] source is not https: %s' % (name, i, src))
             continue

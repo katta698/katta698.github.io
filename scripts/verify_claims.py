@@ -183,6 +183,17 @@ def page_text(url):
         body = fetch(url)
     except Exception:                                          # noqa: BLE001
         return None, None
+    # A pinned lab result can be shorter than an HTML article. Validate
+    # the actual JSON before treating it as a structured response.
+    if re.fullmatch(r"https://raw[.]githubusercontent[.]com/katta698/[^/]+/[a-f0-9]{40}/"
+                    r".+/results/[a-zA-Z0-9_-]+[.]json", url):
+        try:
+            result = json.loads(body)
+        except ValueError:
+            return None, None
+        if not isinstance(result, (dict, list)) or not result:
+            return None, None
+        return body.decode("utf-8-sig"), "api"
     return clean(body.decode("utf-8", "replace")), "html"
 
 

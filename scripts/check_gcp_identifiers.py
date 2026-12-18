@@ -63,9 +63,20 @@ ROOT = os.path.dirname(HERE)
 POSTS = os.path.join(ROOT, "posts")
 SERIES_LABEL = "GCP Weekly Lab"
 
-LAB = os.path.join(os.path.dirname(ROOT), "GCP-Infrastructure-Projects",
-                   "GCP-Platform-Engineering-Lab")
-TFVARS = os.path.join(LAB, "terraform", "bootstrap", "terraform.tfvars")
+def locate_tfvars(root):
+    # A normal site checkout and a linked worktree can have different parents.
+    from pathlib import Path
+    parent = Path(root).resolve().parent
+    bases = [parent, parent / "Engineering"]
+    if os.name == "nt":
+        bases.append(Path("C:/Projects/Engineering"))
+    suffix = Path("GCP-Infrastructure-Projects/GCP-Platform-Engineering-Lab/terraform/bootstrap/terraform.tfvars")
+    found = {(base / suffix).resolve() for base in bases if (base / suffix).is_file()}
+    if len(found) != 1:
+        raise RuntimeError("Expected exactly one GCP bootstrap terraform.tfvars under the "
+                           "site parent or Engineering workspace. Resolve missing or conflicting checkouts.")
+    return found.pop()
+
 
 # Shapes that are identifiers regardless of what this machine can enumerate.
 # These need no credentials and are the backstop when derivation is impossible.
@@ -87,12 +98,7 @@ def derive_values():
     """Exact identifiers to search for. Raises if they cannot be obtained."""
     values = {}
 
-    if not os.path.exists(TFVARS):
-        raise RuntimeError(
-            f"cannot read {TFVARS} - the lab's gitignored tfvars is where the "
-            "org and billing identifiers live. Without it this check can only "
-            "match shapes, not values.")
-    with open(TFVARS, encoding="utf-8") as fh:
+    with open(locate_tfvars(ROOT), encoding="utf-8") as fh:
         tf = fh.read()
     for key, label in (("org_id", "organization ID"),
                        ("billing_account", "billing account ID")):
