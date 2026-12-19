@@ -245,6 +245,33 @@ def main():
         files = [p for p in files
                  if any(a in os.path.basename(p) for a in args.posts)]
 
+    # A Life essay belongs to no series, so the SERIES file prefixes above
+    # can never match it and the population is legitimately empty. Saying
+    # so is what the empty-population guard asks for; reporting "Checked 0
+    # post(s)" instead is a green from nothing, and the gate rightly fails
+    # it. Named per post, so a mistyped post name still fails here.
+    #
+    # The essay shape is check_publish_date.personal_essay, imported rather
+    # than restated: two copies of that definition would drift, and the
+    # whole point is that one template is exempt, not a category of guess.
+    if args.posts and not files:
+        from check_publish_date import personal_essay
+        essays, unmatched = [], []
+        for name in args.posts:
+            base = name if name.endswith(".html") else name + ".html"
+            src = os.path.join(POSTS, base)
+            try:
+                raw = io.open(src, encoding="utf-8").read()
+            except OSError:
+                unmatched.append(name)
+                continue
+            (essays if personal_essay(raw, base) else unmatched).append(base)
+        if essays and not unmatched:
+            print("Not applicable: %s carries no series, and every prose "
+                  "rule here is series-scoped."
+                  % ", ".join(sorted(essays)))
+            return 0
+
     total = 0
     for path in sorted(set(files)):
         hits = check(path)
