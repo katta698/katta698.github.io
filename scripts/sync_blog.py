@@ -1497,9 +1497,24 @@ def extract_code_text(pre_soup):
     return code_el.get_text()
 
 
+_LAB_CAPTURE = re.compile(
+    r"https://raw\.githubusercontent\.com/katta698/"
+    r"((?:AWS|Azure|GCP)-Platform-Engineering-Lab|DataPlatform)/"
+    r"([0-9a-f]{40})/((?:labs/[0-9]+|week-[0-9]+)-[a-z0-9-]+/results/[a-zA-Z0-9_-]+[.]json)"
+)
+
+
 @_cached
 def clean_html(html, title=None):
     soup = BeautifulSoup(html, "html.parser")
+    # Render pinned lab captures as GitHub file views. Never rewrite
+    # front matter, image URLs, branch references or arbitrary JSON feeds.
+    for anchor in soup.find_all("a", href=True):
+        capture = _LAB_CAPTURE.fullmatch(anchor["href"])
+        if capture:
+            repo, revision, path = capture.groups()
+            if (repo == "DataPlatform") == path.startswith("labs/"):
+                anchor["href"] = f"https://github.com/katta698/{repo}/blob/{revision}/{path}"
     # Standardize the #jk-post theme to the current canonical version, so all
     # posts look consistent. Posts without a #jk-post wrapper get one added
     # around their existing content — this brings the canonical theme's base

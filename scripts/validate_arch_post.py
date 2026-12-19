@@ -923,11 +923,14 @@ def check_svg(slug, src):
         warn(slug, msg)
 
 
-def lab_result_linked(source, references):
+def lab_result_linked(source, references, *, raw=False):
     """Only call after lab_result_source has validated the raw capture."""
     from html.parser import HTMLParser
     owner, repo, path = source[len('https://raw.githubusercontent.com/'):].split('/', 2)
     expected = f'https://github.com/{owner}/{repo}/blob/{path}'
+
+    if raw:
+        expected = source
 
     class Links(HTMLParser):
         matched = False
@@ -940,6 +943,21 @@ def lab_result_linked(source, references):
     links.feed(references)
     links.close()
     return links.matched
+
+
+def capture_reference_ok(source, references, slug, heading):
+    if lab_result_linked(source, references):
+        return True
+    # Older drafts may cite the exact raw input. Require proof that the
+    # generated page actually displays its readable counterpart.
+    if not lab_result_linked(source, references, raw=True) or not re.fullmatch(r"[a-z0-9-]+", slug):
+        return False
+    try:
+        with open(os.path.join(BLOG, slug, "index.html"), encoding="utf-8") as page:
+            rendered = page.read().partition(heading)[2]
+    except OSError:
+        return False
+    return lab_result_linked(source, rendered)
 
 
 def lab_result_source(spec, source, note):
@@ -1203,7 +1221,7 @@ def check_verification(slug, name, fm, parsed, body, spec):
             continue
         src = str(c['source']).strip()
         if lab_result_source(spec, src, c.get('observation')):
-            if not lab_result_linked(src, ref):
+            if not capture_reference_ok(src, ref, slug, ref_heading):
                 err(slug, '%s verified_claims[%d] needs a GitHub /blob/ link in References '
                           'for the same repo, full commit and file. Keep source raw.' % (name, i))
             continue
