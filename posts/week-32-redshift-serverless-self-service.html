@@ -1,0 +1,569 @@
+---
+title: 'Week 32 - Self-Service Analytics Without Copies'
+date: '2026-12-18T09:00:00'
+labels:
+- AWS
+- Terraform
+- AWS Weekly Lab
+slug: week-32-redshift-serverless-self-service
+verified: '2026-12-18'
+verified_claims:
+  - claim: "The default base capacity for Amazon Redshift Serverless is 128 RPUs. You can adjust the Base capacity setting from 4 RPUs to 512 RPUs"
+    source: https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-capacity.html
+  - claim: "$0.375 per RPU-hour (US East, N. Virginia); charges apply on a per-second basis with a 60-second minimum charge"
+    source: https://aws.amazon.com/redshift/pricing/
+  - claim: "You pay only while your queries run and nothing while the endpoint is idle"
+    source: https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-express-capacity-billing.html
+  - claim: "Amazon Redshift Serverless with express configuration runs on a fixed base of 64 Redshift Processing Units (RPUs)... If you don't set a maximum capacity, capacity scales up to 512 RPUs"
+    source: https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-express-capacity-billing.html
+  - claim: "Max capacity and Max RPU-hours are the controls to limit the maximum RPUs... Amazon Redshift Serverless always honors and enforces these settings, regardless of the price-performance target setting"
+    source: https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-capacity.html
+  - claim: "Newly eligible Redshift Serverless users receive a $300 credit with a 90-day expiration toward your compute and storage use"
+    source: https://aws.amazon.com/redshift/pricing/
+  - claim: "Amazon Redshift Serverless defines no IAM condition key for RPUs or base capacity; the only condition keys are tags and resource identifiers"
+    source: https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonredshiftserverless.html
+  - claim: "A daily usage limit of 2 RPU-hours with breach action deactivate refused the same query that had succeeded earlier, with 'ERROR: Query reached usage limit', while get-workgroup still reported status AVAILABLE"
+    observation: "Measured 2026-12-17: the top-events query from figure 09 was refused in 0 seconds once the 2 RPU-hour daily limit was crossed; the workgroup still reported AVAILABLE and select 1 still succeeded"
+    source: https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/19ad7cba9c0f80c5c6150948f62f2fec4a1701f4/week-32-redshift-serverless/results/usage-limit.json
+  - claim: "54 of 60 five-minute CloudWatch ComputeCapacity buckets read exactly 0 RPUs; the workgroup charged 5,280 RPU-seconds against 413 RPU-seconds of compute"
+    observation: "Measured 2026-12-17: gaps of 44, 47 and 70 minutes produced no billed interval at all, and 10 of 11 billed minutes did 30 seconds of compute or less"
+    source: https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/19ad7cba9c0f80c5c6150948f62f2fec4a1701f4/week-32-redshift-serverless/results/idle-billing.json
+  - claim: "172,455 sales rows across 8,797 events and 49,989 users, $110,764,703 of revenue; the top decile of events carries 21.5% of revenue and the bottom 1.8%"
+    observation: "Measured 2026-12-17: queried in Redshift Query Editor v2 against the AWS public tickit sample dataset loaded from S3"
+    source: https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/19ad7cba9c0f80c5c6150948f62f2fec4a1701f4/week-32-redshift-serverless/results/insights.json
+---
+
+<div id="jk-post">
+
+<div class="post-header">
+  <div class="post-eyebrow">AWS Platform Engineering Lab &middot; Week 32 of 55</div>
+  <div class="post-title">Self-service analytics without copies</div>
+  <div class="post-subtitle">Finance wants to know which events made money. Today that is a ticket for the platform team and a spreadsheet on somebody's laptop. This week it became a browser tab with a spending ceiling.</div>
+  <div class="post-meta">
+    <span>17 December 2026</span>
+    <span>Terraform &middot; Redshift Serverless &middot; Query Editor v2 &middot; S3</span>
+    <span>Billed 12.8x the compute</span>
+  </div>
+</div>
+
+  <div class="toc">
+    <h3>&#128203; In This Post</h3>
+    <ol>
+      <li><a href="#overview">Lab Overview</a></li>
+      <li><a href="#services">Cloud Services and Concepts</a></li>
+      <li><a href="#architecture">Architecture and Workflow</a></li>
+      <li><a href="#prerequisites">Prerequisites</a></li>
+      <li><a href="#implementation">Implementation</a></li>
+      <li><a href="#validation">Validation and Evidence</a></li>
+      <li><a href="#security-cost">Security and Cost</a></li>
+      <li><a href="#troubleshooting">Troubleshooting and Lessons</a></li>
+      <li><a href="#cleanup">Cleanup and Key Takeaways</a></li>
+    </ol>
+  </div>
+
+  <div class="section" id="overview">
+    <h2>Lab Overview</h2>
+
+    <p>Someone in finance wants to know which events made money last year. They
+    ask the platform team. Somebody runs a query, exports a spreadsheet, emails
+    it. The answer arrives a day late, the data is now on a laptop, and nobody
+    can say later who saw it.</p>
+
+    <p>This week replaced that with a warehouse the analyst queries themselves,
+    over three years of sales, where the data never leaves AWS and the bill
+    cannot run away. Two things were measured rather than assumed: whether
+    Redshift really charges nothing while idle, and whether its spend limit
+    really stops anything.</p>
+
+    <p>Both answers were yes. Both came with a detail the documentation does
+    not lead with.</p>
+  </div>
+
+  <div class="section" id="services">
+    <h2>Cloud Services and Concepts</h2>
+
+    <div class="table-scroll">
+    <table>
+      <thead><tr><th>Service</th><th>Purpose here</th><th>What it is</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Amazon Redshift Serverless</strong></td><td>The warehouse the analyst queries</td><td>A data warehouse that provisions itself and bills by the second while queries run</td></tr>
+        <tr><td><strong>Query Editor v2</strong></td><td>The analyst's whole interface</td><td>A SQL editor in the console; no client to install, no file to download</td></tr>
+        <tr><td><strong>Amazon S3</strong></td><td>Where the sales data lives, and stays</td><td>Object storage; Redshift reads from it rather than owning it</td></tr>
+        <tr><td><strong>IAM role</strong></td><td>How Redshift reaches that data</td><td>Scoped to one bucket and one prefix, not <code>s3:*</code></td></tr>
+        <tr><td><strong>Usage limit</strong></td><td>The ceiling on spend</td><td>RPU-hours per day, with an action when breached</td></tr>
+      </tbody>
+    </table>
+    </div>
+
+    <h3>What an RPU is, and why the number matters</h3>
+
+    <p>Redshift Serverless sells compute in Redshift Processing Units. One RPU
+    is 16 GB of memory, and in this Region each costs <strong>$0.375 an
+    hour</strong> while a query is running. So the capacity number you pick is
+    the hourly rate you have agreed to.</p>
+
+    <p>The console offers three doors into the same service, and they are not
+    priced alike. Express configuration runs on a fixed 64 RPUs and, if you
+    never set a maximum, scales to 512 &mdash; <strong>$24 to $192 an
+    hour</strong> while querying. A workgroup you create yourself defaults to
+    <strong>128 RPUs</strong>, which is $48. The smallest useful size is 8, at
+    $3.</p>
+
+    <h3>The default is not a number, which is the problem</h3>
+
+    <p>I expected the create form to show 128 and dare you to accept it. It
+    does not. It opens on <strong>Price-performance target</strong> &mdash; an
+    AI-scaling slider set to Balanced &mdash; with no capacity figure anywhere
+    on the screen, and a Max capacity box below it marked <em>optional</em> and
+    left empty.</p>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-32-redshift-serverless/docs/blog/screenshots/04-default-128-rpu.png" alt="The Create workgroup form as it first opens. Performance and cost controls offers Price-performance target, selected, with a slider from 1 to 100 set at 50 Balanced. No RPU figure appears. Below, Limits is marked optional and the Max capacity field is empty.">
+      <figcaption>The form as it opens. A slider, no number, and an empty box
+      labelled optional. Nothing here tells you what an hour costs.</figcaption>
+    </figure>
+
+    <p>Choose the other radio button and a number finally appears, along with
+    the console stating it outright.</p>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-32-redshift-serverless/docs/blog/screenshots/04b-base-capacity-default.png" alt="The same form with Base capacity selected. A dropdown reads 128 and the helper text says: The default value is 128 RPUs. To change the base capacity, choose another RPU value.">
+      <figcaption><em>"The default value is 128 RPUs."</em> That is $48 an hour
+      while queries run, and you only see it if you go looking.</figcaption>
+    </figure>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture and Workflow</h2>
+    <p>The analyst's browser is the only place data is ever rendered. Nothing
+    in this picture carries a file out of AWS.</p>
+<svg viewBox="0 0 960 470" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="An analyst works in Redshift Query Editor v2 in a browser. Queries go to a Redshift Serverless workgroup running at 8 Redshift Processing Units, inside a sandbox AWS account in us-east-1. The workgroup is not publicly accessible and sits behind a daily usage limit of 2 RPU-hours whose breach action turns user queries off. It reads sales data from Amazon S3 through an IAM role scoped to a single bucket prefix, and the data stays in S3. The namespace holds the admin password in Secrets Manager. No arrow carries data out of AWS: the analyst sees results in the browser only. While nobody is querying, capacity is zero RPUs and nothing is billed." style="width:100%;height:auto;background:#fff;border:1px solid #e6e8eb;border-radius:8px">
+<rect width="960" height="470" fill="#ffffff"/>
+<defs>
+  <marker id="w32ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5A6B7B"/></marker>
+  <marker id="w32stop" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M1 2 L9 2" stroke="#C7254E" stroke-width="2.4" fill="none"/></marker>
+</defs>
+
+<rect x="14" y="14" width="932" height="440" rx="2" fill="none" stroke="#232F3E" stroke-width="2"/>
+<rect x="14" y="14" width="34" height="30" fill="#232F3E"/>
+<text x="21" y="34" font-family="Arial,sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">aws</text>
+<text x="58" y="34" font-family="Arial,sans-serif" font-size="13" fill="#232F3E">Sandbox account &#183; us-east-1</text>
+
+<!-- analyst -->
+<circle cx="86" cy="150" r="13" fill="none" stroke="#232F3E" stroke-width="2"/>
+<path d="M68 182 a18 18 0 0 1 36 0" fill="none" stroke="#232F3E" stroke-width="2"/>
+<text x="86" y="205" text-anchor="middle" font-family="Arial,sans-serif" font-size="12" fill="#232F3E">analyst</text>
+<text x="86" y="221" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">a browser tab</text>
+
+<!-- query editor -->
+<rect x="160" y="120" width="128" height="62" rx="4" fill="#E8F3E8" stroke="#3F8624" stroke-width="1.5"/>
+<text x="224" y="146" text-anchor="middle" font-family="Arial,sans-serif" font-size="11.5" font-weight="700" fill="#232F3E">Query Editor v2</text>
+<text x="224" y="164" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">federated sign-in</text>
+<line x1="112" y1="151" x2="154" y2="151" stroke="#5A6B7B" stroke-width="2" marker-end="url(#w32ah)"/>
+
+<!-- workgroup -->
+<rect x="352" y="104" width="168" height="96" rx="4" fill="#3F8624"/>
+<text x="436" y="132" text-anchor="middle" font-family="Arial,sans-serif" font-size="12" font-weight="700" fill="#FFFFFF">Redshift Serverless</text>
+<text x="436" y="152" text-anchor="middle" font-family="Arial,sans-serif" font-size="11" fill="#FFFFFF">workgroup</text>
+<text x="436" y="174" text-anchor="middle" font-family="Arial,sans-serif" font-size="13" font-weight="700" fill="#FFFFFF">8 RPUs</text>
+<text x="436" y="190" text-anchor="middle" font-family="Arial,sans-serif" font-size="10" fill="#D8ECD0">not publicly accessible</text>
+<line x1="294" y1="151" x2="346" y2="151" stroke="#5A6B7B" stroke-width="2" marker-end="url(#w32ah)"/>
+<text x="320" y="142" text-anchor="middle" font-family="Arial,sans-serif" font-size="10" fill="#687078">SQL</text>
+
+<!-- the cap -->
+<rect x="352" y="222" width="168" height="58" rx="4" fill="#FDECEF" stroke="#C7254E" stroke-width="1.5"/>
+<text x="436" y="243" text-anchor="middle" font-family="Arial,sans-serif" font-size="11" font-weight="700" fill="#C7254E">daily usage limit</text>
+<text x="436" y="261" text-anchor="middle" font-family="Arial,sans-serif" font-size="11" fill="#232F3E">2 RPU-hours</text>
+<text x="436" y="275" text-anchor="middle" font-family="Arial,sans-serif" font-size="10" fill="#687078">then user queries stop</text>
+<line x1="436" y1="206" x2="436" y2="216" stroke="#C7254E" stroke-width="2" marker-end="url(#w32stop)"/>
+
+<!-- namespace / secret -->
+<rect x="352" y="48" width="168" height="44" rx="4" fill="#F4F6F7" stroke="#879196" stroke-width="1.2"/>
+<text x="436" y="68" text-anchor="middle" font-family="Arial,sans-serif" font-size="11" font-weight="700" fill="#232F3E">namespace</text>
+<text x="436" y="83" text-anchor="middle" font-family="Arial,sans-serif" font-size="10" fill="#687078">admin password in Secrets Manager</text>
+<line x1="436" y1="98" x2="436" y2="104" stroke="#879196" stroke-width="1.2"/>
+
+<!-- IAM role -->
+<rect x="566" y="120" width="112" height="60" rx="4" fill="#F4F6F7" stroke="#C7254E" stroke-width="1.5"/>
+<text x="622" y="143" text-anchor="middle" font-family="Arial,sans-serif" font-size="11" font-weight="700" fill="#232F3E">IAM role</text>
+<text x="622" y="159" text-anchor="middle" font-family="Arial,sans-serif" font-size="10" fill="#687078">one bucket,</text>
+<text x="622" y="172" text-anchor="middle" font-family="Arial,sans-serif" font-size="10" fill="#687078">one prefix</text>
+<line x1="526" y1="151" x2="560" y2="151" stroke="#5A6B7B" stroke-width="2" marker-end="url(#w32ah)"/>
+
+<!-- S3 -->
+<rect x="724" y="112" width="128" height="76" rx="4" fill="#3F8624"/>
+<text x="788" y="140" text-anchor="middle" font-family="Arial,sans-serif" font-size="12" font-weight="700" fill="#FFFFFF">Amazon S3</text>
+<text x="788" y="159" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#D8ECD0">172,455 sales rows</text>
+<text x="788" y="175" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#D8ECD0">the data stays here</text>
+<line x1="684" y1="151" x2="718" y2="151" stroke="#5A6B7B" stroke-width="2" marker-end="url(#w32ah)"/>
+
+<!-- results back -->
+<path d="M352 118 C300 92 260 92 224 112" fill="none" stroke="#5A6B7B" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#w32ah)"/>
+<text x="252" y="88" text-anchor="middle" font-family="Arial,sans-serif" font-size="10" fill="#687078">rows on screen, no file leaves</text>
+
+<!-- measured panel -->
+<rect x="566" y="222" width="286" height="118" rx="4" fill="#F7F8F9" stroke="#C6CBD0" stroke-width="1"/>
+<text x="582" y="245" font-family="Arial,sans-serif" font-size="10.5" font-weight="700" fill="#687078">MEASURED</text>
+<text x="582" y="268" font-family="Arial,sans-serif" font-size="11.5" font-weight="700" fill="#232F3E">Idle really is free</text>
+<text x="582" y="285" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">54 of 60 five-minute buckets at 0 RPUs</text>
+<text x="582" y="308" font-family="Arial,sans-serif" font-size="11.5" font-weight="700" fill="#C7254E">But the bill was 12.8x the compute</text>
+<text x="582" y="325" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">every billed minute charges 8 RPUs for 60s</text>
+
+<text x="480" y="392" text-anchor="middle" font-family="Arial,sans-serif" font-size="12" font-weight="700" fill="#232F3E">The analyst never gets a copy of the data, and cannot run up a bill past the cap.</text>
+<text x="480" y="414" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">Built with Terraform through HCP Terraform. Every control below was applied as code and photographed in the console.</text>
+</svg>
+  </div>
+
+  <div class="section" id="prerequisites">
+    <h2>Prerequisites</h2>
+    <ul>
+      <li>An AWS account that has never used Redshift Serverless, if you want
+      the <strong>$300 / 90-day credit</strong> this lab ran on.</li>
+      <li>A VPC with <strong>three subnets in three Availability Zones</strong>
+      and at least three free addresses. Redshift Serverless refuses to create
+      a workgroup without them.</li>
+      <li>Terraform &ge; 1.10.</li>
+    </ul>
+    <p><strong>Check:</strong> the Redshift console offers a
+    <em>Try Redshift Serverless free trial</em> button. If it is missing, the
+    credit has already been used and this lab costs real money.</p>
+  </div>
+
+  <div class="section" id="implementation">
+    <h2>Implementation</h2>
+
+    <h3>What was deployed</h3>
+
+    <div class="table-scroll">
+    <table>
+      <thead><tr><th>Resource</th><th>Count</th><th>Its job</th></tr></thead>
+      <tbody>
+        <tr><td>Redshift Serverless namespace</td><td>1</td><td>The database and its admin identity</td></tr>
+        <tr><td>Redshift Serverless workgroup</td><td>1</td><td>The compute, pinned at 8 RPUs</td></tr>
+        <tr><td>Usage limit</td><td>1</td><td>2 RPU-hours a day, then user queries stop</td></tr>
+        <tr><td>IAM role and policy</td><td>2</td><td>Read one S3 prefix, nothing else</td></tr>
+        <tr><td>Security group</td><td>1</td><td>No inbound rule at all</td></tr>
+        <tr><td>Budget</td><td>1</td><td>A second alarm that does not rely on Redshift</td></tr>
+      </tbody>
+    </table>
+    </div>
+
+    <p>Seven resources. The HCP run reports eleven, because Terraform counts
+    four data sources alongside them.</p>
+
+    <h3>Deploy</h3>
+
+    <p><code>terraform apply</code> builds it, through HCP Terraform, which
+    HashiCorp restored on 15 December after suspending it a week earlier. The
+    plan is saved with <code>-out</code> and applied as that artefact rather
+    than approved blind, so what runs is exactly what was read. Auto-apply is
+    off on every workspace since the incident, so each run is approved by
+    hand. The workgroup takes about a minute to reach
+    <code>available</code>; everything else is immediate.</p>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-32-redshift-serverless/docs/blog/screenshots/01-hcp-run.png" alt="The HCP Terraform run list for workspace week-32-dev. The current run is marked Applied. The workspace header shows Resources 11 and Terraform v1.17.2.">
+      <figcaption>Applied through HCP Terraform, which came back on 15 December
+      after HashiCorp's suspension. Auto-apply is off on every workspace since
+      the incident, so each run is approved by hand.</figcaption>
+    </figure>
+
+    <h3>No AWS keys anywhere</h3>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-32-redshift-serverless/docs/blog/screenshots/02-hcp-variables.png" alt="HCP Terraform workspace variables. TFC_AWS_PROVIDER_AUTH is true and TFC_AWS_RUN_ROLE_ARN is marked Sensitive, write only. Both are linked to a Dynamic Credential Set named Default provider instance.">
+      <figcaption>Two environment variables and a dynamic credential set. The
+      run assumes a role by OIDC; there is no access key to leak or rotate.</figcaption>
+    </figure>
+
+    <h3>Asking for 8 instead of 128</h3>
+
+    <p>The capacity is the part worth being deliberate about, so the Terraform
+    refuses to be careless: the variables carry validation rules that reject
+    anything above 16 base RPUs with an error telling you to justify it.</p>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-32-redshift-serverless/docs/blog/screenshots/05-workgroup-8-rpu.png" alt="The Redshift Serverless dashboard. Namespace week32-analytics and workgroup week32-analytics both show status Available. A Free trial panel reads: Free trial credits remaining $300.00 out of $300.00, expiration March 17, 2027.">
+      <figcaption>Namespace and workgroup available &mdash; and the trial still
+      whole at $300.00, which is what makes the rest of this free.</figcaption>
+    </figure>
+  </div>
+
+  <div class="section" id="validation">
+    <h2>Validation and Evidence</h2>
+
+    <div class="table-scroll">
+    <table>
+      <thead><tr><th>Test</th><th>Expected</th><th>Actual</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Test">Analyst answers a revenue question unaided</td><td data-label="Expected">Results in the browser, no export</td><td data-label="Actual">10 rows, top event $1,135,454</td><td data-label="Status">Pass</td></tr>
+        <tr><td data-label="Test">Data stays in S3</td><td data-label="Expected">Read through a scoped IAM role</td><td data-label="Actual">172,455 rows read, nothing downloaded</td><td data-label="Status">Pass</td></tr>
+        <tr><td data-label="Test">Idle costs nothing</td><td data-label="Expected">Zero capacity between queries</td><td data-label="Actual">54 of 60 buckets at 0 RPUs</td><td data-label="Status">Pass</td></tr>
+        <tr><td data-label="Test">Bill matches the work done</td><td data-label="Expected">Charged close to compute used</td><td data-label="Actual">5,280 vs 413 RPU-seconds</td><td data-label="Status"><strong>Fail</strong></td></tr>
+        <tr><td data-label="Test">Spend limit refuses a query</td><td data-label="Expected">Query blocked once the cap is hit</td><td data-label="Actual">ERROR: Query reached usage limit</td><td data-label="Status">Pass</td></tr>
+        <tr><td data-label="Test">Status reflects reality</td><td data-label="Expected">Workgroup reports it is not serving</td><td data-label="Actual">Still reports AVAILABLE</td><td data-label="Status"><strong>Fail</strong></td></tr>
+      </tbody>
+    </table>
+    </div>
+
+    <h3>The analyst gets an answer</h3>
+
+    <p>Three tables loaded straight from AWS's public sales dataset in S3:
+    <strong>172,455 sales</strong> across 8,797 events and 49,989 users,
+    $110.7M of revenue. Nothing was downloaded; Redshift read S3 through the
+    scoped role.</p>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-32-redshift-serverless/docs/blog/screenshots/09-top-events-revenue.png" alt="Redshift Query Editor v2 with a five-line SQL query joining sales to event. The result grid lists ten rows: Mamma Mia! with 3,658 tickets and 1,135,454 revenue, then Spring Awakening, The Country Girl, Macbeth and Jersey Boys.">
+      <figcaption>The whole analyst experience: a browser tab, five lines of
+      SQL, ten rows back. Mamma Mia! leads at $1,135,454.</figcaption>
+    </figure>
+
+    <h3>The answer that changes a decision</h3>
+
+    <p>"Which events make money" is the question people ask. "Is this a
+    hit-driven business" is the one worth answering, because it decides whether
+    you can cut the long tail.</p>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-32-redshift-serverless/docs/blog/screenshots/10-revenue-concentration.png" alt="Query Editor v2 showing a query that buckets events into revenue deciles. The result grid lists deciles 1 to 10 with percentages of revenue: 21.5, 15.6, 13.1, 11.3, 9.9, 8.6, 7.4, 6.1, 4.5 and 1.8.">
+      <figcaption>The top tenth of events carries 21.5% of revenue; the bottom
+      tenth still carries 1.8%. No blockbuster effect.</figcaption>
+    </figure>
+
+    <p>The best-selling show is about <strong>1% of revenue</strong>. Monthly
+    takings vary by 3.6% between the best and fourth-best months. So this
+    marketplace is neither hit-driven nor seasonal, and the obvious saving
+    &mdash; drop the small events &mdash; would remove most of the catalogue
+    and most of the money. That is a decision an analyst just made for
+    themselves, in a browser, in seconds.</p>
+
+    <h3>One honest limit on what this shows</h3>
+
+    <p>One sample dataset, one year. The <em>shape</em> of the answer is real.
+    The numbers are not a forecast for anyone else's marketplace.</p>
+
+    <h3>Is idle really free?</h3>
+
+    <p>AWS says you pay nothing while the warehouse sits there. Over six hours
+    of CloudWatch capacity data, <strong>54 of 60 five-minute buckets read
+    exactly zero RPUs</strong>, with four narrow spikes to 8 where queries ran.
+    Three gaps of 44, 47 and 70 minutes produced no billed interval at all
+    &mdash; not a zero row, no row.</p>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-32-redshift-serverless/docs/blog/screenshots/11-rpu-idle.png" alt="A CloudWatch metrics graph titled RPU capacity in use, plotting ComputeCapacity for the workgroup over six hours. The line sits flat at zero apart from four narrow spikes reaching 8.">
+      <figcaption>Six hours of capacity. Four spikes to 8 RPUs, flat zero
+      everywhere else. The claim holds.</figcaption>
+    </figure>
+
+    <h3>So why was the bill 12.8 times the work?</h3>
+
+    <p>Because of the other half of the pricing, which is easy to read past:
+    billing is per second <em>with a 60-second minimum</em>. A billed minute
+    charges 480 RPU-seconds &mdash; 8 RPUs for a full minute &mdash; however
+    little happened. Of eleven billed minutes, <strong>ten did 30 seconds of
+    compute or less</strong>.</p>
+
+    <div class="table-scroll">
+    <table>
+      <thead><tr><th>Measure</th><th>Value</th><th>What it means</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Measure">Charged</td><td data-label="Value">5,280 RPU-seconds</td><td data-label="What it means">1.47 RPU-hours, about $0.55</td></tr>
+        <tr><td data-label="Measure">Compute actually used</td><td data-label="Value">413 RPU-seconds</td><td data-label="What it means">The work the queries needed</td></tr>
+        <tr><td data-label="Measure">Ratio</td><td data-label="Value"><strong>12.8x</strong></td><td data-label="What it means">Paid for twelve times the compute used</td></tr>
+        <tr><td data-label="Measure">Billed minutes doing &le;30s of work</td><td data-label="Value">10 of 11</td><td data-label="What it means">The minimum, not idle time, is the cost</td></tr>
+      </tbody>
+    </table>
+    </div>
+
+    <p>So the useful rule is not "serverless is cheap because idle is free". It
+    is that serverless suits <strong>bursts</strong> with real gaps between
+    them, and punishes a <strong>trickle</strong> of small queries arriving a
+    few minutes apart, because each one wakes the whole warehouse for a minimum
+    minute.</p>
+
+    <h3>Does the spend limit actually stop anything?</h3>
+
+    <p>The limit was 2 RPU-hours a day with the breach action set to
+    deactivate. Crossing it deliberately, the identical query from earlier came
+    back refused.</p>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-32-redshift-serverless/docs/blog/screenshots/12-limit-stops-it.png" alt="Query Editor v2 running the same top-events query. Instead of a result grid, a red summary panel reads ERROR: Query reached usage limit, with elapsed time 0 seconds.">
+      <figcaption>Same query, same warehouse, one hour later. Refused in zero
+      seconds, before any compute was spent.</figcaption>
+    </figure>
+
+    <p>Three things about that refusal are worth keeping. The workgroup still
+    reports <strong>AVAILABLE</strong> to the API while every real query is
+    turned away. <code>select 1</code> still succeeds, because the block
+    applies to queries that would consume compute. And
+    <code>sys_serverless_usage</code> becomes unreadable &mdash; the table that
+    tells you how much you have spent goes away exactly when you want it.</p>
+  </div>
+
+  <div class="section" id="security-cost">
+    <h2>Security and Cost</h2>
+
+    <p>The point of the lab was to hand analysts data without handing them a
+    copy of it, so the controls matter more than usual.</p>
+
+    <ul>
+      <li><strong>No copies.</strong> Results render in the browser. Nothing is
+      exported, so nothing lands on a laptop.</li>
+      <li><strong>No passwords.</strong> Query Editor v2 connects as a
+      federated user and mints a temporary password. The namespace admin
+      credential is generated into Secrets Manager and never appears in
+      Terraform state.</li>
+      <li><strong>No public endpoint</strong>, and a security group with no
+      inbound rule. Query Editor reaches the workgroup over the AWS API, so
+      nothing needs opening.</li>
+      <li><strong>Least privilege on the data.</strong> The load role can
+      <code>GetObject</code> on one prefix of one bucket, and its
+      <code>ListBucket</code> is conditioned on that same prefix.</li>
+      <li><strong>Answerable afterwards.</strong> The namespace exports
+      <code>userlog</code>, <code>connectionlog</code> and
+      <code>useractivitylog</code>, so "who ran what" has an answer.</li>
+    </ul>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-32-redshift-serverless/docs/blog/screenshots/07-namespace-encrypted.png" alt="The namespace Security and encryption tab. Admin password ARN points at a Secrets Manager secret. The Permissions table lists one IAM role, week32-redshift-load, status in-sync, role type Default.">
+      <figcaption>The admin password exists only as a Secrets Manager ARN, and
+      exactly one IAM role is attached.</figcaption>
+    </figure>
+
+    <h3>The guardrail that cannot exist</h3>
+
+    <p>An organisation-wide rule looked like the right ceiling, so I went to
+    write one &mdash; and it cannot be written. Redshift Serverless defines no
+    IAM condition key for RPUs or base capacity; the only keys are tags and
+    resource identifiers. A policy denying "capacity above 8" would save
+    without error and <strong>never fire</strong>.</p>
+
+    <p>What the org policy <em>can</em> do is block the one-year commitment
+    purchase, which was the only such purchase missing from the deny list. That
+    one is now denied, and tested: attempting it returns an explicit deny
+    naming the policy.</p>
+
+    <p>So the real ceiling has to live on the workgroup.</p>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-32-redshift-serverless/docs/blog/screenshots/06-usage-limit.png" alt="The workgroup Limits tab. Max capacity reads 16 RPUs. The Usage limits table has one row: limit type Maximum RPUs, time period Daily, usage limit 2 RPU hours, action Turn off user queries.">
+      <figcaption>Max capacity 16, and a daily ceiling of 2 RPU-hours. The
+      console calls the action <em>Turn off user queries</em>; the API calls it
+      <code>deactivate</code>.</figcaption>
+    </figure>
+
+    <p>For production I would not use <code>deactivate</code>. It stops
+    everyone, and it takes away the usage table you need to diagnose it. Set
+    <code>emit-metric</code> and alarm on it, and keep <code>deactivate</code>
+    for an environment where a surprise bill is worse than an outage.</p>
+
+    <h3>Cost</h3>
+
+    <p><strong>Redshift does not appear on the bill at all.</strong> Cost
+    Explorer for 17 December, read the following day, returns $0.00 and zero
+    usage quantity for Amazon Redshift Serverless. The trial credit does not
+    show up as a discount against a charge; the charge never arrives.</p>
+
+    <p>The only place the consumption is visible is the warehouse's own usage
+    view, which recorded <strong>5,280 RPU-seconds charged</strong> against
+    413 seconds of actual compute. At this Region's published $0.375 per
+    RPU-hour that would have been about 55 cents &mdash; but that is a rate
+    card multiplied by a meter, not a number off an invoice, and the two are
+    worth keeping apart.</p>
+
+    <p>The whole account billed <strong>$0.0771</strong> that day, every cent
+    of it pre-existing: CloudWatch metric queries, a Secrets Manager secret,
+    KMS requests, S3 requests. The lab added nothing to it.</p>
+
+    <p>Two things that cost nothing here but would in a real account. A
+    workgroup left at the console default of 128 RPUs would have metered
+    <strong>sixteen times</strong> as much for the same queries. And the
+    express path, with its maximum capacity left empty, scales to 512 RPUs
+    &mdash; $192 an hour while a query runs.</p>
+
+  </div>
+
+  <div class="section" id="troubleshooting">
+    <h2>Troubleshooting and Lessons</h2>
+
+    <p><strong>Problem.</strong> The same query took 25,991 ms, then 8 ms.</p>
+
+    <p><strong>Root cause.</strong> Redshift served the second from its result
+    cache. Nothing was wrong.</p>
+
+    <p><strong>Lesson.</strong> A second timing of an identical query measures
+    the cache, not the warehouse. Change the query or accept that you are
+    timing a lookup. A cached result also consumes no RPU time, so repeat
+    questions are free as well as instant.</p>
+
+    <p><strong>Problem.</strong> <code>sys_serverless_usage</code> returned
+    <em>permission denied</em>.</p>
+
+    <p><strong>Root cause.</strong> The temporary user the Data API creates is
+    not a superuser.</p>
+
+    <p><strong>Resolution.</strong> Connect with the namespace admin credential
+    from Secrets Manager, which the Data API accepts as
+    <code>--secret-arn</code>. No password is typed or stored.</p>
+
+    <p><strong>Problem.</strong> Console screenshots kept showing the wrong
+    account.</p>
+
+    <p><strong>Root cause.</strong> The capture tooling mints its own console
+    session from whatever credentials the CLI currently holds. Run it without
+    the sandbox credentials exported and it photographs the management account
+    instead, convincingly.</p>
+
+    <p><strong>Lesson.</strong> A screenshot proves what it shows, not what you
+    assumed it would show. Read the account badge in the image before using
+    it.</p>
+  </div>
+
+  <div class="section" id="cleanup">
+    <h2>Cleanup and Key Takeaways</h2>
+
+    <p>Delete the workgroup first, then the namespace. A namespace left behind
+    holds managed storage and keeps billing for it.</p>
+
+    <h3>Key takeaways</h3>
+
+    <ul>
+      <li><strong>The default path never shows you a price.</strong> The create
+      form opens on an AI-scaling slider with no RPU figure and an optional,
+      empty cap. 128 RPUs appears only if you go looking for it.</li>
+      <li><strong>Idle really is free, and that is not the interesting
+      number.</strong> The 60-second minimum made this bill 12.8 times the
+      compute actually used.</li>
+      <li><strong>Serverless rewards bursts and punishes trickles.</strong> Ten
+      tiny queries, minutes apart, cost ten full minutes of the whole
+      warehouse.</li>
+      <li><strong>No SCP can cap Redshift capacity.</strong> The service offers
+      no condition key for it. The usage limit on the workgroup is the only
+      real ceiling.</li>
+      <li><strong>A control that stops queries also stops your
+      diagnostics.</strong> After the breach, the usage table was unreadable
+      and the workgroup still said AVAILABLE.</li>
+    </ul>
+
+    <p>The business question was never "which warehouse". It was whether an
+    analyst can answer their own question without taking a copy of the data or
+    the budget with them. They can &mdash; but only because the ceiling was set
+    before anyone was let in.</p>
+
+    <h3>References</h3>
+    <ul>
+      <li><a href="https://github.com/katta698/AWS-Platform-Engineering-Lab/blob/main/week-32-redshift-serverless/README.md"><strong>The full lab guide</strong></a> &mdash; the runbook, the Terraform and every measurement as recorded</li>
+      <li><a href="https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-capacity.html">Compute capacity for Amazon Redshift Serverless</a> &mdash; the 128 RPU default, the 4&ndash;512 range, and that usage limits are always enforced</li>
+      <li><a href="https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-express-capacity-billing.html">Express configuration capacity and billing</a> &mdash; the fixed 64 RPUs, the scale to 512, and nothing billed while idle</li>
+      <li><a href="https://aws.amazon.com/redshift/pricing/">Amazon Redshift pricing</a> &mdash; $0.375 per RPU-hour and the 60-second minimum</li>
+      <li><a href="https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonredshiftserverless.html">Condition keys for Amazon Redshift Serverless</a> &mdash; why no SCP can cap capacity</li>
+      <li><a href="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/19ad7cba9c0f80c5c6150948f62f2fec4a1701f4/week-32-redshift-serverless/results/insights.json">The query results as recorded</a> &mdash; revenue by event, the decile split and the monthly totals, observed 2026-12-17</li>
+      <li><a href="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/19ad7cba9c0f80c5c6150948f62f2fec4a1701f4/week-32-redshift-serverless/results/idle-billing.json">The idle-billing measurement</a> &mdash; every billed interval, charged against compute, observed 2026-12-17</li>
+      <li><a href="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/19ad7cba9c0f80c5c6150948f62f2fec4a1701f4/week-32-redshift-serverless/results/usage-limit.json">The usage-limit result</a> &mdash; what the cap refused, and what still worked, observed 2026-12-17</li>
+    </ul>
+  </div>
+
+</div>
