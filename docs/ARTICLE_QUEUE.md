@@ -1,5 +1,11 @@
 # Publish independent articles
 
+On every direct publish request, including in resumed sessions, use the
+repository's publish-article skill (Claude in .claude/skills, Codex in
+.agents/skills). Default to delegated publishing even for an existing
+eligible preview. Manual phone and terminal approvals are separate recovery
+options only when the owner explicitly chooses manual recovery.
+
 For Claude and Codex, read the installed central gateway's current operating
 guide and check its supported actions before choosing a route. For one
 specific ready article, a direct owner request to publish authorizes the

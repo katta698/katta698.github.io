@@ -485,6 +485,11 @@ def main():
         print("  ci mode: unreachable vendor pages reported, not failed.")
     print("  %s" % ("DO NOT PUBLISH — fix the failures above." if blocked
                     else "All blocking checks passed."))
+    if (not blocked and len(args.posts) == 1 and not args.sitewide_only
+            and not args.offline and not args.ci):
+        print("  Validation only. For an explicit owner publish request, follow "
+              "the publish-article skill and installed delegated route. "
+              "Reconcile existing previews. Never dispatch from this check.")
     return 1 if blocked else 0
 
 
