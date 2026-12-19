@@ -22,7 +22,13 @@ class TestReferences(unittest.TestCase):
             self.assertTrue(validator.lab_result_linked(raw, link))
             rule = next(rx for name, rx, _ in reader.RULES if 'vendor' in name and 'endpoint' in name)
             self.assertIsNone(rule.search(link))
-            self.assertTrue(rule.search(link.replace(view, raw)))
+            self.assertIsNone(rule.search(link.replace(view, raw)))
+            for unsafe in (raw.replace('a'*40, 'main'), raw.replace('a'*40, 'a'*39),
+                           raw.replace('raw.githubusercontent.com', 'example.org'),
+                           raw.replace('katta698', 'other'), raw.replace('/results/', '/other/'),
+                           raw.replace('https:', 'http:'), raw+'?download=1'):
+                with self.subTest(url=unsafe):
+                    self.assertTrue(rule.search(link.replace(view, unsafe)))
             for bad in (link.replace(view, raw), link.replace(repo, 'other'),
                         link.replace('a'*40, 'main'), link.replace('a'*40, 'b'*40),
                         link.replace('usage-limit', 'other'), '<!--'+link+'-->',

@@ -64,6 +64,15 @@ def has_token(raw, token):
     return re.search(re.escape(token) + r"\s*:", raw) is not None
 
 
+# Only the immutable first-party measurement paths used by lab_result_source.
+# Match case exactly here even though the surrounding HTML rule ignores case.
+_PINNED_CAPTURE = (
+    r'(?-i:https://raw\.githubusercontent\.com/katta698/'
+    r'(?:DataPlatform/[0-9a-f]{40}/labs/[0-9]+'
+    r'|(?:AWS|Azure|GCP)-Platform-Engineering-Lab/[0-9a-f]{40}/week-[0-9]+)'
+    r'-[a-z0-9-]+/results/[a-zA-Z0-9_-]+\.json)'
+)
+
 RULES = [
     # Shipped 2026-09-08: `git stash pop` conflicted, `git add -A` staged the
     # markers, and the live page rendered "=======" with everything twice.
@@ -101,12 +110,13 @@ RULES = [
     # products.json (a wall of text). Naming an endpoint is right; sending a
     # reader to it is not.
     #
-    # github.com is excluded because it renders JSON and YAML as a page with
-    # history and blame, which is a fine place to send someone. Any other
-    # host serving a data file is not.
+    # GitHub file views are readable. A pinned lab result is also valid
+    # evidence. Keep blocking arbitrary raw hosts and mutable GitHub links.
     ("link to a vendor's raw data endpoint",
-     re.compile(r'<a\b[^>]*href="https?://(?!(?:[a-z0-9-]+\.)*github\.com/)'
-                r'[^"]*\.(?:json|ya?ml|csv)(?:[?#][^"]*)?"', re.I), "raw"),
+     re.compile(r"""<a\b[^>]*?\shref\s*=\s*(?P<quote>["'])"""
+                r'(?!' + _PINNED_CAPTURE + r'(?P=quote))'
+                r'https?://(?!(?:[a-z0-9-]+\.)*github\.com/)'
+                r"""[^"'<>]*\.(?:json|ya?ml|csv)(?:[?#][^"'<>]*)?(?P=quote)""", re.I), "raw"),
     ("internal identifier in visible text",
      re.compile(r"\b(?:session_01[A-Za-z0-9]{10,}|env_01[A-Za-z0-9]{10,})\b"), "prose"),
 
@@ -115,10 +125,22 @@ RULES = [
 ]
 
 
+def endpoint_canary():
+    rule = next(rx for name, rx, _ in RULES if name == "link to a vendor's raw data endpoint")
+    pinned = "https://raw.githubusercontent.com/katta698/DataPlatform/" + "a"*40 + "/labs/01-demo/results/run.json"
+    cases = [(pinned, False), (pinned.replace("a"*40, "main"), True),
+             ("https://example.org/results/run.json", True)]
+    return all(bool(rule.search(f'<a href="{url}">result</a>')) == blocked
+               for url, blocked in cases)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--list", action="store_true")
     args = ap.parse_args()
+    if not endpoint_canary():
+        print("Raw endpoint canary failed. Check pinned and unpinned evidence links.")
+        return 2
 
     pages = []
     for base, dirs, files in os.walk(ROOT):
