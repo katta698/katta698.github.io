@@ -202,14 +202,36 @@ def feeds(old):
         yield name, 'Security', repo.split('/')[1], 'https://github.com/'+repo+'/security/advisories', lambda repo=repo: bulletins(repo)
 
 
-def refresh():
+# The independent vendor-rss schedule runs at 03:15, 11:15 and 19:15 UTC.
+# GitHub runners receive 403s from these feeds. Rescue a missed cycle after 16h.
+VENDOR_RSS = frozenset(('Oracle Database blog', 'MySQL blog', 'Tableau blog'))
+
+
+def selected(scope, name, entry, now):
+    if scope == 'vendor-rss':
+        return name in VENDOR_RSS
+    if scope == 'all' or name not in VENDOR_RSS:
+        return True
+    if entry.get('failed') is not False:
+        return True
+    try:
+        age = now - dt.datetime.fromisoformat(entry['checked'].replace('Z', '+00:00'))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return True
+    return not dt.timedelta(0) <= age < dt.timedelta(hours=16)
+
+
+def refresh(scope='all'):
     previous = json.loads(OUT.read_text(encoding="utf-8")) if OUT.exists() else {}
     items = {r['url']:r for r in previous.get('items', [])}
     old = set(items)
     sources = previous.get('sources', {})
     failures = []
-    now = dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    instant = dt.datetime.now(dt.timezone.utc)
+    now = instant.strftime('%Y-%m-%dT%H:%M:%SZ')
     for platform, kind, source, url, fetch in feeds(old):
+        if not selected(scope, source, sources.get(source, {}), instant):
+            continue
         try:
             batch = list(fetch())
             if not batch and kind != 'Security' and (source not in ('Databricks customers','Databricks newsroom') or not any(r['source']==source for r in items.values())):
@@ -248,4 +270,7 @@ def refresh():
 
 
 if __name__ == '__main__':
-    sys.exit(refresh())
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--scope', choices=('all', 'github', 'vendor-rss'), default='all')
+    sys.exit(refresh(parser.parse_args().scope))
