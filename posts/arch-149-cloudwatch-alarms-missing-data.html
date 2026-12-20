@@ -1,0 +1,400 @@
+---
+title: "AWS Architecture Series #149 — The alarm reads more data than you configured"
+date: '2026-12-20T14:00:00'
+slug: aws-architecture-cloudwatch-alarms-missing-data
+labels: [AWS, "AWS Architecture Series"]
+verified: '2026-12-20'
+problem: "A CloudWatch alarm on a metric that might stop arriving looks like one setting, Treat missing data, and is actually three behaviours that interact. First, the alarm does not read the number of data points you configured: whenever an alarm evaluates whether to change state, CloudWatch attempts to retrieve a higher number of data points than the number specified as Evaluation Periods, and that wider window is the evaluation range. Second, the missing-data setting is frequently not consulted at all, because when enough real data points are retrieved the value you set for how to treat missing data is not needed and is ignored. Third, the default is not the same everywhere: the documented default behavior is missing, but alarms that evaluate metrics in the AWS/DynamoDB namespace default to ignore missing data. And for the failure most teams buy these alarms for, a contributor disappearing from a Metrics Insights query, the setting cannot help at all: if a time series is not retrieved by the query anymore, it will transition to OK no matter the treat missing data treatment."
+builds: "A reading of CloudWatch alarm evaluation as a sequence rather than a switch: what the evaluation range retrieves and why it is wider than Evaluation Periods, when the treat-missing-data value is consulted and when it is ignored, what each of the four values does when it is consulted, which namespace overrides the global default, why an alarm can re-fire actions after its metric stops arriving, the premature-alarm rule that fires on an old breaching point regardless of Datapoints to Alarm, and why a vanished Metrics Insights contributor goes OK whatever you configured."
+verified_claims:
+  - claim: "Whenever an alarm evaluates whether to change state, CloudWatch attempts to retrieve a higher number of data points than the number specified as Evaluation Periods ."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html
+  - claim: "The exact number of data points it attempts to retrieve depends on the length of the alarm period and whether it is based on a metric with standard resolution or high resolution."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html
+  - claim: "In this case, the value you set for how to treat missing data is not needed and is ignored."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html
+  - claim: "CloudWatch uses missing data points only as few times as possible."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html
+  - claim: "ignore – The current alarm state is maintained"
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html
+  - claim: "missing – If all data points in the alarm evaluation range are missing, the alarm transitions to INSUFFICIENT_DATA."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html
+  - claim: "The default behavior is missing ."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html
+  - claim: "Alarms that evaluate metrics in the AWS/DynamoDB namespace default to ignore missing data."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html
+  - claim: "When an AWS/DynamoDB metric has missing data, alarms that evaluate that metric remain in their current state."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html
+  - claim: "CloudWatch alarms might repeatedly re-evaluate the last set of data points for a period of time after the metric has stopped flowing."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html
+  - claim: "This re-evaluation might cause the alarm to change state and re-execute actions, if it had changed state immediately before the metric stream stopping."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html
+  - claim: "To mitigate this behavior, use shorter periods."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html
+  - claim: "This wider evaluation range applies only to alarms that use a sliding evaluation window, which is the default."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html
+  - claim: "In this case, the alarm goes into ALARM state even if the total number of datapoints available is lower than M ( Datapoints to Alarm )."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html
+  - claim: "If a time series is not retrieved by the query anymore, it will transition to OK no matter the treat missing data treatment."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html
+  - claim: "No data was returned for this contributor"
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html
+  - claim: "At alarm level, if the query returns an empty result (no time series at all), the treat missing data treatment is applied."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html
+  - claim: "we recommend that you configure those alarms to treat missing data as missing , and to have these alarms trigger only when in the ALARM state."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html
+  - claim: "The length of the window is Period multiplied by Evaluation Periods ."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarm-evaluation-window.html
+  - claim: "If you don't specify EvaluationWindow when you create or update a metric alarm, the alarm uses a sliding window."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarm-evaluation-window.html
+  - claim: "A wall clock window reflects a data point only after the period that contains it ends. If you need to detect a problem while it is still in progress, use a sliding window."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarm-evaluation-window.html
+  - claim: "Wall clock windows are not supported for high-resolution alarms (periods of 10, 20, or 30 seconds)."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarm-evaluation-window.html
+  - claim: "We don't recommend using a wall clock window for alarms that trigger Auto Scaling actions."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarm-evaluation-window.html
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">AWS Architecture Series &middot; #149 &middot; Observability</div>
+  <h1 class="post-title">The alarm reads more data than you configured</h1>
+  <p class="post-subtitle">Treat missing data looks like one switch with four positions. It is consulted only sometimes, overridden in one namespace, and powerless over the exact failure most of these alarms are bought for &mdash; a thing that stops reporting entirely.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Dec 2026</span>
+    <span>AWS Well-Architected &middot; Operational Excellence</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      Every team that has been paged by a flapping alarm ends up on the same documentation page, choosing
+      between four values for <em>Treat missing data</em>. The page is clear. What it does not put in one
+      sentence is that the setting is the third step in an evaluation, not the first &mdash; so the value you
+      pick is sometimes decisive, sometimes irrelevant, and sometimes overridden before you get to it.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>Evaluation Periods is not how many data points the alarm reads</strong></div>
+      <div class="challenge-body">
+        <p>
+          The first surprise is in the retrieval, before any threshold is compared:
+          <em>&ldquo;Whenever an alarm evaluates whether to change state, CloudWatch attempts to retrieve a
+          higher number of data points than the number specified as Evaluation Periods .&rdquo;</em> How many
+          more is not a constant you can look up for your alarm in general &mdash;
+          <em>&ldquo;The exact number of data points it attempts to retrieve depends on the length of the
+          alarm period and whether it is based on a metric with standard resolution or high
+          resolution.&rdquo;</em> That wider window is the <em>evaluation range</em>, and in AWS's own worked
+          example an alarm with 3 evaluation periods has an evaluation range of 5.
+        </p>
+        <p>
+          It is also not universal, which matters if you have moved alarms to the newer window type:
+          <em>&ldquo;This wider evaluation range applies only to alarms that use a sliding evaluation window,
+          which is the default.&rdquo;</em>
+        </p>
+        <p>
+          The consequence for reading an alarm is the part worth internalising, and it is interpretation
+          rather than quotation: when you set Evaluation Periods to 3 you have specified how many points must
+          agree, not how far back the alarm may look to find three that exist. Two data points older than the
+          window you think you configured can decide the state, and they will not appear in the mental model
+          anyone built from the console form.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>The setting you argued about is often not consulted, and in one namespace it is pre-overridden</strong></div>
+      <div class="challenge-body">
+        <p>
+          Treat missing data is a fallback, not a filter. When the range yields enough real points, the
+          setting plays no part:
+          <em>&ldquo;In this case, the value you set for how to treat missing data is not needed and is
+          ignored.&rdquo;</em> And when it is consulted, it is rationed:
+          <em>&ldquo;CloudWatch uses missing data points only as few times as possible.&rdquo;</em> So an alarm
+          configured <code>breaching</code> and an alarm configured <code>notBreaching</code> behave
+          identically for every evaluation where the gaps were backfillable from older real data &mdash; which
+          on a mostly-healthy metric is most evaluations, and is why the setting so often appears to do
+          nothing until the day it decides everything.
+        </p>
+        <p>
+          Two of the four values also do something more specific than their names suggest.
+          <em>&ldquo;ignore &ndash; The current alarm state is maintained&rdquo;</em> is not a no-op: it
+          freezes whatever state the alarm was last in, so an alarm that was in ALARM when the data stopped
+          stays in ALARM indefinitely, and one that was OK stays OK through an outage.
+          <em>&ldquo;missing &ndash; If all data points in the alarm evaluation range are missing, the alarm
+          transitions to INSUFFICIENT_DATA.&rdquo;</em> &mdash; note <em>all</em>, and note that the condition
+          is over the evaluation range rather than over Evaluation Periods.
+        </p>
+        <p>
+          The documented global default is one value:
+          <em>&ldquo;The default behavior is missing .&rdquo;</em> It is not the default everywhere:
+          <em>&ldquo;Alarms that evaluate metrics in the AWS/DynamoDB namespace default to ignore missing
+          data.&rdquo;</em> with the consequence stated plainly &mdash;
+          <em>&ldquo;When an AWS/DynamoDB metric has missing data, alarms that evaluate that metric remain in
+          their current state.&rdquo;</em> An inherited DynamoDB alarm therefore behaves differently from an
+          identically-configured alarm on any other namespace, and nothing in the alarm's own configuration
+          says so.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>A thing that stops reporting is the case the setting cannot cover</strong></div>
+      <div class="challenge-body">
+        <p>
+          Start with the alarm that fires after the metric is gone:
+          <em>&ldquo;CloudWatch alarms might repeatedly re-evaluate the last set of data points for a period of
+          time after the metric has stopped flowing.&rdquo;</em> and
+          <em>&ldquo;This re-evaluation might cause the alarm to change state and re-execute actions, if it had
+          changed state immediately before the metric stream stopping.&rdquo;</em> The documented mitigation is
+          not a setting but a shape:
+          <em>&ldquo;To mitigate this behavior, use shorter periods.&rdquo;</em>
+        </p>
+        <p>
+          Then the rule that overrides your M of N arithmetic. An old breaching point with nothing but
+          breaching or missing after it is enough:
+          <em>&ldquo;In this case, the alarm goes into ALARM state even if the total number of datapoints
+          available is lower than M ( Datapoints to Alarm ).&rdquo;</em> So a 2-of-3 alarm can reach ALARM on
+          one real breach followed by silence, which is defensible design and is not what the configuration
+          appears to promise.
+        </p>
+        <p>
+          And the one that defeats the whole mechanism. For an alarm built on a Metrics Insights query over
+          many time series &mdash; per queue, per host, per table &mdash; the disappearance of one series is
+          not treated as missing data at all:
+          <em>&ldquo;If a time series is not retrieved by the query anymore, it will transition to OK no matter
+          the treat missing data treatment.&rdquo;</em> The state reason is explicit about it,
+          <em>&ldquo;No data was returned for this contributor&rdquo;</em>, and OK transition actions fire at
+          the contributor level. Setting <code>breaching</code> does not change this. The only case where the
+          treatment still applies is total emptiness:
+          <em>&ldquo;At alarm level, if the query returns an empty result (no time series at all), the treat
+          missing data treatment is applied.&rdquo;</em>
+        </p>
+        <p>
+          Read those two sentences together and the design position is clear: a query-based alarm covers a
+          contributor behaving badly, and does not cover a contributor ceasing to exist. Detecting the second
+          needs something that knows what ought to be there &mdash; which a query over what <em>is</em> there
+          cannot be.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <img src="/blog/assets/diagrams/arch-149-cloudwatch-alarms-missing-data.svg" alt="Diagram: how a CloudWatch alarm actually evaluates when data points are missing, in the order the documentation describes, and the three places the behaviour differs from the configuration form. Step one is retrieval, and it is wider than configured: whenever an alarm evaluates whether to change state, CloudWatch attempts to retrieve a higher number of data points than the number specified as Evaluation Periods, the exact number it attempts to retrieve depends on the length of the alarm period and whether it is based on a metric with standard resolution or high resolution, and that time frame is the evaluation range. In the AWS worked example an alarm with Evaluation Periods of 3 has an evaluation range of 5. This wider evaluation range applies only to alarms that use a sliding evaluation window, which is the default. Step two decides whether the treat-missing-data value is consulted at all: when enough real data points are retrieved, the value you set for how to treat missing data is not needed and is ignored, and CloudWatch uses missing data points only as few times as possible. Step three applies the value when it is needed, where ignore means the current alarm state is maintained, and missing means that if all data points in the alarm evaluation range are missing the alarm transitions to INSUFFICIENT_DATA. The documented default behavior is missing, but alarms that evaluate metrics in the AWS slash DynamoDB namespace default to ignore missing data, and when an AWS slash DynamoDB metric has missing data alarms that evaluate that metric remain in their current state. Three behaviours sit outside the setting. CloudWatch alarms might repeatedly re-evaluate the last set of data points for a period of time after the metric has stopped flowing, and this re-evaluation might cause the alarm to change state and re-execute actions if it had changed state immediately before the metric stream stopping, with the documented mitigation being to use shorter periods. The premature alarm rule means the alarm goes into ALARM state even if the total number of datapoints available is lower than M, the Datapoints to Alarm value. And for a Metrics Insights query over multiple time series, if a time series is not retrieved by the query anymore it will transition to OK no matter the treat missing data treatment, with the state reason No data was returned for this contributor, while at alarm level if the query returns an empty result with no time series at all the treat missing data treatment is applied. For alarms on EC2 metrics that take stop, terminate, reboot or recover actions, AWS recommends that you configure those alarms to treat missing data as missing, and to have these alarms trigger only when in the ALARM state.">
+
+    <p>
+      Two lengths are in play here and conflating them is the easiest mistake to make. The window the alarm
+      reasons over has a stated length &mdash;
+      <em>&ldquo;The length of the window is Period multiplied by Evaluation Periods .&rdquo;</em> &mdash;
+      while the <em>retrieval</em> described in challenge 1 reaches further back than that to find real points.
+      The first is the arithmetic you configured; the second is what the alarm fetches in order to satisfy it.
+    </p>
+    <p>
+      Which window type you have decides whether the wider retrieval happens at all, and the default is the
+      one that does: <em>&ldquo;If you don't specify EvaluationWindow when you create or update a metric alarm,
+      the alarm uses a sliding window.&rdquo;</em> The alternative trades promptness for calendar alignment
+      &mdash; <em>&ldquo;A wall clock window reflects a data point only after the period that contains it ends.
+      If you need to detect a problem while it is still in progress, use a sliding window.&rdquo;</em> &mdash;
+      and carries two constraints worth knowing before you reach for it:
+      <em>&ldquo;Wall clock windows are not supported for high-resolution alarms (periods of 10, 20, or 30
+      seconds).&rdquo;</em> and
+      <em>&ldquo;We don't recommend using a wall clock window for alarms that trigger Auto Scaling
+      actions.&rdquo;</em>
+    </p>
+    <p>
+      One recommendation sits apart from the rest because it concerns actions that destroy things. For alarms
+      on EC2 metrics wired to stop, terminate, reboot or recover,
+      <em>&ldquo;we recommend that you configure those alarms to treat missing data as missing , and to have
+      these alarms trigger only when in the ALARM state.&rdquo;</em> That is advice rather than enforcement,
+      and the reasoning is in the same note: EC2 metric reporting can be interrupted on a healthy instance, and
+      an alarm that reads an interruption as a breach will act on a machine that was fine.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+
+    <h3>A wider retrieval window is the right trade for a sliding alarm</h3>
+    <p>
+      Reaching farther back than Evaluation Periods is what lets an alarm on a slightly late metric evaluate
+      on real data instead of guesses, and the documentation is explicit that the extra points are discarded
+      when they are not needed. The cost is that the window a reader infers from the form is narrower than
+      the one the alarm uses, and nothing in the console names the evaluation range for their configuration.
+    </p>
+
+    <h3>Rationing the substitute values is what stops the setting dominating</h3>
+    <p>
+      Using missing data points only as few times as possible keeps a single gap from converting a healthy
+      metric into an outage, or an outage into silence. It also means the setting is latent most of the time,
+      which is exactly why it is so often discovered during the incident it was supposed to cover rather than
+      before it.
+    </p>
+
+    <h3>Not covering a vanished contributor is honest, if inconvenient</h3>
+    <p>
+      A query over time series can only report on series the query returns. Transitioning a disappeared
+      contributor to OK, and saying so in the state reason, is more truthful than inventing a breach for
+      something it can no longer see. It does mean the coverage gap belongs to the architecture rather than
+      to the alarm: something else has to hold the expected inventory.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+
+    <h3>What each value does, and when it is consulted</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Value</th><th>When the range has enough real points</th><th>When it does not</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>missing</code> (default)</td>
+            <td>Not consulted</td>
+            <td>INSUFFICIENT_DATA if all points in the evaluation range are missing</td>
+          </tr>
+          <tr>
+            <td><code>ignore</code></td>
+            <td>Not consulted</td>
+            <td>The current alarm state is maintained &mdash; including ALARM, indefinitely</td>
+          </tr>
+          <tr>
+            <td><code>breaching</code></td>
+            <td>Not consulted</td>
+            <td>Gaps count as breaches, as few times as possible</td>
+          </tr>
+          <tr>
+            <td><code>notBreaching</code></td>
+            <td>Not consulted</td>
+            <td>Gaps count as healthy, as few times as possible</td>
+          </tr>
+          <tr>
+            <td>Any value, on <code>AWS/DynamoDB</code></td>
+            <td>Not consulted</td>
+            <td>Defaults to <code>ignore</code> unless you override it</td>
+          </tr>
+          <tr>
+            <td>Any value, vanished Metrics Insights series</td>
+            <td colspan="2">Contributor transitions to OK regardless of the treatment</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Choosing Evaluation Periods</td>
+            <td>Treat it as "how many must agree", not "how far back it looks"</td>
+            <td>The evaluation range is wider, and varies with period and resolution</td>
+          </tr>
+          <tr>
+            <td>Debating <code>breaching</code> versus <code>notBreaching</code></td>
+            <td>Settle it, then stop expecting it to show up in normal operation</td>
+            <td>It is ignored whenever enough real points exist, and rationed when it is not</td>
+          </tr>
+          <tr>
+            <td>Using <code>ignore</code> to stop flapping</td>
+            <td>Accept that it freezes state, including ALARM</td>
+            <td>The current alarm state is maintained, with no expiry</td>
+          </tr>
+          <tr>
+            <td>Inheriting a DynamoDB alarm</td>
+            <td>Read its effective treatment, not the global default</td>
+            <td>That namespace defaults to <code>ignore</code></td>
+          </tr>
+          <tr>
+            <td>Alarming that something stopped reporting</td>
+            <td>Do not rely on a Metrics Insights multi-series alarm for it</td>
+            <td>A vanished contributor goes OK no matter the treatment</td>
+          </tr>
+          <tr>
+            <td>EC2 alarms with stop, terminate, reboot or recover actions</td>
+            <td>Use <code>missing</code>, and act only on ALARM</td>
+            <td>Reporting can be interrupted on a healthy instance</td>
+          </tr>
+          <tr>
+            <td>An alarm that re-fired after the metric stopped</td>
+            <td>Shorten the period rather than hunting for a phantom breach</td>
+            <td>The last data points can be re-evaluated and actions re-executed</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running</h3>
+    <ul>
+      <li>
+        Every alarm whose metric can legitimately stop &mdash; a queue that empties, a batch job, a
+        decommissioned host &mdash; against its treatment, because that is the set where the setting is
+        actually reached.
+      </li>
+      <li>
+        DynamoDB alarms specifically, for a treatment nobody set and nobody expects.
+      </li>
+      <li>
+        Any Metrics Insights alarm over multiple contributors, for the disappearance case it cannot
+        cover, and whatever holds the expected inventory alongside it.
+      </li>
+      <li>
+        EC2 alarms carrying stop, terminate, reboot or recover actions, against the documented
+        recommendation.
+      </li>
+      <li>
+        Alarms with long periods on metrics that stop abruptly, which are the ones that can re-execute
+        actions after the stream ends.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      The interesting thing about this page is that nothing on it is hidden, hedged or undocumented. The
+      evaluation range is named. The cases where the setting is ignored are enumerated. The namespace
+      exception is in a callout. The vanished-contributor behaviour is stated in one unambiguous sentence.
+      Read end to end, it describes a mechanism more careful than the form that configures it.
+    </p>
+    <p>
+      What makes it worth a post is the order. Teams meet this material backwards &mdash; setting first,
+      during an incident &mdash; and the setting is the last step of three. Retrieval decides what data exists
+      to reason about, the count of real points decides whether your value is consulted at all, and only then
+      does the value apply. A configuration review that starts at <em>Treat missing data</em> starts two steps
+      too late.
+    </p>
+    <p>
+      The finding I would act on is the Metrics Insights one, because it is a coverage gap rather than a
+      tuning error. If an alarm over per-contributor time series is the thing standing between you and a
+      silent disappearance, it is not standing there: the contributor goes OK, the state reason says no data
+      was returned for it, and the OK actions fire. Knowing which of your alarms are that shape is a
+      half-hour of work and it is the half hour I would spend first.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Cost &mdash; Savings Plans and Reserved Instance coverage: what the recommendation engine assumes about your historical usage, which discounts apply before which, and why coverage and utilisation can both look healthy while one account pays list price.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html" target="_blank" rel="noopener">Configuring how CloudWatch alarms treat missing data &#8212; the four treatments and what each does, the evaluation range and that it is wider than Evaluation Periods and varies with period and resolution, that it applies only to sliding evaluation windows, the cases where the treatment is not consulted and the rule that missing points are used as few times as possible, the AWS/DynamoDB default of ignore, the re-evaluation that can re-execute actions after a metric stops flowing and the recommendation to use shorter periods, the premature alarm rule that fires below Datapoints to Alarm, the EC2 recommendation for stop, terminate, reboot and recover actions, and the Metrics Insights behaviour where a vanished contributor transitions to OK regardless of the treatment while an empty result applies it</a></li>
+      <li><a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarm-evaluation-window.html" target="_blank" rel="noopener">Alarm evaluation window &#8212; that the window length is Period multiplied by Evaluation Periods, that omitting EvaluationWindow gives a sliding window, the detection-timing trade a wall clock window makes, the periods wall clock windows support and their exclusion of high-resolution alarms, and the recommendation against wall clock windows for alarms driving Auto Scaling actions</a></li>
+    </ul>
+    </ul>
+  </div>
+
+</div>
