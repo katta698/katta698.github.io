@@ -138,6 +138,35 @@ def enqueue(db, job):
     return key
 
 
+def amend(root, job):
+    """Compare the active receipt on every rebuild, including push races."""
+    from publication_gate import receipt
+    name, slug = job["source"], job["slug"]
+    base = job["amend_base"]
+    if not re.fullmatch(r"[0-9a-f]{64}", base) or set(job["files"]) != {name}:
+        raise Held("Expected one source and its released SHA-256")
+    if not re.fullmatch(r"posts/[a-zA-Z0-9][\w.-]*[.]html", name):
+        raise Held("Invalid article source")
+    path = root / ".github/article-receipts" / (slug + ".json")
+    if not path.is_file() or path.resolve() != path or not (root/"blog"/slug/"index.html").is_file():
+        raise Held("Missing prior delivery")
+    old = json.loads(path.read_text(encoding="utf8"))
+    if (old["source"] != name or old["slug"] != slug or old != receipt(root, old)
+            or old["files"].get(name) != base):
+        raise Held("Stale correction or changed receipt. Reconcile the latest release.")
+    previous = (root/name).read_bytes()
+    data = base64.b64decode(job["files"][name], validate=True)
+    if previous == data or metadata(previous) != slug or metadata(data) != slug:
+        raise Held("No correction or changed slug")
+    def identity(raw):
+        fields = yaml.safe_load(raw.decode("utf-8-sig").split("---", 2)[1])
+        return {k:v for k,v in fields.items() if k not in {
+            "verified_claims", "verified", "problem", "description", "excerpt", "summary"}}
+    if identity(previous) != identity(data):
+        raise Held("Preserve title, slug, publication date, series and other identity fields")
+    (root/name).write_bytes(data)
+
+
 def apply(root, jobs):
     existing = {
         x["slug"]
@@ -147,6 +176,11 @@ def apply(root, jobs):
         slug = job["slug"]
         if metadata(base64.b64decode(job["files"][job["source"]])) != slug:
             raise Held("Invalid snapshot")
+        if "amend_base" in job:
+            if len(jobs) != 1 or slug not in existing:
+                raise Held("Amend exactly one delivered article")
+            amend(root, job)
+            continue
         source = Path(job["source"])
         dest = root / source
         if slug in existing or (root / "blog" / slug).exists() or dest.exists():
@@ -269,7 +303,24 @@ def guard_package(root, job):
     payload = receipt(root, job)
     path = root / ".github/article-receipts" / (job["slug"] + ".json")
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("x", encoding="utf8") as stream:
+    mode = "x"
+    if "amend_base" in job:
+        # Retain the complete asset inventory. The builder can't rewrite inputs.
+        if path.resolve() != path:
+            raise Held("Unsafe receipt")
+        old = json.loads(git("show", "HEAD:" + path.relative_to(root).as_posix(), cwd=root))
+        name = job["source"]
+        if old["files"][name] != job["amend_base"]:
+            raise Held("Stale parent")
+        payload = receipt(root, old)
+        expected = hashlib.sha256(base64.b64decode(job["files"][name])).hexdigest()
+        if payload["files"] != {**old["files"], name: expected}:
+            raise Held("Build changed correction inputs")
+        page = "blog/" + job["slug"] + "/index.html"
+        if not git("diff", "HEAD", "--name-only", "--", page, cwd=root):
+            raise Held("Correction did not change the rendered page")
+        mode = "w"
+    with path.open(mode, encoding="utf8") as stream:
         json.dump(payload, stream, sort_keys=True, indent=2)
         stream.write("\n")
     verify(root)
@@ -355,7 +406,7 @@ def publish(rows, folder):
                 git(
                     "commit",
                     "-qm",
-                    "Publish " + ", ".join(j["slug"] for j in jobs),
+                    ("Amend " if "amend_base" in jobs[0] else "Publish ") + ", ".join(j["slug"] for j in jobs),
                     "-m",
                     marker,
                     cwd=root,
@@ -490,7 +541,15 @@ def main():
         ],
     )
     parser.add_argument("args", nargs="*")
+    parser.add_argument("--amend-base", help="SHA-256 of previously released article")
     opts = parser.parse_args()
+    def request():
+        job = snapshot(opts.args)
+        if opts.amend_base is not None:
+            job["amend_base"] = opts.amend_base
+        return job
+    if opts.amend_base is not None and opts.action not in ("preview", "submit"):
+        parser.error("Amend only through preview or submit")
     db, folder = connect()
     action = opts.action
     if action in ("pause", "resume"):
@@ -519,7 +578,7 @@ def main():
     if action == "preview":
         if not opts.args:
             parser.error("Supply a source path and any new images")
-        jobs = [snapshot(opts.args)]
+        jobs = [request()]
         # A review branch may include new builders absent from main.
         base = fetch()
         head = git("rev-parse", "HEAD")
@@ -546,7 +605,7 @@ def main():
             parser.error("Queue paused. No request added.")
         if not opts.args:
             parser.error("Supply posts/file.html and any new images")
-        job = snapshot(opts.args)
+        job = request()
         key = enqueue(db, job)
         if action == "queue":
             return
