@@ -1055,6 +1055,7 @@ AWS_QUIZ_BANK = [
 # four different answers to the same gesture -- Escape closed the modal on the
 # Intelligence pages and did nothing here.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from life_languages import language_tools
 from feedback_star import star_html  # noqa: E402
 
 # No page id: a post is identified by its own path, which feedback.js reads
@@ -1450,6 +1451,7 @@ def fetch_local_posts():
             "title": title,
             "url": "",
             "html": body_html,
+            "life_languages": front_matter.get("life_languages"),
             "published": published,
             "labels": front_matter.get("labels", []),
             "slug": front_matter.get("slug"),
@@ -2212,6 +2214,10 @@ def build_post_page(post, prev_post, next_post):
         # directly (e.g. via an external link someone shared).
         extra += '\n<meta name="robots" content="noindex,nofollow"/>'
 
+    language_head, language_bar = language_tools(post)
+    if language_head:
+        extra += chr(10) + language_head
+        language_bar = chr(10) + "    " + language_bar
     return f"""{html_head(title + " | Jayanth Katta Blog", post["excerpt"], post_url, extra,
                           og_type="article", og_title=title)}
 <body>
@@ -2259,7 +2265,7 @@ document.documentElement.setAttribute('data-palette',p);}})();</script>
       </div>
     </header>
     {verified_badge}
-    {quick_summary}
+    {quick_summary}{language_bar}
     <div class="post-divider"></div>
     <div class="post-body">{post["body_html"]}</div>
     {whats_new_html}
@@ -4614,6 +4620,7 @@ def main():
             "read_time":     reading_time(body_html),
             "excerpt":       excerpt_text,
             "description":   description,
+            "life_languages": entry.get("life_languages"),
             "summary":       summary,
             "takeaway":      takeaway,
             "problem":       entry.get("problem"),
