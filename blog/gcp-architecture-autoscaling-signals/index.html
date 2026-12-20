@@ -1,0 +1,666 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>GCP Architecture Series #129 — Autoscaling Signals, and What They Actually Measure | Jayanth Katta Blog</title>
+<meta name="description" content="Autoscaling reads a number and changes your fleet size. This post is about what that number is, and three properties of it that are not obvious: the CPU utilization the autoscaler acts on is measured by the hypervisor and is explicitly not what top reports inside the guest; multiple signals combine by taking the largest recommendation rather than by averaging, so a second signal can only grow the group; and the initialization period is applied asymmetrically, counting a still-booting instance&#x27;s idle CPU towards scaling in while ignoring it for scaling out."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="Autoscaling Signals, and What They Actually Measure"/>
+<meta property="og:description" content="Autoscaling reads a number and changes your fleet size. This post is about what that number is, and three properties of it that are not obvious: the CPU utilization the autoscaler acts on is measured by the hypervisor and is explicitly not what top reports inside the guest; multiple signals combine by taking the largest recommendation rather than by averaging, so a second signal can only grow the group; and the initialization period is applied asymmetrically, counting a still-booting instance&#x27;s idle CPU towards scaling in while ignoring it for scaling out."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/gcp-architecture-autoscaling-signals/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="Autoscaling Signals, and What They Actually Measure"/>
+<meta name="twitter:description" content="Autoscaling reads a number and changes your fleet size. This post is about what that number is, and three properties of it that are not obvious: the CPU utilization the autoscaler acts on is measured by the hypervisor and is explicitly not what top reports inside the guest; multiple signals combine by taking the largest recommendation rather than by averaging, so a second signal can only grow the group; and the initialization period is applied asymmetrically, counting a still-booting instance&#x27;s idle CPU towards scaling in while ignoring it for scaling out."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/gcp-architecture-autoscaling-signals/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/brand-mark-96.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=7bb683fb"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=38d103c8" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=38d103c8">
+<script src="/blog/assets/site-footer.js?v=38d103c8" data-site-footer defer></script>
+<script type="application/ld+json" id="blog-schema">{"@context":"https://schema.org","@graph":[{"@type":"BlogPosting","headline":"GCP Architecture Series #129 — Autoscaling Signals, and What They Actually Measure","url":"https://jayanthkatta.com/blog/gcp-architecture-autoscaling-signals/","mainEntityOfPage":"https://jayanthkatta.com/blog/gcp-architecture-autoscaling-signals/","datePublished":"2026-12-20","author":{"@type":"Person","name":"Jayanth Katta","url":"https://jayanthkatta.com/"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://jayanthkatta.com/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://jayanthkatta.com/blog/"},{"@type":"ListItem","position":3,"name":"GCP Architecture Series #129 — Autoscaling Signals, and What They Actually Measure","item":"https://jayanthkatta.com/blog/gcp-architecture-autoscaling-signals/"}]}]}</script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>GCP Architecture Series #129 — Autoscaling Signals, and What They Actually Measure…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">GCP</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">GCP Architecture Series</span></div>
+      <h1>GCP Architecture Series #129 — Autoscaling Signals, and What They Actually Measure</h1>
+      <p class="post-description">Autoscaling reads a number and changes your fleet size. This post is about what that number is, and three properties of it that are not obvious: the CPU utilization the autoscaler acts on is measured by the hypervisor and is explicitly not what top reports inside the guest; multiple signals combine by taking the largest recommendation rather than by averaging, so a second signal can only grow the group; and the initialization period is applied asymmetrically, counting a still-booting instance's idle CPU towards scaling in while ignoring it for scaling out.</p>
+      <div class="post-info">
+        <span>Dec 20, 2026</span>
+        <span class="post-info-dot"></span>
+        <span>12 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 20 December 2026.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="gcp-architecture-autoscaling-signals" data-topics="GCP,Architecture,GCP Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official Google Cloud Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      #128 was about a signal that deletes a machine. This is about a signal that changes how many there are. <em>Managed instance groups (MIGs) offer autoscaling capabilities that let you automatically add or delete virtual machine (VM) instances from a MIG based on increases or decreases in load</em>, and the mechanism is as plain as it sounds: <em>autoscaling works by adding more VMs to your MIG when there is more load (scaling out), and deleting VMs when the need for VMs is lowered (scaling in).</em>
+    </p>
+    <p>
+      Two structural facts before the interesting part. It is a MIG-only feature &mdash; <em>although Compute Engine has both managed and unmanaged instance groups, only managed instance groups can be used with an autoscaler</em>, which is #132's answer in advance. And it acts through an identity you may not have thought about: <em>the autoscaler uses the Compute Engine Service Agent to add and remove instances in the group.</em>
+    </p>
+    <p>
+      The roadmap called this post "what they actually measure", and the documentation rewards that framing more than I expected. Three of the behaviours below are not what a reasonable person would assume.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">1</div>
+        <strong>"Our dashboard shows comfortable CPU but the autoscaler keeps adding instances"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>
+          You are probably reading a different number from the one it reads. <em>To calculate the average CPU utilization of an instance group, the autoscaler uses the compute.googleapis.com/instance/cpu/utilization metric, which reports CPU utilization as measured by the hypervisor.</em>
+        </p>
+        <p>
+          And the exclusion is stated outright: <em>the autoscaler doesn't use the CPU utilization that tools such as top, Task Manager, or the Ops Agent report from inside the guest operating system. These values can differ from the hypervisor-level measurement.</em>
+        </p>
+        <span class="fix-label">Correct approach</span>
+        <p>
+          Chart the metric the autoscaler uses when you are debugging autoscaling, and keep the guest-level view for debugging the application. They answer different questions and they are allowed to disagree. Note too that the target is a group-level aggregate, not a per-instance one: it is <em>a fraction of the average use of all vCPUs over time in the instance group</em>, so <em>setting a 0.75 target utilization tells the autoscaler to maintain an average utilization of 75% among all vCPUs in the instance group.</em>
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">2</div>
+        <strong>"The group scales out and then immediately scales back in"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>
+          That is the asymmetry in the initialization period, and it is the most consequential thing on the page. <em>For scale-out decisions, the autoscaler ignores usage data from instances that are still in their initialization period.</em> Entirely sensible &mdash; a booting VM is not doing work yet, so counting its idle CPU would suppress a needed scale-out.
+        </p>
+        <p>
+          But the other direction does not get that treatment: <em>for scale-in decisions, the autoscaler considers usage data from all instances, even an instance that is still within its initialization period. The autoscaler recommends to remove instances if the average utilization from all instances is less than the target utilization.</em>
+        </p>
+        <p>
+          Put the two together and growing the group makes it look over-provisioned, because the instances you just added are idle and they count.
+        </p>
+        <span class="fix-label">Correct approach</span>
+        <p>
+          Set the initialization period from measurement, not from the default, which is almost certainly too short: <em>by default, the initialization period is 60 seconds. Actual initialization times vary because of numerous factors. We recommend that you test how long your application takes to initialize.</em> Google even gives the method &mdash; <em>create an instance and time the startup process from when the instance becomes RUNNING until the application is</em> serving. Then, for the scale-in side specifically, use the stabilization controls: <em>if you want to configure a stabilization period to control the pace of scaling in, then you must use either Google Cloud CLI or REST.</em> That one is not in the console.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">3</div>
+        <strong>"We added a second signal to make scaling more accurate and the group got bigger"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>
+          It will always get bigger, or stay the same. <em>When you set multiple signals in a policy, the autoscaler calculates the recommended number of VMs for each signal and sets your group's recommended size to the largest number.</em>
+        </p>
+        <p>
+          So signals are not combined into a consensus view. Each one independently proposes a size and the maximum wins. A second signal cannot moderate the first; it can only outbid it.
+        </p>
+        <span class="fix-label">Correct approach</span>
+        <p>
+          Add a signal when you want a floor under a case the first signal misses &mdash; queue depth that CPU does not see, say &mdash; and not as a cross-check. If you want a signal to be able to argue for a smaller group, that is not what multiple signals do.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <p>
+      One recommended size, derived from signals that compose by maximum, over a population the autoscaler counts selectively.
+    </p>
+
+    <figure class="screenshot">
+      <img src="/blog/assets/diagrams/gcp-129-autoscaling-signals.svg" alt="Diagram: autoscaling signals in Compute Engine managed instance groups and what they actually measure; an autoscaling policy specifies one or more signals and, when several are set, the autoscaler computes a recommended machine count for each and takes the largest, so adding a signal can only make the group bigger and a second signal is a further claim on capacity rather than a check on the first, with every policy requiring at least one signal and a CPU utilization signal added by default, and only managed instance groups being eligible for an autoscaler at all; the central catch is that the initialization period is applied asymmetrically, because for scale-out decisions the autoscaler ignores usage data from instances still initializing, which is sensible since a booting machine is not yet working, but for scale-in decisions it considers usage data from all instances including those still initializing and recommends removing instances when the average utilization across all of them falls below target, so a group that has just scaled out carries idle still-booting machines whose low utilization drags the average down toward a scale-in decision, meaning the act of growing makes the group look over-provisioned, which is why the sixty-second default initialization period is the first number to check and why Google recommends measuring how long the application really takes to initialize, timed from when the instance becomes running; CPU utilization is additionally not the figure an operator can see, since the autoscaler uses the Compute Engine instance CPU utilization metric as measured by the hypervisor and explicitly does not use what tools such as top, Task Manager or the Ops Agent report from inside the guest operating system, values which can differ from the hypervisor measurement, and the target is a group-wide average across all vCPUs rather than a per-instance figure, so a target of 0.75 maintains seventy-five percent average utilization across every vCPU in the group; a high target is a trap when startup is slow, since Google cautions against setting a target of eighty-five percent or higher for applications that take a long time to initialize because the group's CPUs risk overload while the application initializes on the newly added machines, making the target the size of the buffer covering startup time rather than an efficiency dial; scaling to zero is forbidden by three signals, namely average CPU utilization, HTTP load balancing serving capacity, and Monitoring metrics coming from each instance, all of which are measured from the instances themselves so that at zero instances no signal remains to scale back up on, with the exit being an external Monitoring metric combined with a minimum replica count of zero; and schedules and prediction work on time rather than load, each schedule setting a floor active from its start time for its configured duration with up to one hundred and twenty-eight schedules per group, while predictive mode turns the initialization period into a lead time so that a three hundred second period creates machines five minutes ahead of forecast load, meaning the same field that decides which instances are ignored also decides how early the group acts" />
+      <figcaption>What the signal measures, how signals combine, and which instances count on the way in and out.</figcaption>
+    </figure>
+
+    <h3>The three utilization signals</h3>
+    <p>
+      <em>You can autoscale based on one or more of the following metrics that reflect the load of the instance group: Average CPU utilization, HTTP load balancing serving capacity, Cloud Monitoring metrics.</em> The loop is the same for all three: <em>the autoscaler continuously collects usage information based on the selected utilization metric, compares actual utilization to your desired target utilization, and uses this information to determine whether the group needs to remove instances (scale in) or add instances (scale out).</em>
+    </p>
+    <p>
+      One caution that is easy to skim past and matters when you move between signals: <em>the utilization level for each metric is interpreted differently based on the autoscaling policy.</em> A target of 0.75 does not mean the same thing across CPU, serving capacity and a custom metric, so a number carried over from one policy to another is not a like-for-like setting.
+    </p>
+    <p>
+      You never have zero signals, and the one you get for free is CPU: <em>an autoscaling policy must always have at least one scaling signal. When you turn on autoscaling in a MIG, by default, the autoscaler adds a CPU utilization signal.</em> Which makes CPU the signal most groups are actually scaling on, whether or not anyone chose it &mdash; and therefore makes the hypervisor-versus-guest distinction above matter more widely than it first appears.
+    </p>
+
+    <h3>Why 85% is the ceiling Google names</h3>
+    <p>
+      The recommendation is explicit and tied to a condition: <em>Caution: If your application takes a long time to initialize on new VMs, Google recommends that you don't set a target CPU utilization of 85% or higher.</em>
+    </p>
+    <p>
+      The reasoning is the gap between deciding and serving: <em>in such a case, if your application sees an increase in traffic, your MIG's CPUs might be at risk of getting overloaded while your application slowly initializes on the new VMs that the autoscaler adds.</em>
+    </p>
+    <p>
+      That reframes the target from an efficiency setting into a buffer calculation. The headroom between your target and full utilisation is what absorbs load during the boot you just triggered, so the right target is a function of startup time, not of how much waste you are willing to tolerate. A fast-booting service can run hot; a slow-booting one that runs hot has no margin for the thing autoscaling is supposed to handle.
+    </p>
+    <p>
+      Which makes the initialization period the parameter that connects everything in this post: it decides which instances are counted for scale-out, it should be measured rather than defaulted, and it tells you how much headroom the target needs to leave.
+    </p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <p>
+      There is a restriction here that looks arbitrary until you see the mechanism. <em>If you autoscale based on any of the following, then your MIG cannot scale in to zero instances</em> &mdash; average CPU utilization, HTTP load balancing serving capacity, and Monitoring metrics that come from each instance in the MIG.
+    </p>
+    <p>
+      All three are measured from the instances themselves. At zero instances there is nothing producing the signal, so there is no reading that could ever justify scaling back up. The group would be stuck at zero by construction, which is why the platform refuses to get there.
+    </p>
+    <p>
+      The exit is to scale on something outside the group: <em>however, you can use other Monitoring metrics when scaling in to zero instances, provided you set the minimum number of instances (autoscalingPolicy.minNumReplicas) to 0.</em> A queue length, a topic backlog, a count of pending jobs &mdash; signals that still exist when the fleet does not. That is the architectural requirement for scale-to-zero, and it is a property of where the metric comes from rather than a feature flag.
+    </p>
+
+    <h3>Schedules and prediction work on time, not load</h3>
+    <p>
+      Two mechanisms sit alongside the utilization signals and behave differently enough to be worth separating.
+    </p>
+    <p>
+      <strong>Schedules set a floor.</strong> <em>You can use schedule-based autoscaling to allocate capacity for anticipated loads. You can have up to 128 scaling schedules per instance group.</em> Each takes <em>capacity: minimum required VM instances</em> and a <em>schedule: start time, duration, and recurrence (for example, once, daily, weekly, or monthly).</em> The behaviour is a minimum rather than a target: <em>each scaling schedule is active from its start time and for the configured duration. During this time, the autoscaler scales the group to have at least as many instances as defined by the scaling schedule.</em>
+    </p>
+    <p>
+      That is the same max() composition as the utilization signals, expressed in time. A schedule cannot make the group smaller than load demands; it can only raise the floor during a window you expect to be busy. And it interacts with scale-to-zero accordingly &mdash; among the conditions for reaching zero is that <em>the autoscaling policy doesn't contain any active schedules. The autoscaling policy doesn't contain signals based on target utilization metrics that prevent scaling in to zero instances.</em>
+    </p>
+    <p>
+      <strong>Predictive mode converts the initialization period into a lead time.</strong> <em>If you enable predictive mode, the initialization period informs the predictive autoscaler to scale out further in advance of anticipated load, so that applications are initialized when the load arrives.</em> With a concrete conversion: <em>if you set the initialization period to 300 seconds, then predictive autoscaler creates VMs 5 minutes ahead of forecasted load.</em>
+    </p>
+    <p>
+      So the same field does three jobs. It gates which instances count towards scale-out, it implicitly sets the headroom your target needs, and under predictive mode it becomes the forecast horizon. A guessed 60 seconds is therefore wrong in three places at once, and measuring it properly pays three times.
+    </p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>Situation</th>
+            <th>Decision</th>
+            <th>Because</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Any autoscaled group</strong></td>
+            <td><strong>Measure startup and set the initialization period from it</strong></td>
+            <td><strong>The 60-second default governs scale-out counting, headroom and prediction.</strong></td>
+          </tr>
+          <tr>
+            <td>Debugging an autoscaling decision</td>
+            <td>Chart the hypervisor CPU metric, not the guest figure</td>
+            <td>The autoscaler explicitly ignores what <code>top</code> reports.</td>
+          </tr>
+          <tr>
+            <td>Group oscillating after a scale-out</td>
+            <td>Lengthen the initialization period, add a stabilization period</td>
+            <td>Booting instances count towards scale-in but not scale-out.</td>
+          </tr>
+          <tr>
+            <td>Needing to control scale-in pace</td>
+            <td>Use gcloud or REST</td>
+            <td>The stabilization period is not available in the console.</td>
+          </tr>
+          <tr>
+            <td>Adding a second signal</td>
+            <td>Expect the group to grow, not to stabilise</td>
+            <td>Signals compose by taking the largest recommendation.</td>
+          </tr>
+          <tr>
+            <td>Wanting a signal to argue for fewer VMs</td>
+            <td>Not possible with multiple signals</td>
+            <td>Each signal proposes a size; the maximum wins.</td>
+          </tr>
+          <tr>
+            <td>Slow-starting application</td>
+            <td>Keep the CPU target below 85%</td>
+            <td>Google cautions that CPUs may overload during initialization.</td>
+          </tr>
+          <tr>
+            <td>Fast-starting application</td>
+            <td>A higher target is defensible</td>
+            <td>Headroom only needs to cover startup.</td>
+          </tr>
+          <tr>
+            <td>Reusing a target across policies</td>
+            <td>Re-derive it</td>
+            <td>Utilization is interpreted differently per policy type.</td>
+          </tr>
+          <tr>
+            <td>Wanting scale-to-zero</td>
+            <td>Scale on a metric external to the instances</td>
+            <td>Instance-sourced signals cannot exist at zero instances.</td>
+          </tr>
+          <tr>
+            <td>Scale-to-zero with CPU or LB capacity</td>
+            <td>Not possible</td>
+            <td>Both are explicitly listed as preventing it.</td>
+          </tr>
+          <tr>
+            <td>Expecting zero and not getting it</td>
+            <td>Check for active schedules</td>
+            <td>An active schedule holds a floor above zero.</td>
+          </tr>
+          <tr>
+            <td>Known busy windows</td>
+            <td>Scaling schedules, up to 128 per group</td>
+            <td>They set a minimum for anticipated load.</td>
+          </tr>
+          <tr>
+            <td>Predictable load with slow boot</td>
+            <td>Predictive mode</td>
+            <td>It scales out ahead by the initialization period.</td>
+          </tr>
+          <tr>
+            <td>Unmanaged instance group</td>
+            <td>No autoscaling available</td>
+            <td>Only MIGs can be used with an autoscaler.</td>
+          </tr>
+          <tr>
+            <td>Autoscaler not acting at all</td>
+            <td>Check the Compute Engine Service Agent</td>
+            <td>It is the identity that adds and removes instances.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The one to look at today</h3>
+    <p>
+      Find the initialization period on your most important autoscaled group. If it is 60, it was never set, and three separate behaviours are currently keyed to a number nobody measured: which instances count when deciding to grow, how much headroom your CPU target needs to leave, and &mdash; if predictive mode is on &mdash; how far ahead the group acts. Then plot the hypervisor CPU metric next to whatever your dashboard shows. If those two lines differ, every autoscaling conversation your team has had was about the wrong one.
+    </p>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      The roadmap entry for this post was written as a question &mdash; autoscaling signals, and what they actually measure &mdash; and I expected the answer to be a quibble about sampling intervals. It is more interesting than that.
+    </p>
+    <p>
+      The CPU figure is taken from the hypervisor and is not the figure your monitoring agent reports. Signals do not vote; the loudest one sets the size. And the initialization period, the one field that most obviously exists to stop premature decisions, protects scale-out while leaving scale-in to count idle, half-booted machines against you.
+    </p>
+    <p>
+      None of those are defects. Each is the defensible choice in isolation: trust the hypervisor because the guest can lie, take the maximum because under-provisioning hurts more than over-provisioning, and ignore initializing instances when adding because otherwise you would never add. They only become surprising when you assume the system is doing the obvious symmetric thing, which is exactly what a system described as "scales on CPU" invites you to assume.
+    </p>
+
+    <div class="callout">
+      <strong>Next in this series</strong>
+      <p>#130 takes the other thing a MIG does to its own members: rolling updates and canary releases.</p>
+    </div>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official Google Cloud Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official Google Cloud Reference</h2>
+    <ul>
+      <li><a href="https://docs.cloud.google.com/compute/docs/autoscaler" target="_blank" rel="noopener">Autoscaling groups of instances</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/autoscaler/scaling-cpu" target="_blank" rel="noopener">Scaling based on CPU utilization</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/autoscaler/scaling-cloud-monitoring-metrics" target="_blank" rel="noopener">Scaling based on Cloud Monitoring metrics</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/autoscaler/scaling-load-balancing" target="_blank" rel="noopener">Scaling based on load balancing serving capacity</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/autoscaler/scaling-schedules" target="_blank" rel="noopener">Scaling based on schedules</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/autoscaler/predictive-autoscaling" target="_blank" rel="noopener">Scaling based on predictions</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/autoscaler/understanding-autoscaler-decisions" target="_blank" rel="noopener">Understanding autoscaler decisions</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups" target="_blank" rel="noopener">Instance groups</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/regional-migs" target="_blank" rel="noopener">About regional MIGs</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/about-repair" target="_blank" rel="noopener">About repairing VMs for high availability</a></li>
+      <li><a href="https://docs.cloud.google.com/monitoring/api/metrics_gcp" target="_blank" rel="noopener">Google Cloud metrics</a></li>
+      <li><a href="https://docs.cloud.google.com/iam/docs/service-agents" target="_blank" rel="noopener">Service agents</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">GCP</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">GCP Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/aws-weekly-intelligence-14-18-december-2026/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">AWS Weekly Intelligence #20 - 14-18 December 2026</span></a><a href="/blog/azure-weekly-intelligence-14-18-december-2026/" class="post-nav-link next"><span class="post-nav-dir">Next →</span><span class="post-nav-title">Azure Weekly Intelligence #19 — 14-18 December 2026</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/gcp-architecture-autoscaling-signals/';
+      this.page.identifier = 'gcp-architecture-autoscaling-signals';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=38d103c8"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>
