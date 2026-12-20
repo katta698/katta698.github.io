@@ -7,7 +7,10 @@ from bs4 import BeautifulSoup
 ROOT = Path(__file__).resolve().parents[1]
 PACKS = ROOT / "_translations" / "life"
 TOPICS = {"life", "health", "career", "personal growth", "financial thinking"}
-LANGS = ("te", "hi", "es")
+NAMES = {"en": "English", "te": "తెలుగు", "hi": "हिन्दी", "es": "Español",
+         "ta": "தமிழ்", "kn": "ಕನ್ನಡ", "ml": "മലയാളം", "fr": "Français",
+         "de": "Deutsch", "zh": "中文"}
+LANGS = tuple(code for code in NAMES if code != "en")
 
 
 def source(title, description, body):
@@ -91,11 +94,19 @@ def language_tools(post):
         version = sha256((ROOT / path).read_text(encoding="utf8").encode()).hexdigest()[:12]
         return f"/{path}?v={version}"
     head = f'<link rel="stylesheet" href="{asset("css")}"/>'
-    tools = f"""<div id="life-languages" hidden role="group" aria-label="Read in">
-      <button type="button" lang="en" aria-pressed="true">English</button>
-      <button type="button" lang="te" aria-pressed="false">తెలుగు</button>
-      <button type="button" lang="hi" aria-pressed="false">हिन्दी</button>
-      <button type="button" lang="es" aria-pressed="false">Español</button>
+    options = "\n".join(
+        f'<button type="button" lang="{code}" aria-pressed="{str(code == "en").lower()}">{name}</button>'
+        for code, name in NAMES.items()
+    )
+    tools = f"""<div id="life-languages" hidden>
+      <button type="button" id="life-trigger" aria-expanded="false" aria-controls="life-choices">
+        <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4.5" ry="10"/><path d="M2 12h20"/></svg>
+        <span>English</span>
+        <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 6 5 5 5-5"/></svg>
+      </button>
+      <div id="life-choices" hidden role="group" aria-label="Read in">
+        {options}
+      </div>
     </div>
     <script type="application/json" id="life-copy">{payload}</script>
     <script>document.getElementById("life-languages").dataset.requested = new URLSearchParams(location.search).get("lang") || "";</script>
