@@ -95,6 +95,11 @@ PAGES = [
                              .map(b => b.textContent
                                   .replace(/^\\u00d7\\s*/, '').trim()) ],
             q: document.getElementById('q').value,
+            // Both lists can fill the five-item preview. Check the full
+            // match count as well as the actual rendered cards.
+            total: parseInt(document.getElementById('count').textContent, 10),
+            titles: [...document.querySelectorAll('#list .item .title')].map(el => el.textContent),
+            providers: [...document.querySelectorAll('#list .item .chip')].map(el => el.classList[1]),
             rows: document.querySelectorAll('#list .item').length
           };
         }""",
@@ -183,7 +188,8 @@ def main():
                 pg.goto(base + spec["path"], wait_until="load", timeout=90000)
                 pg.wait_for_timeout(spec["settle"])
 
-                unfiltered = pg.evaluate(spec["state"])["rows"]
+                initial = pg.evaluate(spec["state"])
+                unfiltered = initial["rows"]
 
                 used = []
                 for sel, label, *choice in spec["steps"]:
@@ -237,6 +243,13 @@ def main():
                         "%s: the filtered view this check built has 0 rows, "
                         "so a reload restoring 0 rows would prove nothing"
                         % spec["name"])
+                elif "total" in initial:
+                    if not (initial["total"] and before["total"] and
+                            before["rows"] == min(5, before["total"]) and
+                            before["total"] < initial["total"] and
+                            before["titles"] != initial["titles"] and
+                            before["providers"] == ["aws"] * before["rows"]):
+                        problems.append("What's new: filters did not narrow results to the selected cloud")
                 elif before["rows"] == unfiltered:
                     problems.append(
                         "%s: %d rows filtered and %d unfiltered -- the "
@@ -252,6 +265,8 @@ def main():
                 print("     reloaded   %s | q=%r | %d row(s)"
                       % (after["controls"], after["q"], after["rows"]))
 
+                if "total" in before and any(before[k] != after[k] for k in ("total", "titles", "providers")):
+                    problems.append("What's new: filtered results changed on reload")
                 if before["controls"] != after["controls"]:
                     problems.append(
                         "%s: the controls read %s before leaving and %s on "
