@@ -1015,7 +1015,7 @@ a:active,button:active{opacity:.72}
 </header>
 
 <main>
-  <div class="controls">
+  <div class="controls" id="filters">
     <div class="row" id="clouds"></div>
     <div class="row">
       <input id="q" type="search" placeholder="Filter by service or words in the title&hellip;" autocomplete="off">
@@ -1025,11 +1025,13 @@ a:active,button:active{opacity:.72}
       <div class="row" id="svcs"></div>
     </details>
   </div>
+  <section id="updates"><h2>Latest updates</h2>
   <p id="coverage-note" hidden aria-live="polite"></p>
   <section id="story" hidden aria-live="polite"></section>
   <div id="list" class="list-reserved"></div>
   <button id="more" hidden>Show more</button>
   <p class="note">__NOTE__</p>
+  </section>
   <h2 class="src-h" id="sources">Where this comes from</h2>
   <p class="note">The table covers the news feeds indexed here. <a href="#customer-sources">Customer story sources</a> are listed separately below.</p>
   __SOURCES__
@@ -1046,7 +1048,7 @@ a:active,button:active{opacity:.72}
     </dl>
     <p class="note">Choose <b>Customer stories</b> and <b>All time</b> to include undated entries. We group year-only records by year and put unverified dates last.</p>
   </section>
-</main>
+</main><link rel="stylesheet" href="/intelligence/sections.css?v=1"><script defer src="/intelligence/sections.js?v=1"></script>
 
 <script>
 /* The headline number used to count up from 55% of itself over 1.1s on
@@ -1069,7 +1071,7 @@ function toggleTheme(){
 }
 applyTheme(localStorage.getItem('theme') !== 'light');
 
-var DATA = [], cloud = 'all', days = 30, svc = '', shown = 60;
+var DATA = [], cloud = 'all', days = 30, svc = '', shown = 5;
 /* Which day headers the reader has shut. Outside render() on
    purpose: re-filtering must not re-open them. */
 var collapsedDays = {};
@@ -1394,6 +1396,7 @@ function render(){
               + ' <b>Blogs</b>, <b>Bulletins</b> or <b>Everything</b> above,'
               + ' or a wider date range.')
       + '</p>';
+    list.classList.remove("list-reserved");
     document.getElementById('more').hidden = true;
     document.getElementById('story').hidden = true;
     return;
@@ -1401,10 +1404,10 @@ function render(){
   /* Grouped by day, and every day can be minimised.
      ---------------------------------------------------------------------
      On 1 December AWS published 115 announcements. With a flat list and a
-     budget of 60 rows, the whole first page was that one day -- reaching
+     budget of five rows, the whole first page was that one day -- reaching
      30 November meant Show more, then scrolling past all of it.
 
-     So a collapsed day costs NO budget. Minimise today and the sixty rows
+     So a collapsed day costs NO budget. Minimise today and the available rows
      go to the days behind it, which is the point of minimising it. The
      collapsed set is kept outside render() so filtering or paging does not
      silently re-open what the reader shut. */
@@ -1835,7 +1838,7 @@ function fromUrl(){
   return kind !== 'news' && kind !== 'story';
 }
 
-function apply(){ shown = 60; buildPills(); render(); toUrl(); }
+function apply(){ shown = 5; buildPills(); render(); toUrl(); }
 
 document.addEventListener('click', function(e){
   var chip = e.target.closest('.fchip');
@@ -1868,17 +1871,17 @@ document.addEventListener('click', function(e){
       fetch('/intelligence/news-more.json').then(function(r){return r.json();})
         .then(function(d){ MORE = d.items || []; })
         .catch(function(){ MORE = []; })
-        .then(function(){ moreLoading = false; shown = 60;
+        .then(function(){ moreLoading = false; shown = 5;
                           buildPills(); render(); toUrl();
                           // The year archives too: this path returns before
                           // the ensureArch below, so without this the first
                           // press of Blogs or Customer stories loaded
                           // news-more.json and nothing else.
-                          ensureArch(function(){ shown = 60; render(); }); });
+                          ensureArch(function(){ shown = 5; render(); }); });
       return;
     }
-    kind = k; shown = 60; buildPills(); render(); toUrl();
-    ensureArch(function(){ shown = 60; render(); });
+    kind = k; shown = 5; buildPills(); render(); toUrl();
+    ensureArch(function(){ shown = 5; render(); });
     return;
   }
   if(b.dataset.more !== undefined){
@@ -1889,16 +1892,16 @@ document.addEventListener('click', function(e){
     return;
   }
   if(b.dataset.order !== undefined){
-    order = b.dataset.order; shown = 60; buildPills(); render(); toUrl();
+    order = b.dataset.order; shown = 5; buildPills(); render(); toUrl();
     return;
   }
   if(b.dataset.cloud) { cloud = b.dataset.cloud; svc = ''; allSvcs = false; }
   else if(b.dataset.days !== undefined) days = parseInt(b.dataset.days, 10);
   else if(b.dataset.svc !== undefined) svc = b.dataset.svc;
-  shown = 60; buildPills(); render(); toUrl();
+  shown = 5; buildPills(); render(); toUrl();
   // Widening the date range is what reaches past the feed window, so the
   // archive has to be consulted here as well as on the kind pills.
-  ensureArch(function(){ shown = 60; render(); });
+  ensureArch(function(){ shown = 5; render(); });
 });
 document.addEventListener('change', function(e){
   var id = e.target.id, v = e.target.value;
@@ -1909,8 +1912,8 @@ document.addEventListener('change', function(e){
     if(v.charAt(0) === 'y'){ year = v.slice(1); days = 0; }
     else { year = ''; month = ''; days = parseInt(v.slice(1), 10); }
     apply();
-    if(year) ensureArchYear(year, function(){ shown = 60; render(); });
-    else ensureArch(function(){ shown = 60; render(); });
+    if(year) ensureArchYear(year, function(){ shown = 5; render(); });
+    else ensureArch(function(){ shown = 5; render(); });
     return;
   }
   if(id === 'f-kind'){
@@ -1924,10 +1927,10 @@ document.addEventListener('change', function(e){
         .then(function(d){ MORE = d.items || []; })
         .catch(function(){ MORE = []; })
         .then(function(){ moreLoading = false; apply();
-                          ensureArch(function(){ shown = 60; render(); }); });
+                          ensureArch(function(){ shown = 5; render(); }); });
       return;
     }
-    apply(); ensureArch(function(){ shown = 60; render(); });
+    apply(); ensureArch(function(){ shown = 5; render(); });
     return;
   }
   if(e.target.id === 'yearsel'){
@@ -1936,19 +1939,19 @@ document.addEventListener('change', function(e){
     // selection narrowed the rows already in memory and showed nothing.
     if(year){ var y = parseInt(year,10);
       if(y >= ARCH_FIRST) ARCH[archDir()+':'+year] = ARCH[archDir()+':'+year] || null; }
-    shown = 60; buildPills(); render(); toUrl();
-    ensureArchYear(year, function(){ shown = 60; render(); });
+    shown = 5; buildPills(); render(); toUrl();
+    ensureArchYear(year, function(){ shown = 5; render(); });
     return;
   }
   if(e.target.id === 'monthsel'){
-    month = e.target.value; shown = 60; buildPills(); render(); toUrl();
+    month = e.target.value; shown = 5; buildPills(); render(); toUrl();
   }
 });
 
 document.getElementById('q').addEventListener('input', function(){
-  shown = 60; buildPills(); render(); toUrl(); });
+  shown = 5; buildPills(); render(); toUrl(); });
 document.getElementById('more').addEventListener('click', function(){
-  shown += 120; render(); });
+  shown += 25; render(); });
 
 loadStoryIndex();
 fetch('/intelligence/news.json').then(function(r){return r.json();}).then(function(d){
@@ -1977,12 +1980,12 @@ fetch('/intelligence/news.json').then(function(r){return r.json();}).then(functi
         // filters and the 3.4 MB record set and stopped -- so arriving on
         // "AWS blogs, all time" showed 0 of 39,559, which is what the
         // retired Blog Brief redirects to.
-        ensureArch(function(){ shown = 60; render(); });
+        ensureArch(function(){ shown = 5; render(); });
       });
     return;
   }
   buildPills(); render();
-  ensureArch(function(){ shown = 60; render(); });
+  ensureArch(function(){ shown = 5; render(); });
 }).catch(function(){
   document.getElementById('list').innerHTML =
     '<p class="empty">Could not load the announcement data.</p>';
@@ -2106,13 +2109,13 @@ def build():
     jsv = JS_VERSION
 
     # How much room the default view needs: all clouds, the last 30 days, the
-    # first 60 rows -- the state the page opens in. Row heights are measured
+    # first five rows -- the state the page opens in. Row heights are measured
     # constants (a phone wraps titles, a tablet and up does not); the counts
     # are real, so the reservation tracks the content rather than a guess made
     # once.
     ROW_NARROW, ROW_WIDE, DAY_HEAD = 107, 69, 20
     cutoff = (datetime.date.today() - datetime.timedelta(days=30)).isoformat()
-    opening = [r for r in rows if r["d"] >= cutoff][:60]
+    opening = [r for r in rows if r["d"] >= cutoff][:5]
     day_heads = len({r["d"] for r in opening})
     reserve_narrow = len(opening) * ROW_NARROW + day_heads * DAY_HEAD
     reserve_wide = len(opening) * ROW_WIDE + day_heads * DAY_HEAD

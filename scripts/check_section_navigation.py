@@ -1,0 +1,76 @@
+"""Touch regression test. Serve the site locally, then pass its base URL."""
+import sys
+from playwright.sync_api import sync_playwright, expect
+
+
+def check(page, base):
+    for path, selector in [
+        ('intelligence/ai', '#models tbody tr:visible'),
+        ('data', '#pn-list > a'),
+        ('intelligence/whats-new', '#list .item'),
+        ('intelligence/clouds', None),
+        ('intelligence', None),
+    ]:
+        page.goto(f'{base}/{path}/', wait_until='domcontentloaded')
+        page.add_style_tag(content='html {scroll-behavior:auto!important}')
+        nav = page.locator('.section-strip a')
+        expect(nav.first).to_be_visible()
+        if selector:
+            expect(page.locator(selector)).to_have_count(5)
+        if path.endswith('/ai'):
+            expect(page.locator('#shipped li:visible')).to_have_count(5)
+            page.locator('#model-more button').tap()
+            assert page.locator(selector).count() > 5
+            page.locator('#model-more button').tap()
+            expect(page.locator(selector)).to_have_count(5)
+            page.locator('.ai-pill[data-v=OpenAI]').tap()
+            page.locator('#ai-q').fill('openai')
+        if path == 'data':
+            page.locator('#pn-more').tap()
+            expect(page.locator(selector)).to_have_count(20)
+            page.locator('#pn-form [name=sort]').select_option('old')
+            page.locator('#pn-form [name=query]').fill('data')
+        if path.endswith('whats-new'):
+            page.locator('#more').tap()
+            expect(page.locator(selector)).to_have_count(30)
+            page.locator('#f-cloud').select_option('azure')
+            page.locator('#q').fill('azure')
+        query = page.evaluate('location.search')
+        if selector:
+            assert query
+        for a in nav.all():
+            a.tap()
+            target = a.get_attribute('href')
+            button = page.locator(target+' .section-toggle').first
+            if target == "#jump-sources":
+                assert page.locator(target).evaluate("el=>el.open")
+            if button.count():
+                button.tap()
+                expect(button).to_have_attribute('aria-expanded','false')
+                a.tap()
+                expect(button).to_have_attribute('aria-expanded','true')
+            assert page.evaluate('location.search') == query
+            assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+        if path.endswith('/ai'):
+            expect(page.locator('.ai-pill[data-v=OpenAI]')).to_have_attribute('aria-pressed','true')
+            expect(page.locator('#ai-q')).to_have_value('openai')
+        if path == 'data':
+            expect(page.locator('#pn-form [name=sort]')).to_have_value('old')
+        if path.endswith('whats-new'):
+            expect(page.locator('#f-cloud')).to_have_value('azure')
+        print(path, 'passed', flush=True)
+
+
+if __name__ == '__main__':
+    base = sys.argv[1].rstrip('/')
+    with sync_playwright() as pw:
+        for engine, width in [(pw.webkit,390),(pw.chromium,360)]:
+            print(engine.name, width, flush=True)
+            browser = engine.launch()
+            page = browser.new_page(viewport={'width':width,'height':810},
+                                    has_touch=True,is_mobile=True,reduced_motion='reduce')
+            page.route('**/*', lambda r: r.continue_() if r.request.url.startswith(base+'/')
+                       and r.request.resource_type not in ('media','image') else r.abort())
+            page.set_default_timeout(10000)
+            check(page, base)
+            browser.close()

@@ -418,7 +418,7 @@ FILTER_JS = """
   var rows = [].slice.call(document.querySelectorAll('[data-vendor]'));
   var none = document.getElementById('ai-none');
   var more = document.getElementById('ai-more');
-  var vendor = 'all', text = '', shown = 60;
+  var vendor = 'all', text = '', shown = 5, modelLimit = 5;
 
   /* The filters live in the URL.
      Same rule as What's New and the blog: open a link, press back, and the
@@ -454,13 +454,8 @@ FILTER_JS = """
   }
 
   function apply(writeUrl) {
-    /* The cap counts RELEASES only.
-       It counted every matching row, and the model table is rendered first
-       -- so 77 new models used the whole budget of 60 and all 401
-       announcements were hidden on first paint. The page looked like a
-       model table with an empty news section under it, which is a perfectly
-       plausible thing for a quiet week to look like. */
-    var matched = 0, nRel = 0, hidden = 0;
+    // Apply the two limits independently after search and vendor matching.
+    var matched = 0, nRel = 0, nModels = 0;
     var needle = text.toLowerCase();
     rows.forEach(function (el) {
       var okV = vendor === 'all' || el.dataset.vendor === vendor;
@@ -469,11 +464,8 @@ FILTER_JS = """
       var over = false;
       if (ok) {
         matched += 1;
-        if (el.dataset.kind === 'release') {
-          nRel += 1;
-          over = nRel > shown;
-          if (over) { hidden += 1; }
-        }
+        if (el.dataset.kind === 'release') over = ++nRel > shown;
+        if (el.dataset.kind === 'model') over = ++nModels > modelLimit;
       }
       el.hidden = !ok || over;
     });
@@ -486,11 +478,13 @@ FILTER_JS = """
       });
       noModels.hidden = anyModel;
     }
-    if (more) {
-      more.hidden = hidden === 0;
-      var b = more.querySelector('button');
-      if (b) b.textContent = 'Show ' + Math.min(hidden, 60) + ' more';
+    function label(box, total, limit) {
+      box.hidden = total <= 5;
+      box.querySelector('button').textContent = limit === 5 ?
+        'Show all ' + total.toLocaleString() : 'Show fewer';
     }
+    label(more, nRel, shown);
+    label(document.getElementById('model-more'), nModels, modelLimit);
     if (writeUrl !== false) toUrl();
   }
 
@@ -500,16 +494,22 @@ FILTER_JS = """
       pills.forEach(function (o) {
         o.setAttribute('aria-pressed', String(o === b));
       });
-      shown = 60;
+      shown = modelLimit = 5;
       apply();
     });
   });
   if (q) {
-    q.addEventListener('input', function () { text = q.value.trim(); apply(); });
+    q.addEventListener('input', function () { text = q.value.trim(); shown = modelLimit = 5; apply(); });
   }
-  if (more) {
-    more.addEventListener('click', function () { shown += 60; apply(); });
+  function toggle(models) {
+    var next = (models ? modelLimit : shown) === 5 ? Infinity : 5;
+    if (models) modelLimit = next;
+    else shown = next;
+    apply(false);
+    if (next === 5) document.getElementById(models ? 'models' : 'shipped').scrollIntoView();
   }
+  more.querySelector('button').onclick = function () { toggle(false); };
+  document.querySelector('#model-more button').onclick = function () { toggle(true); };
   fromUrl();
   apply(false);
 
@@ -1065,12 +1065,12 @@ def build():
     # ---- what runs ---------------------------------------------------
     b.append('<section class="ai-sec" id="models">')
     b.append("<h2>New models, last %d days</h2>" % NEW_DAYS)
+    b.append('<details class="model-help"><summary>How to read dates and prices</summary>')
     b.append('<p class="ai-note">Dated by when the model first appeared in '
              'the catalogue, not by when it was announced &mdash; an '
              'aggregator sees a launch hours to days late. Prices are per '
              'million tokens, in and out, as OpenRouter charges them; a '
              'vendor&rsquo;s direct rate can differ.</p>')
-    b.append('<div class="ai-table-wrap"><table class="ai-models">')
     # Headers a reader does not have to decode.
     #
     # Asked as: "what do these headers mean? Appeared, model, etc." Fair --
@@ -1083,7 +1083,8 @@ def build():
              'text it can read at once, in tokens &middot; <b>In</b> and '
              '<b>Out</b> what a million tokens cost &mdash; what you send, '
              'and what it writes back &middot; <b>Cutoff</b> how recent its '
-             'training data is.</p>')
+             'training data is.</p></details>')
+    b.append('<div class="ai-table-wrap"><table class="ai-models">')
     b.append("<thead><tr><th>Appeared</th><th>Model</th><th>Vendor</th>"
              "<th>Context</th><th>In $/M</th><th>Out $/M</th>"
              "<th>Data cutoff</th></tr></thead><tbody>")
@@ -1110,6 +1111,7 @@ def build():
     # call by name. Filtering to one of them emptied this table to a row of
     # bare headers with nothing underneath and no explanation, which reads
     # as a broken page rather than an honest absence.
+    b.append('<p class="ai-more" id="model-more" hidden><button type="button">Show more</button></p>')
     b.append('<p id="ai-nomodels" hidden class="ai-note">No model from this '
              'vendor appeared in the last %d days. Some of the vendors here '
              '&mdash; AWS, Google DeepMind, Hugging Face and Microsoft '
@@ -1200,7 +1202,7 @@ def build():
              'for every vendor at once &mdash; three of them publish no '
              'model API at all.</p>')
     b.append("</section>")
-    b.append("</main>")
+    b.append('</main><link rel="stylesheet" href="/intelligence/sections.css?v=1"><script defer src="/intelligence/sections.js?v=1"></script>')
 
     # The theme is set on the FIRST line of the body, not the last.
     #
