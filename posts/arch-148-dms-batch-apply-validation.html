@@ -1,0 +1,380 @@
+---
+title: "AWS Architecture Series #148 — The throughput switch that changes what replication promises"
+date: '2026-12-19T09:00:00'
+slug: aws-architecture-dms-batch-apply-validation
+labels: [AWS, "AWS Architecture Series"]
+verified: '2026-12-19'
+problem: "AWS DMS applies ongoing changes one transaction at a time by default, and the documented remedy for a task that cannot keep up is batch apply. Turning it on changes three things nobody reads together. The parameter that preserves transactional integrity inside a batch applies only to Oracle target endpoints, so on every other target there is no documented guarantee that a batch holds all the changes from one source transaction and no setting that restores one. Batch apply requires a primary key or unique key on the source tables, and without one only batch inserts are applied but not batch updates and deletes. And a single data error on one table switches the whole task out of batch mode for the rest of the tables. The validation that would catch the resulting drift has its own floor: data validation requires a primary key or unique index, it cannot compare rows that are continuously modified, and it stops altogether past 10,000 failed or suspended records."
+builds: "A reading of DMS ongoing replication as a set of promises rather than a throughput setting: what transactional apply gives you by default, exactly which guarantee batch apply withdraws and on which targets, what a missing primary key does silently in two different subsystems, how one bad row changes the apply mode for every table in the task, and where data validation stops looking."
+verified_claims:
+  - claim: "Determines if each transaction is applied individually or if changes are committed in batches. The default value is false."
+    source: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Tasks.CustomizingTasks.TaskSettings.TargetMetadata.html
+  - claim: "The BatchApplyPreserveTransaction parameter applies only to Oracle target endpoints, and is only relevant when the BatchApplyEnabled parameter is set to true."
+    source: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Tasks.CustomizingTasks.TaskSettings.TargetMetadata.html
+  - claim: "If set to true, transactional integrity is preserved and a batch is guaranteed to contain all the changes within a transaction from the source. The default value is true. This setting applies only to Oracle target endpoints."
+    source: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Tasks.CustomizingTasks.TaskSettings.ChangeProcessingTuning.html
+  - claim: "If set to false, there can be temporary lapses in transactional integrity to improve performance. There is no guarantee that all the changes within a transaction from the source are applied to the target in a single batch."
+    source: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Tasks.CustomizingTasks.TaskSettings.ChangeProcessingTuning.html
+  - claim: "Using the batch optimized apply option almost always violates referential integrity constraints."
+    source: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Tasks.CustomizingTasks.TaskSettings.ChangeProcessingTuning.html
+  - claim: "So we recommend that you turn these constraints off during the migration process and turn them on again as part of the cutover process."
+    source: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Tasks.CustomizingTasks.TaskSettings.ChangeProcessingTuning.html
+  - claim: "When BatchApplyEnabled is set to true, DMS requires a Primary Key (PK) or Unique Key (UK) on the source table(s). Without a PK or UK on source tables, only batch inserts are applied but not batch updates and deletes."
+    source: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Tasks.CustomizingTasks.TaskSettings.TargetMetadata.html
+  - claim: "Target tables with both a unique constraint and primary key aren't supported when BatchApplyEnabled is set to true."
+    source: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Tasks.CustomizingTasks.TaskSettings.TargetMetadata.html
+  - claim: "When BatchApplyEnabled is set to true and AWS DMS encounters a data error from a table with the default error-handling policy, the AWS DMS task switches from batch mode to one-by-one mode for the rest of the tables."
+    source: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Tasks.CustomizingTasks.TaskSettings.TargetMetadata.html
+  - claim: "When LOB columns are included in the replication, you can use BatchApplyEnabled only in limited LOB mode."
+    source: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Tasks.CustomizingTasks.TaskSettings.TargetMetadata.html
+  - claim: "Sets the maximum size (in MB) that all transactions can occupy in memory before being written to disk. The default value is 1024."
+    source: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Tasks.CustomizingTasks.TaskSettings.ChangeProcessingTuning.html
+  - claim: "Sets the maximum time in seconds that each transaction can stay in memory before being written to disk. The duration is calculated from the time that AWS DMS started capturing the transaction. The default value is 60."
+    source: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Tasks.CustomizingTasks.TaskSettings.ChangeProcessingTuning.html
+  - claim: "If the checkpoint is not encountered within the configured timeframe, the task will fail. The default behavior is to wait indefinitely for the checkpoint event."
+    source: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Tasks.CustomizingTasks.TaskSettings.ChangeProcessingTuning.html
+  - claim: "Data validation requires that the table has a primary key or unique index."
+    source: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Validating.html
+  - claim: "The table can't be validated because it had no primary key."
+    source: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Validating.html
+  - claim: "If AWS DMS detects more than 10,000 failed or suspended records, it stops the validation."
+    source: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Validating.html
+  - claim: "If one or more rows are being continuously modified during validation, then AWS DMS can't validate those rows."
+    source: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Validating.html
+  - claim: "Data validation skips an entire table if there is a data masking transformation rule for its PK/UK column. The validation state will show as No primary key for such tables."
+    source: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Validating.html
+  - claim: "If the target database is modified outside of AWS DMS during validation, then discrepancies might not be reported accurately."
+    source: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Validating.html
+  - claim: "Data validation generates additional queries against the source and target databases. You must ensure that both databases have enough resources to handle this additional load."
+    source: https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Validating.html
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">AWS Architecture Series &middot; #148 &middot; Migration</div>
+  <h1 class="post-title">The throughput switch that changes what replication promises</h1>
+  <p class="post-subtitle">DMS batch apply is documented as a performance option. It is also the point where ongoing replication stops guaranteeing that a batch holds a whole source transaction &mdash; on every target except one &mdash; and where a missing primary key quietly degrades both the apply path and the validation that would have caught it.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Dec 2026</span>
+    <span>AWS Well-Architected &middot; Reliability</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      A cutover plan usually treats ongoing replication as a pipe: changes go in at the source, come out at
+      the target, and the only question is whether it keeps up. When it does not keep up, the documented
+      answer is batch apply. That is a performance setting in the console and a consistency decision in the
+      documentation, and the two readings live on different pages.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>The parameter that preserves transactional integrity works on one target family</strong></div>
+      <div class="challenge-body">
+        <p>
+          The default is the safe one:
+          <em>&ldquo;Determines if each transaction is applied individually or if changes are committed in
+          batches. The default value is false.&rdquo;</em> So a task you never tuned is applying one
+          transaction at a time, which is why it is slower and why it is predictable.
+        </p>
+        <p>
+          Turn batch apply on and the guarantee is governed by a second parameter:
+          <em>&ldquo;If set to true, transactional integrity is preserved and a batch is guaranteed to contain
+          all the changes within a transaction from the source. The default value is true. This setting
+          applies only to Oracle target endpoints.&rdquo;</em> Read the last sentence twice. The parameter
+          defaults to the protective value, and the protection is scoped to Oracle target endpoints &mdash;
+          restated on the target metadata page as
+          <em>&ldquo;The BatchApplyPreserveTransaction parameter applies only to Oracle target endpoints, and
+          is only relevant when the BatchApplyEnabled parameter is set to true.&rdquo;</em>
+        </p>
+        <p>
+          What that means for a PostgreSQL, MySQL or SQL Server target is not stated as a warning anywhere, so
+          state it plainly as a reading of the two sentences rather than as a quote: the setting that would
+          guarantee a batch contains a whole source transaction does not apply to your endpoint, and leaving
+          it at <code>true</code> does not make it apply. The documented consequence of the unprotected mode
+          is given for the <code>false</code> case:
+          <em>&ldquo;If set to false, there can be temporary lapses in transactional integrity to improve
+          performance. There is no guarantee that all the changes within a transaction from the source are
+          applied to the target in a single batch.&rdquo;</em>
+        </p>
+        <p>
+          And AWS is direct about the collateral effect:
+          <em>&ldquo;Using the batch optimized apply option almost always violates referential integrity
+          constraints.&rdquo;</em> The remedy is advice, not an enforced prerequisite &mdash;
+          <em>&ldquo;So we recommend that you turn these constraints off during the migration process and turn
+          them on again as part of the cutover process.&rdquo;</em> Nothing stops you running batch apply with
+          foreign keys in place; the task simply fails rows instead.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>A missing primary key degrades two subsystems, in two different vocabularies</strong></div>
+      <div class="challenge-body">
+        <p>
+          Batch apply has a prerequisite on the side people check last:
+          <em>&ldquo;When BatchApplyEnabled is set to true, DMS requires a Primary Key (PK) or Unique Key (UK)
+          on the source table(s). Without a PK or UK on source tables, only batch inserts are applied but not
+          batch updates and deletes.&rdquo;</em> The source, not the target. The task does not fail; it
+          batches the inserts and drops back to row-at-a-time for updates and deletes, which is exactly the
+          workload you turned batch apply on to accelerate.
+        </p>
+        <p>
+          The validation that should catch any resulting drift has the same prerequisite and a different
+          name for failing it:
+          <em>&ldquo;Data validation requires that the table has a primary key or unique index.&rdquo;</em>
+          A table without one reports
+          <em>&ldquo;The table can't be validated because it had no primary key.&rdquo;</em> So one missing
+          constraint produces a slow apply path and an unvalidated table, reported in two places that a
+          runbook rarely reads together.
+        </p>
+        <p>
+          That status string is also overloaded, which matters when you are reading a dashboard rather than a
+          schema:
+          <em>&ldquo;Data validation skips an entire table if there is a data masking transformation rule for
+          its PK/UK column. The validation state will show as No primary key for such tables.&rdquo;</em> The
+          table may have a perfectly good key. A masking rule on that column takes the whole table out of
+          validation and labels it as though the key were absent.
+        </p>
+        <p>
+          Two more shapes belong in the same check. A target carrying both kinds of key is unsupported
+          &mdash; <em>&ldquo;Target tables with both a unique constraint and primary key aren't supported when
+          BatchApplyEnabled is set to true.&rdquo;</em> &mdash; and large objects constrain the mode:
+          <em>&ldquo;When LOB columns are included in the replication, you can use BatchApplyEnabled only in
+          limited LOB mode.&rdquo;</em>
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>One bad row changes the apply mode for every table, and validation stops at 10,000</strong></div>
+      <div class="challenge-body">
+        <p>
+          The blast radius of a single data error is wider than the table it came from:
+          <em>&ldquo;When BatchApplyEnabled is set to true and AWS DMS encounters a data error from a table
+          with the default error-handling policy, the AWS DMS task switches from batch mode to one-by-one mode
+          for the rest of the tables.&rdquo;</em> One row in one table, and the throughput setting you
+          enabled for the whole task is no longer in effect for any of it. The documented remedy is to set
+          <code>SUSPEND_TABLE</code> on the four error policies so the offending table is suspended and the
+          rest stay in batch mode.
+        </p>
+        <p>
+          Validation, meanwhile, has a hard stop:
+          <em>&ldquo;If AWS DMS detects more than 10,000 failed or suspended records, it stops the
+          validation.&rdquo;</em> Past that point the absence of new mismatch reports is not evidence of
+          agreement &mdash; it is the absence of checking. And the busiest rows are the ones it can never
+          speak to:
+          <em>&ldquo;If one or more rows are being continuously modified during validation, then AWS DMS can't
+          validate those rows.&rdquo;</em>
+        </p>
+        <p>
+          There is a reporting caveat worth knowing before a dual-write cutover:
+          <em>&ldquo;If the target database is modified outside of AWS DMS during validation, then
+          discrepancies might not be reported accurately.&rdquo;</em> Validation assumes DMS is the only
+          writer. And it is not free:
+          <em>&ldquo;Data validation generates additional queries against the source and target databases. You
+          must ensure that both databases have enough resources to handle this additional load.&rdquo;</em>
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <img src="/blog/assets/diagrams/arch-148-dms-batch-apply-validation.svg" alt="Diagram: what changes when AWS DMS ongoing replication is switched from transactional apply to batch apply, and where the validation that would catch the difference stops. By default BatchApplyEnabled determines if each transaction is applied individually or if changes are committed in batches, and the default value is false, so an untuned task applies one transaction at a time. With batch apply enabled the transactional guarantee is governed by BatchApplyPreserveTransaction: if set to true, transactional integrity is preserved and a batch is guaranteed to contain all the changes within a transaction from the source, the default value is true, and this setting applies only to Oracle target endpoints. The target metadata page repeats that the BatchApplyPreserveTransaction parameter applies only to Oracle target endpoints and is only relevant when the BatchApplyEnabled parameter is set to true. For the unprotected mode the documentation states that if set to false, there can be temporary lapses in transactional integrity to improve performance, and there is no guarantee that all the changes within a transaction from the source are applied to the target in a single batch. AWS also states that using the batch optimized apply option almost always violates referential integrity constraints, and recommends that you turn these constraints off during the migration process and turn them on again as part of the cutover process. Batch apply has a source-side prerequisite: when BatchApplyEnabled is set to true, DMS requires a Primary Key or Unique Key on the source tables, and without a PK or UK on source tables, only batch inserts are applied but not batch updates and deletes. Target tables with both a unique constraint and primary key are not supported when BatchApplyEnabled is set to true, and when LOB columns are included in the replication you can use BatchApplyEnabled only in limited LOB mode. A single data error widens: when BatchApplyEnabled is set to true and AWS DMS encounters a data error from a table with the default error-handling policy, the AWS DMS task switches from batch mode to one-by-one mode for the rest of the tables. Data validation shares the key prerequisite and stops early: data validation requires that the table has a primary key or unique index, a table without one reports that the table cannot be validated because it had no primary key, data validation skips an entire table if there is a data masking transformation rule for its PK or UK column and the validation state will show as No primary key for such tables, if one or more rows are being continuously modified during validation then AWS DMS cannot validate those rows, and if AWS DMS detects more than 10,000 failed or suspended records it stops the validation. If the target database is modified outside of AWS DMS during validation then discrepancies might not be reported accurately, and data validation generates additional queries against the source and target databases so both must have resources to handle the additional load.">
+
+    <p>
+      Two smaller facts worth carrying, both about where change data lives while it waits. Memory is bounded
+      and spills:
+      <em>&ldquo;Sets the maximum size (in MB) that all transactions can occupy in memory before being written
+      to disk. The default value is 1024.&rdquo;</em> and
+      <em>&ldquo;Sets the maximum time in seconds that each transaction can stay in memory before being
+      written to disk. The duration is calculated from the time that AWS DMS started capturing the
+      transaction. The default value is 60.&rdquo;</em> A long-running source transaction therefore becomes a
+      disk-backed one after a minute, by default, whatever its size.
+    </p>
+    <p>
+      And resuming a CDC task has a default that waits rather than fails:
+      <em>&ldquo;If the checkpoint is not encountered within the configured timeframe, the task will fail. The
+      default behavior is to wait indefinitely for the checkpoint event.&rdquo;</em> A task that appears to
+      hang on resume may be doing exactly what it was configured to do.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+
+    <h3>Transactional apply as the default is the right default</h3>
+    <p>
+      The slower mode is the one you get without asking, and the faster mode is the one you have to choose.
+      That ordering means a migration cannot lose transactional integrity through inattention &mdash; only
+      through a decision, taken while reading a page that states what the decision costs.
+    </p>
+
+    <h3>Scoping the guarantee to one target family is a disclosure, not a gap</h3>
+    <p>
+      It would be easy to read the Oracle-only sentence as an omission. The more useful reading is that AWS
+      documented precisely where the guarantee exists rather than describing batch apply as transactionally
+      safe in general. The cost is that the sentence lives beside a default of <code>true</code>, which reads
+      as protection on every endpoint until you reach the end of the paragraph.
+    </p>
+
+    <h3>Degrading instead of failing is defensible for apply, and awkward for reporting</h3>
+    <p>
+      A table with no key still replicates; a row under constant modification still arrives. Failing the task
+      in either case would be worse. What the design does not do is reconcile the vocabularies: the apply path
+      reports nothing unusual, validation reports <em>No primary key</em> for two unrelated causes, and the
+      10,000-record stop means the quietest dashboard can be the least informed one.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+
+    <h3>What each mode actually promises</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Mode</th><th>Setting</th><th>What the documentation promises</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Transactional apply</td>
+            <td><code>BatchApplyEnabled: false</code> (default)</td>
+            <td>Each transaction applied individually</td>
+          </tr>
+          <tr>
+            <td>Batch apply, Oracle target</td>
+            <td><code>BatchApplyPreserveTransaction: true</code></td>
+            <td>A batch is guaranteed to contain all the changes within a source transaction</td>
+          </tr>
+          <tr>
+            <td>Batch apply, any other target</td>
+            <td>The parameter does not apply</td>
+            <td>No documented single-batch guarantee, and no setting that restores one</td>
+          </tr>
+          <tr>
+            <td>Batch apply, no source PK or UK</td>
+            <td>No setting &mdash; a schema property</td>
+            <td>Batch inserts only; updates and deletes are not batched</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Enabling batch apply to fix target latency</td>
+            <td>Check the target engine first, then decide what integrity you are trading</td>
+            <td>The preserve-transaction parameter applies only to Oracle target endpoints</td>
+          </tr>
+          <tr>
+            <td>Reading <code>BatchApplyPreserveTransaction: true</code> in a task config</td>
+            <td>Treat it as inert unless the target is Oracle</td>
+            <td>The default value is true whether or not the parameter applies</td>
+          </tr>
+          <tr>
+            <td>Tables without a primary key or unique key</td>
+            <td>Add one, or accept both effects explicitly</td>
+            <td>Batch apply skips batching updates and deletes, and validation cannot run at all</td>
+          </tr>
+          <tr>
+            <td>Masking a primary key column</td>
+            <td>Expect the table to leave validation entirely</td>
+            <td>The state reads <em>No primary key</em> even where a key exists</td>
+          </tr>
+          <tr>
+            <td>Default error handling with batch apply on</td>
+            <td>Set <code>SUSPEND_TABLE</code> on the four error policies</td>
+            <td>Otherwise one data error moves every table to one-by-one mode</td>
+          </tr>
+          <tr>
+            <td>Trusting a clean validation report</td>
+            <td>Read the failed and suspended counts, not just the state</td>
+            <td>Validation stops past 10,000 failed or suspended records</td>
+          </tr>
+          <tr>
+            <td>Validating during a dual-write cutover</td>
+            <td>Do not rely on it while another writer is active</td>
+            <td>Discrepancies might not be reported accurately if the target is modified outside DMS</td>
+          </tr>
+          <tr>
+            <td>Replicating tables with LOB columns</td>
+            <td>Separate them, or accept limited LOB mode</td>
+            <td>Batch apply is only available in limited LOB mode when LOBs are included</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running</h3>
+    <ul>
+      <li>
+        Every CDC task's target engine against its <code>BatchApplyPreserveTransaction</code> value &mdash;
+        a <code>true</code> on a non-Oracle target is a guarantee nobody has.
+      </li>
+      <li>
+        Source schemas in the task's table mappings for tables with no primary key or unique key, which are
+        simultaneously the slowest to apply and the only ones validation will not check.
+      </li>
+      <li>
+        Masking transformation rules that land on a PK or UK column, because each one silently removes a
+        table from validation.
+      </li>
+      <li>
+        The <code>ErrorBehavior</code> block of every batch-apply task for the four
+        <code>SUSPEND_TABLE</code> policies.
+      </li>
+      <li>
+        Validation failed and suspended counts against the 10,000 stop, before treating a quiet report as
+        agreement.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Migration tooling is judged on throughput because throughput is what a cutover window is made of. The
+      documentation for DMS ongoing replication is more careful than that: it describes one mode that applies
+      transactions individually, a second that groups them, and precisely one target family where grouping
+      still guarantees a transaction arrives whole.
+    </p>
+    <p>
+      The uncomfortable part is not any single sentence &mdash; each is clear where it sits. It is that the
+      apply path and the validation path share a prerequisite, a missing primary key, and report failing it in
+      language that does not match. A table can be replicating slowly and going unchecked at the same time,
+      for the same reason, with neither surface saying so.
+    </p>
+    <p>
+      The finding I would act on is the 10,000-record stop, because it is the one that makes a dashboard lie
+      by omission. A validation report with no new mismatches is either a healthy migration or a validation
+      that stopped looking, and only the failed and suspended counts tell you which.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Observability &mdash; CloudWatch metric math and alarms on missing data: what an alarm evaluates when no datapoint arrives, which treat-missing-data setting changes state and which does not, and why a metric that stops being published is the hardest failure to alarm on.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Tasks.CustomizingTasks.TaskSettings.TargetMetadata.html" target="_blank" rel="noopener">Target metadata task settings &#8212; that BatchApplyEnabled defaults to false, that the preserve-transaction parameter applies only to Oracle target endpoints, the source-side primary key or unique key requirement and what happens without one, the unsupported target with both a unique constraint and a primary key, the switch to one-by-one mode for the rest of the tables after a data error, and the limited LOB mode restriction</a></li>
+      <li><a href="https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Tasks.CustomizingTasks.TaskSettings.ChangeProcessingTuning.html" target="_blank" rel="noopener">Change processing tuning settings &#8212; the transactional integrity guarantee and its Oracle-only scope, what the false setting withdraws, that batch optimized apply almost always violates referential integrity constraints and the recommendation to disable them during migration, the memory limit and keep-time defaults that send transactions to disk, and the indefinite default wait for a CDC resume checkpoint</a></li>
+      <li><a href="https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Validating.html" target="_blank" rel="noopener">AWS DMS data validation &#8212; the primary key or unique index requirement, the No primary key validation state and the masking rule that also produces it, the inability to validate continuously modified rows, the 10,000 failed or suspended record stop, the inaccurate reporting when the target is written to outside DMS, and the additional query load validation places on both databases</a></li>
+    </ul>
+  </div>
+
+</div>

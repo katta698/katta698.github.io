@@ -1,0 +1,700 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>AWS Architecture Series #148 — The throughput switch that changes what replication promises | Jayanth Katta Blog</title>
+<meta name="description" content="AWS DMS applies ongoing changes one transaction at a time by default, and the documented remedy for a task that cannot keep up is batch apply. Turning it on changes three things nobody reads together. The parameter that preserves transactional integrity inside a batch applies only to Oracle target endpoints, so on every other target there is no documented guarantee that a batch holds all the changes from one source transaction and no setting that restores one. Batch apply requires a primary key or unique key on the source tables, and without one only batch inserts are applied but not batch updates and deletes. And a single data error on one table switches the whole task out of batch mode for the rest of the tables. The validation that would catch the resulting drift has its own floor: data validation requires a primary key or unique index, it cannot compare rows that are continuously modified, and it stops altogether past 10,000 failed or suspended records."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="The throughput switch that changes what replication promises"/>
+<meta property="og:description" content="AWS DMS applies ongoing changes one transaction at a time by default, and the documented remedy for a task that cannot keep up is batch apply. Turning it on changes three things nobody reads together. The parameter that preserves transactional integrity inside a batch applies only to Oracle target endpoints, so on every other target there is no documented guarantee that a batch holds all the changes from one source transaction and no setting that restores one. Batch apply requires a primary key or unique key on the source tables, and without one only batch inserts are applied but not batch updates and deletes. And a single data error on one table switches the whole task out of batch mode for the rest of the tables. The validation that would catch the resulting drift has its own floor: data validation requires a primary key or unique index, it cannot compare rows that are continuously modified, and it stops altogether past 10,000 failed or suspended records."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/aws-architecture-dms-batch-apply-validation/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="The throughput switch that changes what replication promises"/>
+<meta name="twitter:description" content="AWS DMS applies ongoing changes one transaction at a time by default, and the documented remedy for a task that cannot keep up is batch apply. Turning it on changes three things nobody reads together. The parameter that preserves transactional integrity inside a batch applies only to Oracle target endpoints, so on every other target there is no documented guarantee that a batch holds all the changes from one source transaction and no setting that restores one. Batch apply requires a primary key or unique key on the source tables, and without one only batch inserts are applied but not batch updates and deletes. And a single data error on one table switches the whole task out of batch mode for the rest of the tables. The validation that would catch the resulting drift has its own floor: data validation requires a primary key or unique index, it cannot compare rows that are continuously modified, and it stops altogether past 10,000 failed or suspended records."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/aws-architecture-dms-batch-apply-validation/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/brand-mark-96.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=7bb683fb"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=38d103c8" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=38d103c8">
+<script src="/blog/assets/site-footer.js?v=38d103c8" data-site-footer defer></script>
+<script type="application/ld+json" id="blog-schema">{"@context":"https://schema.org","@graph":[{"@type":"BlogPosting","headline":"AWS Architecture Series #148 — The throughput switch that changes what replication promises","url":"https://jayanthkatta.com/blog/aws-architecture-dms-batch-apply-validation/","mainEntityOfPage":"https://jayanthkatta.com/blog/aws-architecture-dms-batch-apply-validation/","datePublished":"2026-12-19","author":{"@type":"Person","name":"Jayanth Katta","url":"https://jayanthkatta.com/"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://jayanthkatta.com/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://jayanthkatta.com/blog/"},{"@type":"ListItem","position":3,"name":"AWS Architecture Series #148 — The throughput switch that changes what replication promises","item":"https://jayanthkatta.com/blog/aws-architecture-dms-batch-apply-validation/"}]}]}</script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>AWS Architecture Series #148 — The throughput switch that changes what replication promises…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span></div>
+      <h1>AWS Architecture Series #148 — The throughput switch that changes what replication promises</h1>
+      <p class="post-description">AWS DMS applies ongoing changes one transaction at a time by default, and the documented remedy for a task that cannot keep up is batch apply. Turning it on changes three things nobody reads together. The parameter that preserves transactional integrity inside a batch applies only to Oracle target endpoints, so on every other target there is no documented guarantee that a batch holds all the changes from one source transaction and no setting that restores one. Batch apply requires a primary key or unique key on the source tables, and without one only batch inserts are applied but not batch updates and deletes. And a single data error on one table switches the whole task out of batch mode for the rest of the tables. The validation that would catch the resulting drift has its own floor: data validation requires a primary key or unique index, it cannot compare rows that are continuously modified, and it stops altogether past 10,000 failed or suspended records.</p>
+      <div class="post-info">
+        <span>Dec 19, 2026</span>
+        <span class="post-info-dot"></span>
+        <span>12 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 19 December 2026.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="aws-architecture-dms-batch-apply-validation" data-topics="AWS,Architecture,AWS Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official AWS Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      A cutover plan usually treats ongoing replication as a pipe: changes go in at the source, come out at
+      the target, and the only question is whether it keeps up. When it does not keep up, the documented
+      answer is batch apply. That is a performance setting in the console and a consistency decision in the
+      documentation, and the two readings live on different pages.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>The parameter that preserves transactional integrity works on one target family</strong></div>
+      <div class="challenge-body">
+        <p>
+          The default is the safe one:
+          <em>&ldquo;Determines if each transaction is applied individually or if changes are committed in
+          batches. The default value is false.&rdquo;</em> So a task you never tuned is applying one
+          transaction at a time, which is why it is slower and why it is predictable.
+        </p>
+        <p>
+          Turn batch apply on and the guarantee is governed by a second parameter:
+          <em>&ldquo;If set to true, transactional integrity is preserved and a batch is guaranteed to contain
+          all the changes within a transaction from the source. The default value is true. This setting
+          applies only to Oracle target endpoints.&rdquo;</em> Read the last sentence twice. The parameter
+          defaults to the protective value, and the protection is scoped to Oracle target endpoints &mdash;
+          restated on the target metadata page as
+          <em>&ldquo;The BatchApplyPreserveTransaction parameter applies only to Oracle target endpoints, and
+          is only relevant when the BatchApplyEnabled parameter is set to true.&rdquo;</em>
+        </p>
+        <p>
+          What that means for a PostgreSQL, MySQL or SQL Server target is not stated as a warning anywhere, so
+          state it plainly as a reading of the two sentences rather than as a quote: the setting that would
+          guarantee a batch contains a whole source transaction does not apply to your endpoint, and leaving
+          it at <code>true</code> does not make it apply. The documented consequence of the unprotected mode
+          is given for the <code>false</code> case:
+          <em>&ldquo;If set to false, there can be temporary lapses in transactional integrity to improve
+          performance. There is no guarantee that all the changes within a transaction from the source are
+          applied to the target in a single batch.&rdquo;</em>
+        </p>
+        <p>
+          And AWS is direct about the collateral effect:
+          <em>&ldquo;Using the batch optimized apply option almost always violates referential integrity
+          constraints.&rdquo;</em> The remedy is advice, not an enforced prerequisite &mdash;
+          <em>&ldquo;So we recommend that you turn these constraints off during the migration process and turn
+          them on again as part of the cutover process.&rdquo;</em> Nothing stops you running batch apply with
+          foreign keys in place; the task simply fails rows instead.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>A missing primary key degrades two subsystems, in two different vocabularies</strong></div>
+      <div class="challenge-body">
+        <p>
+          Batch apply has a prerequisite on the side people check last:
+          <em>&ldquo;When BatchApplyEnabled is set to true, DMS requires a Primary Key (PK) or Unique Key (UK)
+          on the source table(s). Without a PK or UK on source tables, only batch inserts are applied but not
+          batch updates and deletes.&rdquo;</em> The source, not the target. The task does not fail; it
+          batches the inserts and drops back to row-at-a-time for updates and deletes, which is exactly the
+          workload you turned batch apply on to accelerate.
+        </p>
+        <p>
+          The validation that should catch any resulting drift has the same prerequisite and a different
+          name for failing it:
+          <em>&ldquo;Data validation requires that the table has a primary key or unique index.&rdquo;</em>
+          A table without one reports
+          <em>&ldquo;The table can't be validated because it had no primary key.&rdquo;</em> So one missing
+          constraint produces a slow apply path and an unvalidated table, reported in two places that a
+          runbook rarely reads together.
+        </p>
+        <p>
+          That status string is also overloaded, which matters when you are reading a dashboard rather than a
+          schema:
+          <em>&ldquo;Data validation skips an entire table if there is a data masking transformation rule for
+          its PK/UK column. The validation state will show as No primary key for such tables.&rdquo;</em> The
+          table may have a perfectly good key. A masking rule on that column takes the whole table out of
+          validation and labels it as though the key were absent.
+        </p>
+        <p>
+          Two more shapes belong in the same check. A target carrying both kinds of key is unsupported
+          &mdash; <em>&ldquo;Target tables with both a unique constraint and primary key aren't supported when
+          BatchApplyEnabled is set to true.&rdquo;</em> &mdash; and large objects constrain the mode:
+          <em>&ldquo;When LOB columns are included in the replication, you can use BatchApplyEnabled only in
+          limited LOB mode.&rdquo;</em>
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>One bad row changes the apply mode for every table, and validation stops at 10,000</strong></div>
+      <div class="challenge-body">
+        <p>
+          The blast radius of a single data error is wider than the table it came from:
+          <em>&ldquo;When BatchApplyEnabled is set to true and AWS DMS encounters a data error from a table
+          with the default error-handling policy, the AWS DMS task switches from batch mode to one-by-one mode
+          for the rest of the tables.&rdquo;</em> One row in one table, and the throughput setting you
+          enabled for the whole task is no longer in effect for any of it. The documented remedy is to set
+          <code>SUSPEND_TABLE</code> on the four error policies so the offending table is suspended and the
+          rest stay in batch mode.
+        </p>
+        <p>
+          Validation, meanwhile, has a hard stop:
+          <em>&ldquo;If AWS DMS detects more than 10,000 failed or suspended records, it stops the
+          validation.&rdquo;</em> Past that point the absence of new mismatch reports is not evidence of
+          agreement &mdash; it is the absence of checking. And the busiest rows are the ones it can never
+          speak to:
+          <em>&ldquo;If one or more rows are being continuously modified during validation, then AWS DMS can't
+          validate those rows.&rdquo;</em>
+        </p>
+        <p>
+          There is a reporting caveat worth knowing before a dual-write cutover:
+          <em>&ldquo;If the target database is modified outside of AWS DMS during validation, then
+          discrepancies might not be reported accurately.&rdquo;</em> Validation assumes DMS is the only
+          writer. And it is not free:
+          <em>&ldquo;Data validation generates additional queries against the source and target databases. You
+          must ensure that both databases have enough resources to handle this additional load.&rdquo;</em>
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <img src="/blog/assets/diagrams/arch-148-dms-batch-apply-validation.svg" alt="Diagram: what changes when AWS DMS ongoing replication is switched from transactional apply to batch apply, and where the validation that would catch the difference stops. By default BatchApplyEnabled determines if each transaction is applied individually or if changes are committed in batches, and the default value is false, so an untuned task applies one transaction at a time. With batch apply enabled the transactional guarantee is governed by BatchApplyPreserveTransaction: if set to true, transactional integrity is preserved and a batch is guaranteed to contain all the changes within a transaction from the source, the default value is true, and this setting applies only to Oracle target endpoints. The target metadata page repeats that the BatchApplyPreserveTransaction parameter applies only to Oracle target endpoints and is only relevant when the BatchApplyEnabled parameter is set to true. For the unprotected mode the documentation states that if set to false, there can be temporary lapses in transactional integrity to improve performance, and there is no guarantee that all the changes within a transaction from the source are applied to the target in a single batch. AWS also states that using the batch optimized apply option almost always violates referential integrity constraints, and recommends that you turn these constraints off during the migration process and turn them on again as part of the cutover process. Batch apply has a source-side prerequisite: when BatchApplyEnabled is set to true, DMS requires a Primary Key or Unique Key on the source tables, and without a PK or UK on source tables, only batch inserts are applied but not batch updates and deletes. Target tables with both a unique constraint and primary key are not supported when BatchApplyEnabled is set to true, and when LOB columns are included in the replication you can use BatchApplyEnabled only in limited LOB mode. A single data error widens: when BatchApplyEnabled is set to true and AWS DMS encounters a data error from a table with the default error-handling policy, the AWS DMS task switches from batch mode to one-by-one mode for the rest of the tables. Data validation shares the key prerequisite and stops early: data validation requires that the table has a primary key or unique index, a table without one reports that the table cannot be validated because it had no primary key, data validation skips an entire table if there is a data masking transformation rule for its PK or UK column and the validation state will show as No primary key for such tables, if one or more rows are being continuously modified during validation then AWS DMS cannot validate those rows, and if AWS DMS detects more than 10,000 failed or suspended records it stops the validation. If the target database is modified outside of AWS DMS during validation then discrepancies might not be reported accurately, and data validation generates additional queries against the source and target databases so both must have resources to handle the additional load.">
+
+    <p>
+      Two smaller facts worth carrying, both about where change data lives while it waits. Memory is bounded
+      and spills:
+      <em>&ldquo;Sets the maximum size (in MB) that all transactions can occupy in memory before being written
+      to disk. The default value is 1024.&rdquo;</em> and
+      <em>&ldquo;Sets the maximum time in seconds that each transaction can stay in memory before being
+      written to disk. The duration is calculated from the time that AWS DMS started capturing the
+      transaction. The default value is 60.&rdquo;</em> A long-running source transaction therefore becomes a
+      disk-backed one after a minute, by default, whatever its size.
+    </p>
+    <p>
+      And resuming a CDC task has a default that waits rather than fails:
+      <em>&ldquo;If the checkpoint is not encountered within the configured timeframe, the task will fail. The
+      default behavior is to wait indefinitely for the checkpoint event.&rdquo;</em> A task that appears to
+      hang on resume may be doing exactly what it was configured to do.
+    </p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <h3>Transactional apply as the default is the right default</h3>
+    <p>
+      The slower mode is the one you get without asking, and the faster mode is the one you have to choose.
+      That ordering means a migration cannot lose transactional integrity through inattention &mdash; only
+      through a decision, taken while reading a page that states what the decision costs.
+    </p>
+
+    <h3>Scoping the guarantee to one target family is a disclosure, not a gap</h3>
+    <p>
+      It would be easy to read the Oracle-only sentence as an omission. The more useful reading is that AWS
+      documented precisely where the guarantee exists rather than describing batch apply as transactionally
+      safe in general. The cost is that the sentence lives beside a default of <code>true</code>, which reads
+      as protection on every endpoint until you reach the end of the paragraph.
+    </p>
+
+    <h3>Degrading instead of failing is defensible for apply, and awkward for reporting</h3>
+    <p>
+      A table with no key still replicates; a row under constant modification still arrives. Failing the task
+      in either case would be worse. What the design does not do is reconcile the vocabularies: the apply path
+      reports nothing unusual, validation reports <em>No primary key</em> for two unrelated causes, and the
+      10,000-record stop means the quietest dashboard can be the least informed one.
+    </p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <h3>What each mode actually promises</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Mode</th><th>Setting</th><th>What the documentation promises</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Transactional apply</td>
+            <td><code>BatchApplyEnabled: false</code> (default)</td>
+            <td>Each transaction applied individually</td>
+          </tr>
+          <tr>
+            <td>Batch apply, Oracle target</td>
+            <td><code>BatchApplyPreserveTransaction: true</code></td>
+            <td>A batch is guaranteed to contain all the changes within a source transaction</td>
+          </tr>
+          <tr>
+            <td>Batch apply, any other target</td>
+            <td>The parameter does not apply</td>
+            <td>No documented single-batch guarantee, and no setting that restores one</td>
+          </tr>
+          <tr>
+            <td>Batch apply, no source PK or UK</td>
+            <td>No setting &mdash; a schema property</td>
+            <td>Batch inserts only; updates and deletes are not batched</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Enabling batch apply to fix target latency</td>
+            <td>Check the target engine first, then decide what integrity you are trading</td>
+            <td>The preserve-transaction parameter applies only to Oracle target endpoints</td>
+          </tr>
+          <tr>
+            <td>Reading <code>BatchApplyPreserveTransaction: true</code> in a task config</td>
+            <td>Treat it as inert unless the target is Oracle</td>
+            <td>The default value is true whether or not the parameter applies</td>
+          </tr>
+          <tr>
+            <td>Tables without a primary key or unique key</td>
+            <td>Add one, or accept both effects explicitly</td>
+            <td>Batch apply skips batching updates and deletes, and validation cannot run at all</td>
+          </tr>
+          <tr>
+            <td>Masking a primary key column</td>
+            <td>Expect the table to leave validation entirely</td>
+            <td>The state reads <em>No primary key</em> even where a key exists</td>
+          </tr>
+          <tr>
+            <td>Default error handling with batch apply on</td>
+            <td>Set <code>SUSPEND_TABLE</code> on the four error policies</td>
+            <td>Otherwise one data error moves every table to one-by-one mode</td>
+          </tr>
+          <tr>
+            <td>Trusting a clean validation report</td>
+            <td>Read the failed and suspended counts, not just the state</td>
+            <td>Validation stops past 10,000 failed or suspended records</td>
+          </tr>
+          <tr>
+            <td>Validating during a dual-write cutover</td>
+            <td>Do not rely on it while another writer is active</td>
+            <td>Discrepancies might not be reported accurately if the target is modified outside DMS</td>
+          </tr>
+          <tr>
+            <td>Replicating tables with LOB columns</td>
+            <td>Separate them, or accept limited LOB mode</td>
+            <td>Batch apply is only available in limited LOB mode when LOBs are included</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running</h3>
+    <ul>
+      <li>
+        Every CDC task's target engine against its <code>BatchApplyPreserveTransaction</code> value &mdash;
+        a <code>true</code> on a non-Oracle target is a guarantee nobody has.
+      </li>
+      <li>
+        Source schemas in the task's table mappings for tables with no primary key or unique key, which are
+        simultaneously the slowest to apply and the only ones validation will not check.
+      </li>
+      <li>
+        Masking transformation rules that land on a PK or UK column, because each one silently removes a
+        table from validation.
+      </li>
+      <li>
+        The <code>ErrorBehavior</code> block of every batch-apply task for the four
+        <code>SUSPEND_TABLE</code> policies.
+      </li>
+      <li>
+        Validation failed and suspended counts against the 10,000 stop, before treating a quiet report as
+        agreement.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Migration tooling is judged on throughput because throughput is what a cutover window is made of. The
+      documentation for DMS ongoing replication is more careful than that: it describes one mode that applies
+      transactions individually, a second that groups them, and precisely one target family where grouping
+      still guarantees a transaction arrives whole.
+    </p>
+    <p>
+      The uncomfortable part is not any single sentence &mdash; each is clear where it sits. It is that the
+      apply path and the validation path share a prerequisite, a missing primary key, and report failing it in
+      language that does not match. A table can be replicating slowly and going unchecked at the same time,
+      for the same reason, with neither surface saying so.
+    </p>
+    <p>
+      The finding I would act on is the 10,000-record stop, because it is the one that makes a dashboard lie
+      by omission. A validation report with no new mismatches is either a healthy migration or a validation
+      that stopped looking, and only the failed and suspended counts tell you which.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Observability &mdash; CloudWatch metric math and alarms on missing data: what an alarm evaluates when no datapoint arrives, which treat-missing-data setting changes state and which does not, and why a metric that stops being published is the hardest failure to alarm on.</p>
+    </div>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official AWS Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Tasks.CustomizingTasks.TaskSettings.TargetMetadata.html" target="_blank" rel="noopener">Target metadata task settings &#8212; that BatchApplyEnabled defaults to false, that the preserve-transaction parameter applies only to Oracle target endpoints, the source-side primary key or unique key requirement and what happens without one, the unsupported target with both a unique constraint and a primary key, the switch to one-by-one mode for the rest of the tables after a data error, and the limited LOB mode restriction</a></li>
+      <li><a href="https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Tasks.CustomizingTasks.TaskSettings.ChangeProcessingTuning.html" target="_blank" rel="noopener">Change processing tuning settings &#8212; the transactional integrity guarantee and its Oracle-only scope, what the false setting withdraws, that batch optimized apply almost always violates referential integrity constraints and the recommendation to disable them during migration, the memory limit and keep-time defaults that send transactions to disk, and the indefinite default wait for a CDC resume checkpoint</a></li>
+      <li><a href="https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Validating.html" target="_blank" rel="noopener">AWS DMS data validation &#8212; the primary key or unique index requirement, the No primary key validation state and the masking rule that also produces it, the inability to validate continuously modified rows, the 10,000 failed or suspended record stop, the inaccurate reporting when the target is written to outside DMS, and the additional query load validation places on both databases</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/aws-architecture-bedrock-invocation-paths/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">The Region you called is not the Region that answered</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/aws-architecture-dms-batch-apply-validation/';
+      this.page.identifier = 'aws-architecture-dms-batch-apply-validation';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=38d103c8"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>
