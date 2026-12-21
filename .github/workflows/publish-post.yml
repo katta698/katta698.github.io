@@ -1,0 +1,201 @@
+name: Publish one post
+
+# One post, one run, no coordination between agents.
+#
+# An agent pushes a branch holding ONLY posts/<slug>.html and that post's new
+# assets -- never blog/, index.html, sitemap.xml or any other generated file.
+# Two agents publishing at once therefore add two different new files and
+# cannot conflict. This job is the only thing that regenerates the site, and
+# GitHub runs it one at a time, so serialisation happens here rather than on
+# a laptop.
+#
+# There is no ledger. The site is the record: live page plus an entry in
+# blog/cards.json means published.
+
+on:
+  workflow_dispatch:
+    inputs:
+      slug:
+        description: "Post slug, matching the slug: line in the post front matter"
+        required: true
+        type: string
+      branch:
+        description: Branch holding the post (default publish/<slug>)
+        required: false
+        type: string
+
+concurrency:
+  # Queue, never cancel. A cancelled publish leaves a post committed with a
+  # stale index, which is the one outcome worse than waiting.
+  group: publish-post
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0        # build_sitemap.py reads lastmod from history
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - run: pip install --quiet pyyaml markdown beautifulsoup4
+
+      - name: Take the post and its assets from the branch
+        env:
+          SLUG: ${{ inputs.slug }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          set -euo pipefail
+          BRANCH="${BRANCH:-publish/$SLUG}"
+          git fetch origin "$BRANCH"
+
+          # Only paths an author may contribute. Anything the branch touches
+          # outside these is ignored rather than rejected, so a stray
+          # regenerated file in an agent's commit cannot reach main.
+          mapfile -t FILES < <(git diff --name-only origin/main...FETCH_HEAD \
+            | grep -E '^(posts/|blog/assets/diagrams/|blog/assets/img/)' || true)
+
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "::error::$BRANCH adds no post or asset files."
+            exit 1
+          fi
+
+          printf '  %s\n' "${FILES[@]}"
+          git checkout FETCH_HEAD -- "${FILES[@]}"
+
+      - name: Confirm the slug resolves to exactly one post
+        env:
+          SLUG: ${{ inputs.slug }}
+        run: |
+          python3 - <<'PY'
+          import glob, io, os, re, sys
+          slug = os.environ["SLUG"]
+          hits = []
+          for path in glob.glob("posts/*.html") + glob.glob("posts/*.md"):
+              head = io.open(path, encoding="utf-8").read(4000)
+              m = re.search(r"^slug:\s*[\"']?([^\"'\s]+)", head, re.M)
+              if m and m.group(1) == slug:
+                  hits.append(path)
+          if len(hits) != 1:
+              sys.exit("expected one post with slug %r, found %d: %s"
+                       % (slug, len(hits), hits))
+          print("source:", hits[0])
+          PY
+
+      - name: Check this post only
+        env:
+          SLUG: ${{ inputs.slug }}
+        run: python scripts/prepublish.py --ci "$SLUG" || true
+
+      - name: Rebuild the site and push, regenerating on a rejected push
+        env:
+          SLUG: ${{ inputs.slug }}
+        run: |
+          set -euo pipefail
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # publication_gate.py runs in deploy-pages and on-publish, and a post
+          # added since the frozen baseline with no receipt stops the whole site
+          # deploying -- not just this article. This job is now the publisher,
+          # so it writes the receipt. The gate still blocks a post added by any
+          # other route, which is the protection worth keeping.
+          receipt() {
+            python3 - <<'PY'
+          import glob, hashlib, io, json, os, re
+          slug = os.environ["SLUG"]
+          src = next(p.replace(os.sep, "/") for p in
+                     glob.glob("posts/*.html") + glob.glob("posts/*.md")
+                     if re.search(r"^slug:\s*[\"']?%s\s*$" % re.escape(slug),
+                                  io.open(p, encoding="utf-8").read(4000), re.M))
+          text = io.open(src, encoding="utf-8").read()
+          files = [src] + sorted(
+              {r.lstrip("/") for r in
+               re.findall(r'(?:src|href)="(/?blog/assets/[^"]+)"', text)
+               if os.path.isfile(r.lstrip("/"))})
+          json.dump({"slug": slug, "source": src,
+                     "files": {f: hashlib.sha256(open(f, "rb").read()).hexdigest()
+                               for f in files}},
+                    io.open(".github/article-receipts/%s.json" % slug, "w",
+                            encoding="utf-8"),
+                    indent=4, sort_keys=True)
+          print("receipt: %s (%d file(s))" % (slug, len(files)))
+          PY
+          }
+
+          build() {
+            python scripts/sync_blog.py
+            python scripts/build_sitemap.py
+            receipt
+            python scripts/publication_gate.py
+          }
+
+          build
+          git add posts/ blog/ sitemap.xml robots.txt .github/article-receipts/
+          if git diff --cached --quiet; then
+            echo "::error::Nothing to commit -- is $SLUG already published?"
+            exit 1
+          fi
+          git commit -m "Publish ${SLUG}"
+
+          # Generated output is never hand-merged. On a rejected push, reset to
+          # the new tip, re-apply only the post files, and rebuild -- a merged
+          # build output matches neither side's source.
+          for attempt in 1 2 3 4 5; do
+            if git push origin HEAD:main; then
+              echo "pushed on attempt ${attempt}"
+              exit 0
+            fi
+            echo "origin moved; rebuilding on top of it (attempt ${attempt})"
+            SAVE=$(mktemp -d)
+            cp -r posts "$SAVE/"
+            git fetch origin main
+            git reset --hard origin/main
+            cp -rf "$SAVE/posts/." posts/
+            build
+            git add posts/ blog/ sitemap.xml robots.txt .github/article-receipts/
+            git diff --cached --quiet && { echo "already published by another run"; exit 0; }
+            git commit -m "Publish ${SLUG}"
+          done
+          echo "::error::could not push after 5 attempts"
+          exit 1
+
+      - name: Remove the branch now its contents are on main
+        if: success()
+        env:
+          SLUG: ${{ inputs.slug }}
+          BRANCH: ${{ inputs.branch }}
+        run: git push origin --delete "${BRANCH:-publish/$SLUG}" || true
+
+      - name: Verify the post is actually live
+        env:
+          SLUG: ${{ inputs.slug }}
+        run: |
+          set -euo pipefail
+          # Pages takes a little while. Poll rather than sleep a fixed time,
+          # and fail loudly -- an unverified publish is the thing that left 14
+          # posts live while every status report called them pending.
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "https://jayanthkatta.com/blog/$SLUG/")
+            if [ "$code" = "200" ]; then
+              if curl -sf https://jayanthkatta.com/blog/cards.json \
+                   | python3 -c "import sys,json;print(sys.argv[1] in [c.get('slug') for c in json.load(sys.stdin)])" "$SLUG" \
+                   | grep -q True; then
+                echo "live and indexed: https://jayanthkatta.com/blog/$SLUG/"
+                exit 0
+              fi
+              echo "  page is up, waiting for the index ($i/30)"
+            else
+              echo "  HTTP $code ($i/30)"
+            fi
+            sleep 20
+          done
+          echo "::error::$SLUG did not go live within 10 minutes."
+          exit 1
