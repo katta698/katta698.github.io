@@ -137,6 +137,9 @@ def send(post, key, dry):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--mark-all-seen", action="store_true",
+                    help="record every published post as sent, send nothing; "
+                         "for clearing a backlog nobody wants emailed")
     ap.add_argument("--limit", type=int, default=3,
                     help="most emails to send in one run; a guard against a "
                          "state file that got lost")
@@ -153,16 +156,49 @@ def main():
         return 0
 
     pending = [p for p in posts if p.get("slug") not in state]
+
+    if args.mark_all_seen:
+        print("  %d post(s) published, %d already recorded, %d would be marked "
+              "seen without sending." % (len(posts), len(state), len(pending)))
+        if args.dry_run:
+            print("  dry run: nothing written.")
+            return 0
+        save_state({p["slug"] for p in posts})
+        print("  recorded all %d as sent. Nothing was emailed." % len(posts))
+        return 0
+
     if not pending:
         print("  nothing new to send (%d post(s) already recorded)." % len(state))
         return 0
 
     if len(pending) > args.limit:
-        print("  %d unsent post(s), which is more than --limit %d."
-              % (len(pending), args.limit))
-        print("  Refusing to send a burst. Check scripts/subscriber-sends.json;")
-        print("  if that is genuinely correct, re-run with a higher --limit.")
-        return 1
+        # Bound the burst, not the queue.
+        #
+        # This used to return here without sending, which meant the backlog
+        # could only grow: once four posts were unsent nothing was ever sent
+        # again, and by December 2026 it had reached 352 of 695 posts with no
+        # way back. The guard was right to exist -- a lost state file would
+        # otherwise email the whole archive -- but it had no path out of the
+        # state it created.
+        #
+        # So the newest --limit posts are sent and the rest are recorded as
+        # seen without sending. A wiped state file still cannot trigger a mass
+        # send, and the backlog drains instead of compounding. Old posts are
+        # not news: a reader does not want an email about something published
+        # in October.
+        skip = pending[args.limit:]          # pending is newest-first
+        pending = pending[:args.limit]
+        print("  %d unsent post(s); sending the newest %d and recording the "
+              "other %d as seen without sending."
+              % (len(skip) + len(pending), len(pending), len(skip)))
+        if not args.dry_run:
+            save_state(set(state) | {p["slug"] for p in skip})
+            state = load_state()
+        else:
+            for p in skip[:5]:
+                print("    would mark seen: %s" % p.get("slug"))
+            if len(skip) > 5:
+                print("    ... and %d more" % (len(skip) - 5))
 
     key = os.environ.get("BUTTONDOWN_API_KEY", "")
     if not key and not args.dry_run:
