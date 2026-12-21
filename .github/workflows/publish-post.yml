@@ -71,6 +71,16 @@ jobs:
 
           printf '  %s\n' "${FILES[@]}"
           git checkout FETCH_HEAD -- "${FILES[@]}"
+          # A local ref survives reset --hard, unlike FETCH_HEAD after a
+          # second fetch, so the retry can restore these exact bytes.
+          git update-ref refs/publish-src FETCH_HEAD
+
+          # The rebuild step resets hard to origin/main on a rejected push,
+          # which deletes every contributed file. Record them so that step can
+          # restore all of them from the branch -- it used to save posts/ only,
+          # and three articles published with their diagram silently dropped.
+          echo "PUBLISH_FILES=${FILES[*]}" >> "$GITHUB_ENV"
+          echo "PUBLISH_BRANCH=$BRANCH" >> "$GITHUB_ENV"
 
       - name: Confirm the slug resolves to exactly one post
         env:
@@ -169,19 +179,22 @@ jobs:
           git commit -m "Publish ${SLUG}"
 
           # Generated output is never hand-merged. On a rejected push, reset to
-          # the new tip, re-apply only the post files, and rebuild -- a merged
-          # build output matches neither side's source.
+          # the new tip, restore EVERY contributed file from the branch, and
+          # rebuild -- a merged build output matches neither side's source.
+          #
+          # Restoring from the branch rather than a temp copy is what makes
+          # this correct: the earlier version copied posts/ aside and lost each
+          # article's diagram on the first retry, publishing three posts with a
+          # broken image and no error anywhere.
           for attempt in 1 2 3 4 5; do
             if git push origin HEAD:main; then
               echo "pushed on attempt ${attempt}"
               exit 0
             fi
             echo "origin moved; rebuilding on top of it (attempt ${attempt})"
-            SAVE=$(mktemp -d)
-            cp -r posts "$SAVE/"
             git fetch origin main
             git reset --hard origin/main
-            cp -rf "$SAVE/posts/." posts/
+            git checkout refs/publish-src -- $PUBLISH_FILES
             build
             git add posts/ blog/ sitemap.xml robots.txt .github/article-receipts/
             git diff --cached --quiet && { echo "already published by another run"; exit 0; }
