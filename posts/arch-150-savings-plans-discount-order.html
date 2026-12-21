@@ -1,0 +1,379 @@
+---
+title: "AWS Architecture Series #150 — The discount does not go where you think it goes"
+date: '2026-12-21T15:00:00'
+slug: aws-architecture-savings-plans-discount-order
+labels: [AWS, "AWS Architecture Series"]
+verified: '2026-12-21'
+problem: "A Savings Plan is bought as a number - an hourly commitment - and then applied by a cascade that the purchase screen never shows. Savings Plans apply to your usage after the Amazon EC2 Reserved Instances are applied, EC2 Instance Savings Plans are applied before Compute Savings Plans because Compute Savings Plans have broader applicability, and in a consolidated billing family Savings Plans apply first to usage in the account that owns them. Only then does the discount chase the biggest number: your Savings Plans apply to the usage with the highest savings percentage first, and if several usages have the same savings percentage they apply first to the usage with the lowest Savings Plans rate. Any remaining usage is charged at On-Demand rates, and each hour's commitment can only be used within that hour and cannot be carried over. Sharing decides which accounts are even eligible, and it is two-sided: both the account that owns a commitment and the account that receives the discount must have sharing activated. Under restricted sharing, discounts aren't shared outside those accounts, even when the commitment has unused capacity."
+builds: "A reading of commitment discounts as a routing problem rather than a purchase: the documented order in which RIs and the two Savings Plans types apply, the two tie-breaks that decide which usage gets covered inside an hour, why an unused commitment cannot be carried into the next hour, how the three sharing modes change which accounts are eligible, why sharing must be active on both sides of a discount, how a level sharing preference overrides group sharing without being able to extend past a deactivated account, and why neither coverage nor utilisation tells you which account ended up paying list price."
+verified_claims:
+  - claim: "Savings Plans apply to your usage after the Amazon EC2 Reserved Instances (RI) are applied."
+    source: https://docs.aws.amazon.com/savingsplans/latest/userguide/sp-applying.html
+  - claim: "EC2 Instance Savings Plans are applied before Compute Savings Plans because Compute Savings Plans have broader applicability."
+    source: https://docs.aws.amazon.com/savingsplans/latest/userguide/sp-applying.html
+  - claim: "In a consolidated billing family, Savings Plans apply first to usage in the account that owns them."
+    source: https://docs.aws.amazon.com/savingsplans/latest/userguide/sp-applying.html
+  - claim: "Your Savings Plans apply to the usage with the highest savings percentage first."
+    source: https://docs.aws.amazon.com/savingsplans/latest/userguide/sp-applying.html
+  - claim: "If several usages have the same savings percentage, Savings Plans apply first to the usage with the lowest Savings Plans rate."
+    source: https://docs.aws.amazon.com/savingsplans/latest/userguide/sp-applying.html
+  - claim: "Savings Plans continue to apply until no eligible usage remains or the commitment is used up. Any remaining usage is charged at On-Demand rates."
+    source: https://docs.aws.amazon.com/savingsplans/latest/userguide/sp-applying.html
+  - claim: "Each hour's commitment can only be used within that hour and cannot be carried over."
+    source: https://docs.aws.amazon.com/savingsplans/latest/userguide/sp-applying.html
+  - claim: "Savings Plans apply to memory (GB) before compute (vCPU) because it has the lower Savings Plans rate."
+    source: https://docs.aws.amazon.com/savingsplans/latest/userguide/sp-applying.html
+  - claim: "In every sharing mode, commitments apply first to the account that owns them."
+    source: https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/ri-turn-off.html
+  - claim: "Group sharing and level sharing can lower overall savings compared with open sharing, because discounts stay within the accounts you define."
+    source: https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/ri-turn-off.html
+  - claim: "Discounts aren't shared outside those accounts, even when the commitment has unused capacity."
+    source: https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/ri-turn-off.html
+  - claim: "Both the account that owns a commitment and the account that receives the discount must have sharing activated."
+    source: https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/ri-turn-off.html
+  - claim: "To share a Savings Plans discount, the account that owns the Savings Plan must have sharing activated in the Reserved Instance and Savings Plans discount sharing preferences."
+    source: https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/ri-turn-off.html
+  - claim: "Deactivating Reserved Instance and Savings Plans discount sharing can increase your monthly bill."
+    source: https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/ri-turn-off.html
+  - claim: "It can narrow the set of accounts that receive a commitment's discount, but it can't extend the discount to an account whose sharing is deactivated."
+    source: https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/ri-turn-off.html
+  - claim: "A level sharing preference on a commitment overrides the organization's group sharing preference for that commitment."
+    source: https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/ri-turn-off.html
+  - claim: "Within the eligible accounts, discounts apply to the usage with the largest discount rates first."
+    source: https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/ri-turn-off.html
+  - claim: "This mode gives the highest overall discount for the organization."
+    source: https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/ri-turn-off.html
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">AWS Architecture Series &middot; #150 &middot; Cost</div>
+  <h1 class="post-title">The discount does not go where you think it goes</h1>
+  <p class="post-subtitle">A Savings Plan is bought as one number and spent by a five-step cascade, hour by hour, across whichever accounts sharing happens to make eligible. Every step is documented; none of it is on the purchase screen.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Dec 2026</span>
+    <span>AWS Well-Architected &middot; Cost Optimization</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      Commitment discounts are usually discussed as a purchasing decision: how much to commit, for how long,
+      paid how. The harder half is what happens afterwards, every hour, automatically &mdash; which usage the
+      commitment is spent on, in which account, and what is left paying list price. That is a routing
+      problem, it is fully documented, and almost nobody reads it until a bill arrives that does not match
+      the business case.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>Five steps decide which usage gets the discount, and the hour is the unit</strong></div>
+      <div class="challenge-body">
+        <p>
+          The order starts before Savings Plans are considered at all:
+          <em>&ldquo;Savings Plans apply to your usage after the Amazon EC2 Reserved Instances (RI) are
+          applied.&rdquo;</em> Then the narrower plan type goes first &mdash;
+          <em>&ldquo;EC2 Instance Savings Plans are applied before Compute Savings Plans because Compute
+          Savings Plans have broader applicability.&rdquo;</em> &mdash; which is the opposite of the intuition
+          that the flexible instrument should be spent first and the specific one held back.
+        </p>
+        <p>
+          Then account ownership:
+          <em>&ldquo;In a consolidated billing family, Savings Plans apply first to usage in the account that
+          owns them.&rdquo;</em> Then, within whatever accounts are eligible, the discount chases the largest
+          saving rather than the largest spend:
+          <em>&ldquo;Your Savings Plans apply to the usage with the highest savings percentage first.&rdquo;</em>
+          And there is a documented tie-break below that:
+          <em>&ldquo;If several usages have the same savings percentage, Savings Plans apply first to the usage
+          with the lowest Savings Plans rate.&rdquo;</em> AWS's own worked example shows it biting inside one
+          service &mdash;
+          <em>&ldquo;Savings Plans apply to memory (GB) before compute (vCPU) because it has the lower Savings
+          Plans rate.&rdquo;</em>
+        </p>
+        <p>
+          What is left over is not held back:
+          <em>&ldquo;Savings Plans continue to apply until no eligible usage remains or the commitment is used
+          up. Any remaining usage is charged at On-Demand rates.&rdquo;</em> And the accounting unit is the
+          hour, with no bank:
+          <em>&ldquo;Each hour's commitment can only be used within that hour and cannot be carried
+          over.&rdquo;</em>
+        </p>
+        <p>
+          Read as a design, that last sentence is the one with teeth, and the reading is mine rather than
+          AWS's: a commitment sized against average usage will be under-spent in the quiet hours and
+          over-run in the busy ones, and the under-spend is gone rather than offsetting the over-run. An
+          hourly commitment is a floor you pay every hour, not a budget you draw down over a month.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>Sharing is two-sided, and three modes change who is eligible</strong></div>
+      <div class="challenge-body">
+        <p>
+          Every mode starts the same way &mdash;
+          <em>&ldquo;In every sharing mode, commitments apply first to the account that owns
+          them.&rdquo;</em> &mdash; and they differ only in where the remainder goes. Open sharing is both
+          the default and, by AWS's own statement, the best for the total bill:
+          <em>&ldquo;This mode gives the highest overall discount for the organization.&rdquo;</em> Narrowing
+          it has a stated cost:
+          <em>&ldquo;Group sharing and level sharing can lower overall savings compared with open sharing,
+          because discounts stay within the accounts you define.&rdquo;</em>
+        </p>
+        <p>
+          Restricted sharing is where an unused commitment and an unsubsidised bill can coexist on purpose:
+          <em>&ldquo;Discounts aren't shared outside those accounts, even when the commitment has unused
+          capacity.&rdquo;</em> That is not a defect to be debugged. It is the mode doing what it says, and it
+          is the single most likely explanation for a team insisting their account pays list price while the
+          organisation holds plenty of commitment.
+        </p>
+        <p>
+          The requirement that catches people is that sharing is not a property of the receiver alone:
+          <em>&ldquo;Both the account that owns a commitment and the account that receives the discount must
+          have sharing activated.&rdquo;</em> Stated again from the owner's side:
+          <em>&ldquo;To share a Savings Plans discount, the account that owns the Savings Plan must have
+          sharing activated in the Reserved Instance and Savings Plans discount sharing
+          preferences.&rdquo;</em> So deactivating sharing on one account does not merely stop that account
+          receiving discounts &mdash; if that account owns commitments, it stops them reaching anybody else.
+          AWS puts the consequence in a warning:
+          <em>&ldquo;Deactivating Reserved Instance and Savings Plans discount sharing can increase your
+          monthly bill.&rdquo;</em>
+        </p>
+        <p>
+          Precedence between the two narrowing mechanisms is documented in both directions, and the
+          asymmetry is the useful part:
+          <em>&ldquo;A level sharing preference on a commitment overrides the organization's group sharing
+          preference for that commitment.&rdquo;</em> but
+          <em>&ldquo;It can narrow the set of accounts that receive a commitment's discount, but it can't
+          extend the discount to an account whose sharing is deactivated.&rdquo;</em> Level sharing can take
+          eligibility away from an account the organisation allowed; it cannot give eligibility to one the
+          organisation excluded.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>Coverage and utilisation can both look healthy while an account pays list price</strong></div>
+      <div class="challenge-body">
+        <p>
+          This challenge is interpretation rather than quotation, and it is worth separating from the
+          documented mechanics above. Utilisation asks how much of a commitment was spent; coverage asks how
+          much eligible usage was discounted. Both are organisation-level answers by default, and the
+          documented routing is per account and per hour &mdash; so the two metrics can be reassuring about an
+          aggregate that contains an account paying On-Demand for everything it runs.
+        </p>
+        <p>
+          Three documented behaviours produce exactly that shape. Under restricted sharing a commitment can
+          be fully utilised inside its group while an account outside the group pays list price. With sharing
+          deactivated on an owning account, its commitments stop reaching the organisation while still being
+          consumed by the owner's own usage, so utilisation stays high and coverage elsewhere falls. And
+          because the discount goes to the highest savings percentage first, an account whose workload happens
+          to carry a thinner discount can be last in the queue every hour, in a family where the aggregate
+          looks well covered.
+        </p>
+        <p>
+          The practical consequence: an organisation-level coverage figure cannot answer "is anyone paying
+          list price for something we have already committed to?" That question needs the answer broken down
+          by account, and the documented routing order &mdash; RI, then EC2 Instance plans, then Compute
+          plans, then owner account, then highest savings percentage &mdash; is the only thing that explains
+          the breakdown once you have it.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <img src="/blog/assets/diagrams/arch-150-savings-plans-discount-order.svg" alt="Diagram: the documented order in which AWS commitment discounts are applied to an hour of usage, and the sharing rules that decide which accounts are eligible. The cascade runs in five steps. First, Savings Plans apply to your usage after the Amazon EC2 Reserved Instances are applied. Second, EC2 Instance Savings Plans are applied before Compute Savings Plans because Compute Savings Plans have broader applicability. Third, in a consolidated billing family, Savings Plans apply first to usage in the account that owns them. Fourth, your Savings Plans apply to the usage with the highest savings percentage first. Fifth, if several usages have the same savings percentage, Savings Plans apply first to the usage with the lowest Savings Plans rate, which in the AWS worked example means Savings Plans apply to memory in gigabytes before compute in vCPU because it has the lower Savings Plans rate. Savings Plans continue to apply until no eligible usage remains or the commitment is used up, and any remaining usage is charged at On-Demand rates. The accounting unit is the hour, because each hour's commitment can only be used within that hour and cannot be carried over, so an under-spend in a quiet hour does not offset an over-run in a busy one. Sharing decides eligibility. In every sharing mode, commitments apply first to the account that owns them. Organization-wide open sharing is the default and gives the highest overall discount for the organization. Group sharing and level sharing can lower overall savings compared with open sharing, because discounts stay within the accounts you define. Under restricted sharing, discounts aren't shared outside those accounts, even when the commitment has unused capacity. Sharing is two-sided, because both the account that owns a commitment and the account that receives the discount must have sharing activated, and to share a Savings Plans discount the account that owns the Savings Plan must have sharing activated in the Reserved Instance and Savings Plans discount sharing preferences. AWS warns that deactivating Reserved Instance and Savings Plans discount sharing can increase your monthly bill. On precedence, a level sharing preference on a commitment overrides the organization's group sharing preference for that commitment, but it can narrow the set of accounts that receive a commitment's discount and it can't extend the discount to an account whose sharing is deactivated. Within the eligible accounts, discounts apply to the usage with the largest discount rates first. The architectural consequence, which is interpretation rather than documentation, is that organisation-level coverage and utilisation figures can both look healthy while one account pays On-Demand rates for all of its usage, because the routing is per account and per hour while the metrics are aggregates.">
+
+    <p>
+      One sentence from the billing guide is worth holding beside the Savings Plans page, because it states
+      the same rule in the vocabulary a cost review actually uses:
+      <em>&ldquo;Within the eligible accounts, discounts apply to the usage with the largest discount rates
+      first.&rdquo;</em> Eligibility is decided by sharing; priority within it is decided by discount size.
+      Those are two independent controls, and a cost conversation that conflates them will keep producing
+      answers that do not reconcile.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+
+    <h3>Spending the narrow instrument first is the right default</h3>
+    <p>
+      Applying RIs before Savings Plans, and EC2 Instance plans before Compute plans, means the least
+      flexible commitment is consumed while usage that matches it still exists, leaving the broadest
+      instrument to absorb whatever is left. The alternative &mdash; spending the flexible plan first &mdash;
+      would routinely strand the specific one. The ordering is stated plainly rather than inferred, which is
+      what makes it checkable against a bill.
+    </p>
+
+    <h3>Chasing the highest savings percentage maximises the bill reduction, not the coverage</h3>
+    <p>
+      Applying commitment to the steepest discount first produces the largest total reduction for a given
+      hourly commitment. It also means coverage is distributed by discount depth rather than evenly, so a
+      workload with a modest discount can sit uncovered beside a well-covered one. That is the objective
+      working as designed, and it is why per-account coverage reads unevenly even in a healthy organisation.
+    </p>
+
+    <h3>Making sharing two-sided prevents a one-sided surprise</h3>
+    <p>
+      Requiring both owner and receiver to have sharing activated means no account can be made to subsidise
+      another without its own setting permitting it, and no account can quietly harvest discounts from a
+      family it has opted out of. The cost is a configuration where turning one account off has effects in
+      two directions, which is why AWS attaches a warning rather than leaving it to be discovered.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+
+    <h3>The documented order, in one place</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Step</th><th>What applies</th><th>Why it matters</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>1</td>
+            <td>EC2 Reserved Instances</td>
+            <td>Savings Plans only see what RIs did not cover</td>
+          </tr>
+          <tr>
+            <td>2</td>
+            <td>EC2 Instance Savings Plans</td>
+            <td>The narrower plan is spent before the broader one</td>
+          </tr>
+          <tr>
+            <td>3</td>
+            <td>Compute Savings Plans</td>
+            <td>Broader applicability, so it absorbs the remainder</td>
+          </tr>
+          <tr>
+            <td>4</td>
+            <td>The owning account's usage</td>
+            <td>Before any sharing, in every mode</td>
+          </tr>
+          <tr>
+            <td>5</td>
+            <td>Highest savings percentage, then lowest Savings Plans rate</td>
+            <td>Priority follows discount depth, not spend</td>
+          </tr>
+          <tr>
+            <td>&mdash;</td>
+            <td>Everything left</td>
+            <td>Charged at On-Demand rates, that hour, with no carry-over</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Sizing an hourly commitment</td>
+            <td>Size against the hourly floor, not the monthly average</td>
+            <td>Each hour's commitment cannot be carried over</td>
+          </tr>
+          <tr>
+            <td>Holding an EC2 Instance plan "in reserve"</td>
+            <td>Do not &mdash; it is spent before the Compute plan regardless</td>
+            <td>The narrower type applies first by design</td>
+          </tr>
+          <tr>
+            <td>Deactivating sharing on an account</td>
+            <td>Check whether that account owns commitments first</td>
+            <td>Its commitments then reach nobody else, and the bill can rise</td>
+          </tr>
+          <tr>
+            <td>Ring-fencing a commitment for a team</td>
+            <td>Use restricted sharing knowingly, and expect unused capacity to stay unused</td>
+            <td>Discounts are not shared outside the defined accounts even with capacity spare</td>
+          </tr>
+          <tr>
+            <td>Combining level and group sharing</td>
+            <td>Read level sharing as a narrowing override only</td>
+            <td>It cannot extend a discount to an account whose sharing is deactivated</td>
+          </tr>
+          <tr>
+            <td>Investigating "we pay list price"</td>
+            <td>Check sharing mode and ownership before buying more commitment</td>
+            <td>Restricted sharing and a deactivated owner both produce it without any shortfall</td>
+          </tr>
+          <tr>
+            <td>Reporting coverage to a finance team</td>
+            <td>Break it down per account, per hour</td>
+            <td>The aggregate can hide an account paying On-Demand for everything</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running</h3>
+    <ul>
+      <li>
+        Which accounts own commitments, against which accounts have sharing deactivated &mdash; the overlap
+        is commitment that cannot reach the organisation.
+      </li>
+      <li>
+        Every commitment carrying a level sharing preference, because it overrides the organisation's group
+        setting for that commitment and nothing at organisation level will say so.
+      </li>
+      <li>
+        Hourly utilisation rather than monthly, for commitments sized against an average.
+      </li>
+      <li>
+        Per-account coverage for the accounts whose workloads carry the thinnest discount percentages, which
+        are last in the queue every hour.
+      </li>
+      <li>
+        Any restricted-mode commitment with persistent unused capacity beside an uncovered account outside
+        its group.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Commitment discounts are sold as a financial product and operate as a scheduler. Every hour, something
+      decides which of your instances, containers and functions get the discounted rate, in which account, and
+      the rules it follows are published in two pages that a purchase decision rarely touches.
+    </p>
+    <p>
+      Nothing here is a trap. The order is stated, the tie-break is stated, the hour boundary is stated, and
+      the sharing modes carry their own warnings about what they cost. What makes it worth a post is that the
+      vocabulary of the purchase &mdash; commitment, term, payment option &mdash; contains none of it, so the
+      mechanism that determines whether the purchase works is learned afterwards, usually from a discrepancy.
+    </p>
+    <p>
+      The finding I would act on is the two-sided sharing rule, because it is the one that turns a
+      well-intentioned governance change into a larger bill. Deactivating sharing on an account looks like
+      ring-fencing that account. If that account also owns commitments, it ring-fences them too &mdash; and
+      the organisation keeps paying for a discount that can now only reach one place.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Networking &mdash; VPC endpoint policies and private DNS: what an endpoint policy can and cannot restrict, why enabling private DNS changes resolution for the whole VPC rather than for the subnet you associated, and the failure that looks like a permissions error and is a routing one.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/savingsplans/latest/userguide/sp-applying.html" target="_blank" rel="noopener">Understanding how Savings Plans apply to your usage &#8212; that Savings Plans apply after EC2 Reserved Instances, that EC2 Instance Savings Plans apply before Compute Savings Plans, that plans apply first to the owning account in a consolidated billing family, the highest-savings-percentage ordering and the lowest-rate tie-break with the memory-before-vCPU worked example, that remaining usage is charged at On-Demand rates, and that each hour's commitment cannot be carried over</a></li>
+      <li><a href="https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/ri-turn-off.html" target="_blank" rel="noopener">Reserved Instances and Savings Plans discount sharing &#8212; the three sharing modes and that open sharing gives the highest overall discount, that group and level sharing can lower overall savings, that restricted sharing withholds discounts outside the defined accounts even with unused capacity, the requirement for sharing to be active on both the owning and receiving account, the warning that deactivating sharing can increase the monthly bill, and that a level sharing preference overrides group sharing but cannot extend a discount to an account whose sharing is deactivated</a></li>
+    </ul>
+  </div>
+
+</div>
