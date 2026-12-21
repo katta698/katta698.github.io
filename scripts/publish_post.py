@@ -19,8 +19,10 @@ import glob
 import io
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
 WORKFLOW = "publish-post.yml"
 ALLOWED = ("posts/", "blog/assets/diagrams/", "blog/assets/img/")
@@ -101,19 +103,36 @@ def main():
         return 0
 
     run("git", "fetch", "origin", "main")
+    # No stash. The stash stack is shared by every worktree on this .git, so a
+    # push here and a pop there can take each other's entry -- five windows
+    # publish from this repo. Copy the bytes aside instead; it cannot interleave.
+    stage = tempfile.mkdtemp(prefix="publish_post_")
+    for f in files:
+        dest = os.path.join(stage, f.replace("/", os.sep))
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copy2(f, dest)
+
     current = run("git", "rev-parse", "--abbrev-ref", "HEAD")
-    run("git", "stash", "push", "--include-untracked", "--quiet",
-        "-m", "publish_post %s" % args.slug, "--", *files)
     try:
         run("git", "checkout", "-B", branch, "origin/main", "--quiet")
-        run("git", "stash", "pop", "--quiet")
+        for f in files:
+            src = os.path.join(stage, f.replace("/", os.sep))
+            os.makedirs(os.path.dirname(f) or ".", exist_ok=True)
+            shutil.copy2(src, f)
         run("git", "add", "--", *files)
         run("git", "commit", "--quiet", "-m", "Add %s" % args.slug)
         run("git", "push", "--force-with-lease", "--quiet", "origin",
             "%s:%s" % (branch, branch))
     finally:
-        # Always put the agent back where it started, even on failure.
+        # Always put the agent back where it started, even on failure, and
+        # leave its files exactly where they were.
         run("git", "checkout", current, "--quiet", check=False)
+        for f in files:
+            src = os.path.join(stage, f.replace("/", os.sep))
+            if os.path.isfile(src):
+                os.makedirs(os.path.dirname(f) or ".", exist_ok=True)
+                shutil.copy2(src, f)
+        shutil.rmtree(stage, ignore_errors=True)
 
     print("\n  pushed %s" % branch)
     run("gh", "workflow", "run", WORKFLOW,
