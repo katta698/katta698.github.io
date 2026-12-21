@@ -1,0 +1,690 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>GCP Architecture Series #128 — Autohealing and Health Checks | Jayanth Katta Blog</title>
+<meta name="description" content="Autohealing repairs an unhealthy VM by deleting it and building a new one, on the authority of a health check you wrote. That makes the health check a destructive instrument, and Google says so plainly: a check that is too aggressive will mistake busy instances for failed ones and restart them, reducing the availability it was added to improve. The sharpest version of the failure is not even a tuning error — a firewall rule that blocks the probes marks a perfectly healthy fleet as unhealthy and starts recreating it."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="Autohealing and Health Checks"/>
+<meta property="og:description" content="Autohealing repairs an unhealthy VM by deleting it and building a new one, on the authority of a health check you wrote. That makes the health check a destructive instrument, and Google says so plainly: a check that is too aggressive will mistake busy instances for failed ones and restart them, reducing the availability it was added to improve. The sharpest version of the failure is not even a tuning error — a firewall rule that blocks the probes marks a perfectly healthy fleet as unhealthy and starts recreating it."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/gcp-architecture-autohealing-and-health-checks/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="Autohealing and Health Checks"/>
+<meta name="twitter:description" content="Autohealing repairs an unhealthy VM by deleting it and building a new one, on the authority of a health check you wrote. That makes the health check a destructive instrument, and Google says so plainly: a check that is too aggressive will mistake busy instances for failed ones and restart them, reducing the availability it was added to improve. The sharpest version of the failure is not even a tuning error — a firewall rule that blocks the probes marks a perfectly healthy fleet as unhealthy and starts recreating it."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/gcp-architecture-autohealing-and-health-checks/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/brand-mark-96.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=7bb683fb"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=38d103c8" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=38d103c8">
+<script src="/blog/assets/site-footer.js?v=38d103c8" data-site-footer defer></script>
+<script type="application/ld+json" id="blog-schema">{"@context":"https://schema.org","@graph":[{"@type":"BlogPosting","headline":"GCP Architecture Series #128 — Autohealing and Health Checks","url":"https://jayanthkatta.com/blog/gcp-architecture-autohealing-and-health-checks/","mainEntityOfPage":"https://jayanthkatta.com/blog/gcp-architecture-autohealing-and-health-checks/","datePublished":"2026-12-20","author":{"@type":"Person","name":"Jayanth Katta","url":"https://jayanthkatta.com/"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://jayanthkatta.com/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://jayanthkatta.com/blog/"},{"@type":"ListItem","position":3,"name":"GCP Architecture Series #128 — Autohealing and Health Checks","item":"https://jayanthkatta.com/blog/gcp-architecture-autohealing-and-health-checks/"}]}]}</script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>GCP Architecture Series #128 — Autohealing and Health Checks…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">GCP</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">GCP Architecture Series</span></div>
+      <h1>GCP Architecture Series #128 — Autohealing and Health Checks</h1>
+      <p class="post-description">Autohealing repairs an unhealthy VM by deleting it and building a new one, on the authority of a health check you wrote. That makes the health check a destructive instrument, and Google says so plainly: a check that is too aggressive will mistake busy instances for failed ones and restart them, reducing the availability it was added to improve. The sharpest version of the failure is not even a tuning error — a firewall rule that blocks the probes marks a perfectly healthy fleet as unhealthy and starts recreating it.</p>
+      <div class="post-info">
+        <span>Dec 20, 2026</span>
+        <span class="post-info-dot"></span>
+        <span>14 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 20 December 2026.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="gcp-architecture-autohealing-and-health-checks" data-topics="GCP,Architecture,GCP Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official Google Cloud Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      #127 established that a MIG keeps a target size. This is the mechanism that decides a particular machine no longer counts towards it. <em>A MIG keeps your application up and available by proactively maintaining the number of running VMs in the group</em>, and it does that in two distinct ways that are worth separating before anything else.
+    </p>
+    <p>
+      The first is unconditional and needs no configuration: <em>if a VM fails or is deleted by an action not initiated by the MIG, then the MIG automatically repairs the failed VM.</em> The second is the one you opt into, and the one this post is really about: <em>an optional way to further improve high availability by repairing unhealthy VMs. If you configure an application-based health check and your application fails the health check, then the MIG marks that VM as unhealthy and repairs it. Repairing a VM based on an application health check is also called autohealing.</em>
+    </p>
+    <p>
+      Note the asymmetry. The first kind reacts to a machine that is already gone. The second decides, on evidence you supplied, that a running machine should be destroyed.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">1</div>
+        <strong>"The whole group started recreating itself and every instance was fine"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>
+          Check the firewall before you check the application. <em>Caution: If health check probes are blocked by firewall rules, they mark your VMs as UNHEALTHY because they cannot connect to the app. This can prompt automatic recreation of VMs that may be healthy.</em>
+        </p>
+        <p>
+          A blocked probe is indistinguishable, from the MIG's point of view, from an application that has stopped answering. The remedy is specific: <em>health check probes come from addresses in the ranges 130.211.0.0/22 and 35.191.0.0/16, so make sure your network firewall rules allow the health check to connect.</em>
+        </p>
+        <span class="fix-label">Correct approach</span>
+        <p>
+          Treat the probe ranges as a dependency of autohealing, not of the load balancer, and test them separately. A firewall change made for an unrelated reason is a change to your autohealing policy, whether anyone meant it that way or not.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">2</div>
+        <strong>"Instances get killed during traffic spikes, which is when we need them"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>
+          That is the documented consequence of an aggressive check, and Google names the irony directly: <em>health checks used for autohealing should be conservative so they don't preemptively delete and recreate your instances. When an autohealer health check is too aggressive, the autohealer might mistake busy instances for failed instances and unnecessarily restart them, reducing availability.</em>
+        </p>
+        <p>
+          The root cause is usually that one health check is doing two jobs. <em>Tip: Use separate health checks for load balancing and for autohealing. Health checks for load balancing detect unresponsive VMs and direct traffic away from them. Health checks for autohealing detect unhealthy VMs and proactively recreate those VMs, so this health check should be more conservative than a load balancing health check.</em>
+        </p>
+        <span class="fix-label">Correct approach</span>
+        <p>
+          Two checks, two sensitivities. Steering traffic away from a slow instance is cheap and reversible; destroying it is neither. The load balancer's check can be twitchy. The autohealer's must not be.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header">
+        <div class="num">3</div>
+        <strong>"Every new instance gets killed before it finishes booting"</strong>
+      </div>
+      <div class="challenge-body">
+        <p>
+          The initial delay is too short for your actual startup. <em>Each MIG has an autohealing policy in which you can configure a health check and also set an initial delay. The initial delay is the time that a new VM takes to initialize and run its startup script.</em>
+        </p>
+        <p>
+          During that window the group deliberately looks away: <em>during a VM's initial delay period, the MIG ignores unsuccessful health checks because the VM might be in the startup process. This approach prevents the MIG from prematurely recreating a VM.</em> Set it shorter than real boot time and you have built a loop that can never terminate &mdash; every replacement is killed at the same point in its startup as the one before.
+        </p>
+        <span class="fix-label">Correct approach</span>
+        <p>
+          Measure a cold boot to first healthy response and set the delay above it with margin. And know where the clock starts, because it is not instance creation: <em>the initial delay timer starts when the MIG changes the VM's currentAction field to VERIFYING.</em>
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <p>
+      Two repairs, two brakes, one timer, and a template choice that surprises people.
+    </p>
+
+    <figure class="screenshot">
+      <img src="/blog/assets/diagrams/gcp-128-autohealing-and-health-checks.svg" alt="Diagram: autohealing and health checks in Compute Engine managed instance groups; a group maintains the number of running virtual machines through two kinds of repair, the first always on, where a machine that fails or is deleted by an action the group did not initiate is automatically recreated, covering Spot preemption, maintenance events without live migration, and even a manual stop command, though not the group's own actions such as an autoscaler deleting a machine, and the second optional, called autohealing, where an application-based health check failure causes the group to mark a machine unhealthy and repair it; the central catch is that autohealing can reduce the availability it exists to provide, because a health check that is too aggressive lets the autohealer mistake busy instances for failed ones and restart them unnecessarily, and the sharpest version is not a tuning error at all but a firewall rule, since probes blocked by firewall rules mark machines unhealthy for being unreachable and can prompt automatic recreation of machines that are perfectly healthy, so the probe source ranges must be allowed explicitly or the fleet rebuilds itself in a loop while every instance in it is fine; two brakes limit the damage, a floor whereby the group never concurrently autoheals all of its machines, written explicitly to survive an incorrect health check or a misconfigured firewall rule, and a rate limit of at most thirty percent of the instances in each zone rounded up at any one time, illustrated by ten machines with four failing repairing at most three and a zone holding three repairing at most one, although the floor has an exception that removes it precisely where it matters most, because a zonal group with only one machine or a regional group with only one machine per zone will autoheal those machines, leaving small groups unprotected, while persistent failure backs off to a maximum of about sixty minutes between retries; the initial delay prevents a boot becoming a death spiral, being the time a new machine takes to initialize and run its startup script, timed from when the group sets the machine's current action field to verifying, during which unsuccessful health checks are ignored so the group does not prematurely recreate a machine, meaning a delay set shorter than the real boot time kills every new machine mid-startup indefinitely; a repaired machine returns on the original template rather than the current one, illustrated by Google's own example of a machine built from one template being rebuilt from that same template even after the group was updated to another in opportunistic mode, so repair preserves the old configuration unless update on repair is enabled, which also lets a group using instance flexibility fall back across machine types and log a zone resource pool exhausted error when the original type is unavailable; and on tuning, the unhealthy threshold should exceed one and ideally be three or more to survive packet loss, a healthy threshold of two suffices for most applications, the timeout should be five times or more the expected response time and no greater than the check interval, the check interval should sit between one second and twice the timeout, separate health checks should be used for load balancing and autohealing because one steers traffic away while the other destroys the machine, a single check covers at most fifty groups, and health state change logging is billed by volume unless disabled" />
+      <figcaption>What triggers a repair, what limits it, and what the replacement is built from.</figcaption>
+    </figure>
+
+    <h3>What counts as a failure</h3>
+    <p>
+      The unconditional repair covers more ground than "the hardware died", and two of its triggers connect directly to earlier posts. <em>Preemption of a Spot VM. Infrastructure maintenance events when the VM instance is not set to live migrate.</em> So #120's GPU instances &mdash; which cannot live migrate and must stop for maintenance &mdash; are repaired by the group every time that happens.
+    </p>
+    <p>
+      More surprising is that your own hands count: <em>for example, stopping a VM in the group using the instances.stop method or the gcloud compute instances stop command triggers repairing.</em> Stop a group member to debug it and the group recreates it. The distinction is intent, not mechanism: <em>if the MIG intentionally stops a VM &mdash; for example, when an autoscaler deletes a VM &mdash; then the MIG doesn't repair that VM.</em>
+    </p>
+    <p>
+      Which produces a general operating rule, stated as a note: <em>to make sure that the MIG doesn't revert your configuration changes, you must manage the MIG by using the instance groups console page</em> rather than acting on member instances directly. A MIG is not a list of VMs you may edit. It is a controller whose instructions you edit.
+    </p>
+
+    <h3>Two brakes, and the size at which one disappears</h3>
+    <p>
+      Google clearly anticipated the failure this post opens with, because there is a floor written specifically for it: <em>to make sure that the MIG keeps running a subset of its VMs, the group never concurrently autoheals all of its VMs.</em> The reasoning is listed, and it is exactly the list of things that go wrong: <em>this approach helps to prevent issues such as an incorrect health check triggering unnecessary repairs, a misconfigured firewall rule preventing a health check from probing the VM, or network connectivity or infrastructure issues that cause a healthy VM to be wrongly identified as unhealthy.</em>
+    </p>
+    <p>
+      That is a well-designed guard rail. It also has an exception that removes it precisely where the blast radius is proportionally largest: <em>however, if a zonal MIG has only one VM, or a regional MIG has only one VM per zone, a MIG autoheals these VMs when they become unhealthy.</em>
+    </p>
+    <p>
+      A group of one has no subset to keep running, so the floor cannot apply &mdash; which is logical, and means the protection is absent from exactly the small groups that a misconfigured check will take down entirely. If you are testing an autohealing policy, test it on a group large enough for the guard rail to engage, or you will be testing the unprotected path.
+    </p>
+    <p>
+      The second brake is a rate limit. <em>Maximum concurrent repairs: When instances in a MIG fail health checks, the MIG attempts to autoheal a maximum of 30% of the instances in each zone (rounded up) at any given time.</em> With worked numbers: <em>if a zonal MIG has 10 VMs and 4 of them fail health checks, then the MIG attempts to repair at most 3 VMs (30% of 10 VMs)</em>, and for the regional case, <em>if you have 3 instances in a zone, then the MIG can repair at most 1 instance in that zone.</em>
+    </p>
+    <p>
+      Read that from both directions. It protects you from a stampede; it also means a genuine widespread failure heals slowly by design. If half a zone is actually broken, the group will fix it in tranches, not at once.
+    </p>
+    <p>
+      And repeated failure is throttled rather than retried hard: <em>delay between subsequent repair attempts: If an instance repeatedly fails the health check after being autohealed, then the MIG gradually increases the time between subsequent repair attempts. This delay can extend to a maximum of about 60 minutes between retries.</em> So the boot-loop scenario from the third challenge does not spin at full speed forever &mdash; it settles into roughly hourly attempts, which is slow enough to be easy to miss.
+    </p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <p>
+      This is the detail most likely to cause confusion in a half-updated group, and it follows directly from #126. <em>By default, during a repair, a MIG recreates a VM using the original instance template that was used to create the VM.</em>
+    </p>
+    <p>
+      Google's example removes any ambiguity: <em>if a VM was created using instance-template-a and then you update the MIG to use instance-template-b in OPPORTUNISTIC mode, the MIG still uses instance-template-a to recreate the VM.</em> Repair is restoration, not advancement. An instance that dies mid-rollout comes back as what it was, not as what the group is moving towards.
+    </p>
+    <p>
+      That is defensible &mdash; a repair should not smuggle in a configuration change nobody asked for &mdash; and it is changeable: <em>if you want your MIG to use the latest instance template and per-instance configurations during VM repair, you can configure the group to apply configuration updates during repairs by enabling update on repair.</em>
+    </p>
+    <p>
+      There is a second reason to want that setting, which matters for anything on constrained hardware: with update on repair enabled, a group using instance flexibility can look across alternative machine types while still trying the original. And the failure is observable rather than silent &mdash; <em>during this repair process, if the original machine type is unavailable, Compute Engine logs a ZONE_RESOURCE_POOL_EXHAUSTED stockout error in Cloud Logging.</em> For a GPU or accelerator group from #120, that log line is the difference between "the group is slow to heal" and "the group cannot get the hardware".
+    </p>
+
+    <h3>The parameters, in Google's numbers</h3>
+    <p>
+      The guidance here is unusually prescriptive, which is welcome on a destructive control. <em>unhealthy-threshold. Should be more than 1. Ideally, set this value to 3 or more. This protects against rare failures like a network packet loss.</em> Against the other direction, less caution is needed: <em>healthy-threshold. A value of 2 is sufficient for most apps.</em>
+    </p>
+    <p>
+      The two timing values are given as a relationship rather than absolutes. <em>timeout. Set this time value to a generous amount (five times or more than the expected response time). The timeout must be less than or equal to the check-interval.</em> And <em>check-interval. This value should be between 1 second and two times the timeout (not too long nor too short). When a value is too long, a failed instance is not caught soon enough.</em>
+    </p>
+    <p>
+      Taken together those pin the design: start from your measured response time, multiply by five or more for the timeout, then set the interval between the timeout and twice it. The asymmetry between the thresholds is the important part &mdash; slow to condemn, quick to forgive, because the cost of a false positive is a destroyed machine and the cost of a false negative is a few more seconds of bad responses.
+    </p>
+    <p>
+      Two practical limits to note. Checks are shareable but not unboundedly: <em>you can apply a single health check to a maximum of 50 MIGs. If you have more than 50 groups, create multiple health checks.</em> And scope is a choice like everything else in this phase: <em>you can create either a regional or a global health check for autohealing in MIGs.</em>
+    </p>
+    <p>
+      Finally, a cost note that is easy to trip over at fleet scale, since it is on by default: <em>whenever a VM's health state changes, by default Compute Engine writes a log entry in Cloud Logging. Cloud Logging provides a free allotment per month after which logging is priced by data volume. To avoid costs, you can disable the health state change logs.</em> A flapping health check therefore bills you twice &mdash; once in churned instances, once in log volume.
+    </p>
+    <p>
+      One more option worth knowing, because it separates observation from action: <em>you can also turn off autohealing in a MIG so that you can use a health check without triggering the repairs for unhealthy VMs.</em> That is the honest way to introduce a new check &mdash; run it blind, watch what it would have killed, then arm it.
+    </p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>Situation</th>
+            <th>Decision</th>
+            <th>Because</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Introducing a new autohealing check</strong></td>
+            <td><strong>Run it with autohealing off first</strong></td>
+            <td><strong>A health check can delete machines; watch what it would have killed.</strong></td>
+          </tr>
+          <tr>
+            <td>Whole group recreating itself</td>
+            <td>Check the firewall before the application</td>
+            <td>Blocked probes mark healthy VMs unhealthy and trigger recreation.</td>
+          </tr>
+          <tr>
+            <td>Any autohealing setup</td>
+            <td>Allow 130.211.0.0/22 and 35.191.0.0/16</td>
+            <td>Probes originate from those ranges.</td>
+          </tr>
+          <tr>
+            <td>One check serving the LB and the autohealer</td>
+            <td>Split them</td>
+            <td>Google recommends the autohealing one be more conservative.</td>
+          </tr>
+          <tr>
+            <td>Setting unhealthy-threshold</td>
+            <td>3 or more, never 1</td>
+            <td>Protects against packet loss and transient blips.</td>
+          </tr>
+          <tr>
+            <td>Setting healthy-threshold</td>
+            <td>2 is enough</td>
+            <td>Stated as sufficient for most apps.</td>
+          </tr>
+          <tr>
+            <td>Setting timeout</td>
+            <td>Five times expected response, at most the interval</td>
+            <td>The documented relationship.</td>
+          </tr>
+          <tr>
+            <td>Setting check-interval</td>
+            <td>Between 1 second and twice the timeout</td>
+            <td>Too long misses failures, too short loads the network.</td>
+          </tr>
+          <tr>
+            <td>New instances dying during boot</td>
+            <td>Raise the initial delay above measured cold boot</td>
+            <td>Checks are ignored only during that window.</td>
+          </tr>
+          <tr>
+            <td>Testing an autohealing policy</td>
+            <td>Test on a group larger than one per zone</td>
+            <td>The never-heal-all floor does not apply at size one.</td>
+          </tr>
+          <tr>
+            <td>Single-VM group needing health repair</td>
+            <td>Accept that it can be fully recreated</td>
+            <td>The protection is explicitly waived there.</td>
+          </tr>
+          <tr>
+            <td>Widespread genuine failure</td>
+            <td>Expect healing in tranches</td>
+            <td>At most 30% of a zone is repaired at a time.</td>
+          </tr>
+          <tr>
+            <td>An instance failing repeatedly</td>
+            <td>Look for hourly retries, not a tight loop</td>
+            <td>Backoff extends to about 60 minutes.</td>
+          </tr>
+          <tr>
+            <td>Debugging a group member</td>
+            <td>Do not stop it directly</td>
+            <td>A manual stop triggers repair.</td>
+          </tr>
+          <tr>
+            <td>Repair during a rollout</td>
+            <td>Expect the original template back</td>
+            <td>Repair uses the template the VM was created from.</td>
+          </tr>
+          <tr>
+            <td>Wanting repairs to adopt the current template</td>
+            <td>Enable update on repair</td>
+            <td>That is the documented switch.</td>
+          </tr>
+          <tr>
+            <td>Accelerator or scarce-hardware group</td>
+            <td>Alert on ZONE_RESOURCE_POOL_EXHAUSTED</td>
+            <td>It distinguishes slow healing from unobtainable hardware.</td>
+          </tr>
+          <tr>
+            <td>More than 50 groups on one check</td>
+            <td>Create more checks</td>
+            <td>50 MIGs per health check is the limit.</td>
+          </tr>
+          <tr>
+            <td>Large fleet, flapping checks</td>
+            <td>Consider disabling health state logs</td>
+            <td>They are on by default and billed by volume.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The one to look at today</h3>
+    <p>
+      For every MIG with an autohealing policy, check two values against reality: the initial delay against a measured cold boot to first healthy response, and the unhealthy threshold against one. If the delay is a guess and the threshold is 1, you have a group that will destroy instances for a single dropped packet and kill their replacements mid-boot. Then confirm that the probe ranges are allowed by a firewall rule you can point at &mdash; because that rule is load-bearing for autohealing, and nothing about its name will say so.
+    </p>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Autohealing is the first thing in this phase that acts destructively on your behalf. Everything before it provisioned, attached, replicated or counted; this deletes running machines because a probe came back wrong three times.
+    </p>
+    <p>
+      What is striking is how much of the documentation is defensive engineering rather than feature description. A floor so the group never heals everything at once. A 30% cap per zone. An escalating backoff to about an hour. An initial delay that makes the group look away during boot. A tip to keep this check separate from the load balancer's. Those are five independent mechanisms, and every one exists because the feature's natural failure mode is to work exactly as designed on bad input.
+    </p>
+    <p>
+      The lesson I take is that the health check, not the policy, is the thing to review. The policy is a few fields. The check is a claim about what "working" means for your application, enforced by deletion.
+    </p>
+
+    <div class="callout">
+      <strong>Next in this series</strong>
+      <p>#129 takes the other signal-driven mechanism: autoscaling, and what its signals actually measure.</p>
+    </div>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official Google Cloud Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official Google Cloud Reference</h2>
+    <ul>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/about-repair" target="_blank" rel="noopener">About repairing VMs for high availability</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/autohealing-instances-in-migs" target="_blank" rel="noopener">Set up an application-based health check and autohealing</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/update-on-repair" target="_blank" rel="noopener">Apply configuration updates during repairs</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/monitoring-managed-instance-health-state-changes" target="_blank" rel="noopener">Monitor VM health state changes</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/tutorials/high-availability-autohealing" target="_blank" rel="noopener">Using autohealing for highly available apps</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/reference/rest/v1/healthChecks" target="_blank" rel="noopener">healthChecks REST reference</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups" target="_blank" rel="noopener">Instance groups</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/regional-migs" target="_blank" rel="noopener">About regional MIGs</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-templates" target="_blank" rel="noopener">Instance templates</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/rolling-out-updates-to-managed-instance-groups" target="_blank" rel="noopener">Updating MIGs</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/autoscaler" target="_blank" rel="noopener">Autoscaling groups of instances</a></li>
+      <li><a href="https://docs.cloud.google.com/logging/docs/routing/overview" target="_blank" rel="noopener">Cloud Logging routing overview</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">GCP</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">GCP Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/aws-weekly-intelligence-14-18-december-2026/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">AWS Weekly Intelligence #20 - 14-18 December 2026</span></a><a href="/blog/azure-architecture-dedicated-hosts-and-isolated-vms/" class="post-nav-link next"><span class="post-nav-dir">Next →</span><span class="post-nav-title">Azure Architecture Series #128 — Dedicated Hosts and Isolated VMs</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/gcp-architecture-autohealing-and-health-checks/';
+      this.page.identifier = 'gcp-architecture-autohealing-and-health-checks';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=38d103c8"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>
