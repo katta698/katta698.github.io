@@ -12,8 +12,7 @@
  * /blog/-scoped app would eject the reader to the browser on the second link.
  *
  * Caching strategy, by request type:
- *   navigations  network-first  a live fix to any page takes effect on the
- *                               next load, exactly as it does without a SW
+ *   navigations  network-first for live pages and posts, cached elsewhere
  *   css / js     stale-while-revalidate
  *   images/svg   cache-first, refreshed in the background
  *   everything   network-first (posts.json, stats.json, rss.xml — freshness
@@ -94,21 +93,8 @@ function isAsset(pathname) {
   return /\.(css|js)$/.test(pathname);
 }
 
-// Pages that must never be served stale: their content IS the data.
-// /connect/ is here for the same reason the other two are, and because of
-// how it is used: it is the card handed to someone at a conference, and the
-// one page whose owner reloads it to check a change landed.
-//
-// Cache-first made that impossible rather than merely slow. A navigation
-// paints the previous visit's copy and fetches the new one for NEXT time, so
-// reloading the page you just deployed shows the old one every time, until
-// you load it twice. Reported as "why can't I refresh connect page in
-// phone", after four separate changes each looked like they had not shipped.
-//
-// It also carries a countdown -- "39 days to AWS re:Invent" -- which a
-// day-old copy gets wrong, not late.
-const LIVE_DATA = ['/intelligence/status/', '/intelligence/whats-new/',
-                   '/connect/'];
+// Revalidate current figures on the first online visit. Keep offline fallback.
+const LIVE_DATA = ['/intelligence/', '/data/', '/connect/'];
 
 // A post page: /blog/<slug>/ and nothing deeper or shallower. NOT /blog/
 // itself and NOT /blog/page/2/ -- those are the index, the 610KB page this
@@ -247,25 +233,9 @@ self.addEventListener('fetch', function (event) {
   }
 
   if (request.mode === 'navigate') {
-    /* Serve the page we already have, then refresh it for next time.
-     *
-     * Every navigation used to wait for the whole HTML document over the
-     * network before painting anything. On a phone that is 150ms of latency
-     * plus the transfer -- the blog index is 610KB -- so moving between pages
-     * took seconds even though the browser already had the page. Reported as
-     * "navigating between pages is not seamless", twice.
-     *
-     * The cost is honest and worth stating: a returning reader sees the copy
-     * from their last visit, and the fresh one arrives a moment later for the
-     * visit after that. For writing, that is fine.
-     *
-     * It is NOT fine for the two pages whose entire claim is that their
-     * numbers are current. Live status has incidents rendered into the HTML,
-     * and What's New has this week's announcements; serving either from
-     * yesterday's cache would make the site quietly wrong in exactly the way
-     * the rest of it argues against. Those two keep waiting for the network.
-     */
-    if (LIVE_DATA.some(function (p) { return url.pathname.indexOf(p) === 0; }) ||
+    // Keep the large blog index fast while checking live pages on every visit.
+    if (url.pathname === '/' || url.pathname === '/index.html' ||
+        LIVE_DATA.some(function (p) { return url.pathname.startsWith(p) || url.pathname === p.slice(0, -1); }) ||
         POST_PAGE.test(url.pathname)) {
       event.respondWith(networkFirst(request, true));
     } else {
@@ -281,5 +251,6 @@ self.addEventListener('fetch', function (event) {
     event.respondWith(cacheFirst(request));
     return;
   }
-  event.respondWith(networkFirst(request));
+  // Fetch current same-origin JSON even when the browser HTTP cache is warm.
+  event.respondWith(networkFirst(request, url.pathname.endsWith('.json')));
 });
