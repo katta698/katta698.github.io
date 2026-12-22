@@ -38,8 +38,15 @@ def verify(root=ROOT):
     cards = [row['slug'] for row in json.loads((root/'blog/cards.json').read_text(encoding='utf8'))]
     if len(set(cards)) != len(cards):
         raise ValueError('Duplicate card')
+    # A post that existed as a DRAFT when the baseline was frozen has its source
+    # in baseline['sources'] but its slug absent from baseline['cards'].
+    # Publishing it puts that slug in `added` while its source was subtracted
+    # out of `sources`, so the per-slug check below rejected a package that was
+    # entirely legitimate. Keep the frozen set rather than discarding it, so a
+    # baseline source can still be recognised as the source of a new card.
+    baseline_sources = set(baseline['sources'])
     sources = {p.relative_to(root).as_posix() for p in (root/'posts').iterdir()
-               if p.suffix in ('.html','.md')} - set(baseline['sources'])
+               if p.suffix in ('.html','.md')} - baseline_sources
     pages = {p.parent.name for p in (root/'blog').glob('*/index.html')} - set(baseline['pages'])
     added = set(cards) - set(baseline['cards'])
     if pages - added:
@@ -51,9 +58,20 @@ def verify(root=ROOT):
         if not path.is_file() or path.is_symlink():
             raise ValueError('Central publisher receipt required for '+slug)
         data = json.loads(path.read_text(encoding='utf8'))
-        if data['slug'] != slug or data['source'] not in sources or data != receipt(root,data):
+        # The source must be one this checkout actually holds: either new since
+        # the baseline, or a baseline source now appearing as a new card. Every
+        # other control is unchanged -- the receipt still has to exist, not be a
+        # symlink, and match receipt() byte for byte, so the SHA-256 of the post
+        # and each asset is still verified.
+        if (data['slug'] != slug
+                or (data['source'] not in sources
+                    and data['source'] not in baseline_sources)
+                or data != receipt(root,data)):
             raise ValueError('Input or receipt changed: '+slug)
-        sources.remove(data['source'])
+        # discard, not remove: a baseline source was never in `sources`. The
+        # `if sources:` check below still catches a genuinely new source that
+        # no receipt claims.
+        sources.discard(data['source'])
     if sources:
         raise ValueError('Unregistered sources: '+str(sorted(sources)))
     print('Verified',len(added),'new article packages and',len(cards),'unique cards')
