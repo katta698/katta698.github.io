@@ -1726,11 +1726,6 @@
   box.append(button, status);
   header.append(box);
   const choices = [button];
-  if (path[1] === 'why-i-pray') {
-    const saved = makeButton('saved short summary');
-    box.insertBefore(saved, status);
-    choices.push(saved);
-  }
   function endpoint(choice) {
     const prefix = choice === button ? kind + '~' : '';
     return 'https://jayanth-audio.katta-jayant.workers.dev/bella/' + prefix + path[1];
