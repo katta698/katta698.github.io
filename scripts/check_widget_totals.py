@@ -41,7 +41,11 @@ def main():
             if match:
                 compare(tag, series.get("total"), int(match[1]))
     items = stats["series"] + stats["top_tags"]
-    for group in stats["skills"] + stats["services"]:
+    clouds = stats["cloud_services"]
+    for cloud in ("Azure", "GCP"):
+        expected = sum(k.startswith(cloud.lower() + ":") for k in counts["service"])
+        compare(cloud, sum(len(g["items"]) for g in clouds[cloud]), expected)
+    for group in stats["skills"] + stats["services"] + clouds["Azure"] + clouds["GCP"]:
         items.extend(group["items"])
     for item in items:
         (key, value), = parse_qsl(urlsplit(item["href"]).query)

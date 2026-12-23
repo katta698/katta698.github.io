@@ -4555,6 +4555,34 @@ def check_branch_is_current():
         sys.exit(1)
 
 
+def portfolio_clouds(cards, catalogues):
+    """Use the same scoped tokens as the Blog service filter."""
+    result = {}
+    for label in ("Azure", "GCP"):
+        catalogue = catalogues[label]
+        names = {name.lower(): name for name in catalogue}
+        prefix = label.lower() + ":"
+        counts = {}
+        for card in cards:
+            for token in set(card["services"].split("|")):
+                if token.startswith(prefix):
+                    key = token[len(prefix):]
+                    counts[key] = counts.get(key, 0) + 1
+        groups = {}
+        for key, count in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0])):
+            name = names.get(key, key)
+            meta = catalogue.get(name, {})
+            group = meta.get("domain") or "Other " + label
+            groups.setdefault(group, []).append({
+                "name": name, "count": count,
+                "href": "/blog/?service=" + quote_plus(prefix + key),
+                "desc": meta.get("desc", ""),
+            })
+        result[label] = [{"group": g, "items": groups[g]} for g in sorted(
+            groups, key=lambda g: (g.startswith("Other "), -len(groups[g]), g))]
+    return result
+
+
 def main():
     check_branch_is_current()
 
@@ -4875,6 +4903,8 @@ def main():
     stats_json = {
         "total_posts": len(visible_posts),
         "services": services_stats,
+        "cloud_services": portfolio_clouds(
+            json.loads((BLOG_DIR / "cards.json").read_text(encoding="utf-8")), CLOUD_CATALOGUES),
         "services_total": len(svc_by_post),
         "first_post_date": min(dates).strftime("%Y-%m-%d") if dates else None,
         "latest_post_date": max(dates).strftime("%Y-%m-%d") if dates else None,
