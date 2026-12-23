@@ -20,6 +20,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
+      - run: pip install beautifulsoup4
+      - name: Refresh Azure and GCP retail prices
+        id: clouds
+        continue-on-error: true
+        run: python3 scripts/cloud_rates.py
       - name: Refresh Spot and daily catalogues
         run: |
           if [[ "$(jq -r '.checked[:10]' data/portfolio-prices.json)" != "$(date -u +%F)" ]]; then
@@ -29,11 +34,13 @@ jobs:
           fi
           git config user.name github-actions[bot]
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add data/portfolio-prices.json
+          git add data/portfolio-prices.json data/cloud-rates.json
           git diff --cached --quiet && exit 0
-          git commit -m "Refresh portfolio AWS rates"
+          git commit -m "Refresh portfolio cloud rates"
           git pull --rebase origin main
           git push origin HEAD:main
+      - if: steps.clouds.outcome == 'failure'
+        run: exit 1
   monitor:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -56,6 +63,9 @@ jobs:
           for stamp,limit in [(prices['checked'],36),(prices['SPOT_PRICES']['us-east-1']['t3.micro']['at'],8)]:
               if now-dt.datetime.fromisoformat(stamp)>dt.timedelta(hours=limit):
                   raise ValueError('Stale AWS rates '+stamp)
+          other = load('data/cloud-rates.json')
+          if now-dt.datetime.fromisoformat(other['checked']) > dt.timedelta(hours=8):
+              raise ValueError('Stale Azure or GCP prices')
           stats = load('blog/stats.json')
           if not all(stats['cloud_services'][c] for c in ('Azure','GCP')) or stats['total_posts'] < json.load(open('blog/stats.json'))['total_posts']:
               raise ValueError('Check live portfolio coverage')
@@ -74,6 +84,7 @@ jobs:
       - run: |
           mkdir "$RUNNER_TEMP/check"
           node scripts/check_portfolio_tools.cjs "$RUNNER_TEMP/check/main.tf"
+          cp data/cloud-tf/*.tf "$RUNNER_TEMP/check/"
           cd "$RUNNER_TEMP/check"
           terraform init -backend=false -input=false
           terraform validate

@@ -36,7 +36,7 @@ def regional(region, types, directory, sp_url):
     plans = directory / (region + '.sp')
     pattern = '|'.join(re.escape(t) for t in types)
     download(f'{HOST}/offers/v1.0/aws/AmazonEC2/current/{region}/index.csv',
-             bulk, f'^"SKU"|,"({pattern}|gp3|gp2|io1|io2|sc1|st1|standard)",')
+             bulk, f'^"SKU"|,"({pattern}|standard)",|EBS:Volume')
     download(HOST + sp_url, plans,
              f'1 year No Upfront Compute Savings Plan|BoxUsage:({pattern})"', ('-B1','-A10'))
     ec2, ebs, reserved, savings, skus = {}, {}, {}, {}, {}
@@ -53,6 +53,14 @@ def regional(region, types, directory, sp_url):
                 continue
             if v and d['TermType']=='OnDemand':
                 usage = d['usageType']
+                if v in ('gp3a','io2a'):
+                    field = {'GB-Mo':'gb','GB-month':'gb','IOPS-Mo':'iops','GiBps-mo':'throughput'}[d['Unit']]
+                    if '.tier' in usage:
+                        field += usage.split('.tier')[-1]
+                    ebs.setdefault(v,{})[field] = price
+                    continue
+                if 'VolumeConsumedUsage' in usage or 'VolumeUsage.' in usage and v not in ('gp3','gp2','io1','io2','sc1','st1','standard'):
+                    print('::warning::Review new AWS storage type '+v+' '+usage)
                 if 'MULTI_AZ' in usage or '.tier' in usage:
                     continue
                 field = {'GB-Mo':'gb', 'GB-month':'gb', 'IOPS-Mo':'iops',
@@ -130,6 +138,10 @@ def refresh(data,folder,daily):
                      for r,t in types.items()}
             for r,job in tasks.items():
                 for name,table in zip(NAMES,job.result()):
+                    if name=='EBS_PRICES':
+                        for vol,fields in [('gp3a','gb gb2 iops throughput'),('io2a','gb gb2 iops iops2 iops3')]:
+                            if vol in table:
+                                data[name][r].setdefault(vol,dict.fromkeys(fields.split(),1))
                     validate(data[name][r],table,name+'/'+r)
                     data[name][r] = table
         data['checked'] = NOW.isoformat()
