@@ -1717,20 +1717,18 @@
     button.type = 'button';
     button.style.cssText = 'cursor:pointer;font:inherit;font-size:.94rem;color:inherit;background:transparent;border:1px solid currentColor;border-radius:24px;min-height:44px;padding:.5rem 1rem';
     button.textContent = '▶  Listen to ' + label;
-    button.title = label + ' · Bella AI voice · elevenlabs.io';
+    button.title = label + ' · elevenlabs.io';
     return button;
   }
   const button = makeButton(labels[kind]);
-  const credit = document.createElement('small');
-  credit.textContent = (kind === 'full' ? '' : 'AI summary · ') + 'Bella AI voice · elevenlabs.io';
   const status = document.createElement('small');
   status.setAttribute('role', 'status');
-  box.append(button, credit, status);
+  box.append(button, status);
   header.append(box);
   const choices = [button];
   if (path[1] === 'why-i-pray') {
     const saved = makeButton('saved short summary');
-    box.insertBefore(saved, credit);
+    box.insertBefore(saved, status);
     choices.push(saved);
   }
   let current;
