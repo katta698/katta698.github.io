@@ -33,6 +33,22 @@ def receipt(root, job):
     return dict(slug=slug, source=source, files={f:digest(root,f) for f in files})
 
 
+DRAFT = re.compile(r'^draft:\s*true\s*$', re.M)
+
+
+def draft_slugs(root):
+    """Slugs whose source post is marked draft: true."""
+    out = set()
+    for p in (root/'posts').iterdir():
+        if p.suffix not in ('.html', '.md'):
+            continue
+        head = p.read_text(encoding='utf8', errors='replace')[:4000]
+        m = re.search(r'^slug:\s*["\']?([^"\'\s]+)', head, re.M)
+        if m and DRAFT.search(head):
+            out.add(m.group(1))
+    return out
+
+
 def verify(root=ROOT):
     baseline = json.loads((root / BASE).read_text(encoding='utf8'))
     cards = [row['slug'] for row in json.loads((root/'blog/cards.json').read_text(encoding='utf8'))]
@@ -49,9 +65,14 @@ def verify(root=ROOT):
                if p.suffix in ('.html','.md')} - baseline_sources
     pages = {p.parent.name for p in (root/'blog').glob('*/index.html')} - set(baseline['pages'])
     added = set(cards) - set(baseline['cards'])
-    if pages - added:
-        raise ValueError('Unregistered blog pages: '+str(sorted(pages-added)))
-    for slug in sorted(added):
+    # A draft builds a page but is deliberately kept out of cards.json, so it can
+    # never satisfy "every new page is a new card". Exempt only pages whose
+    # source declares draft: true; they still go through every check below,
+    # including the receipt, so this does not loosen the guard for anything else.
+    drafts = {s for s in pages if s in draft_slugs(root)}
+    if pages - added - drafts:
+        raise ValueError('Unregistered blog pages: '+str(sorted(pages-added-drafts)))
+    for slug in sorted(added | drafts):
         if not SLUG.fullmatch(slug) or not (root/'blog'/slug/'index.html').is_file():
             raise ValueError('Missing or invalid article: '+slug)
         path = root/'.github/article-receipts'/(slug+'.json')
