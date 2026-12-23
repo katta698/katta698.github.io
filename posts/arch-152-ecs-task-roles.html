@@ -1,0 +1,368 @@
+---
+title: "AWS Architecture Series #152 — Two roles, and neither one is where you looked"
+date: '2026-12-23T11:00:00'
+slug: aws-architecture-ecs-task-roles
+labels: [AWS, "AWS Architecture Series"]
+verified: '2026-12-23'
+problem: "An ECS task has two IAM roles and they serve different consumers, which is why debugging one with the other wastes an afternoon. The task execution role grants the Amazon ECS container and Fargate agents permission to make AWS API calls on your behalf, and its permissions are made available to the agent running on your instance by Amazon ECS periodically sending it the role's temporary credentials, but they aren't directly accessible by the containers in the task. The task role is the opposite: the permissions granted in the IAM role are vended to containers running in the task, and these permissions aren't accessed by the Amazon ECS container and Fargate agents. So an image pull failure is never the task role and an AccessDenied from your application code is never the execution role. The case that crosses the line is secrets: a task definition that references sensitive data using Secrets Manager secrets needs the execution role, while the same API called from inside your container needs the task role. And the isolation assumption underneath all of it is stated plainly: containers are not a security boundary and the use of task IAM roles does not change this."
+builds: "A reading of ECS task identity as two separate credential paths rather than one permissions problem: which agent or process consumes each role, which failures can only come from which role, why the same Secrets Manager call needs different roles depending on when it happens, how task credentials are actually delivered and therefore readable from inside a container, and what AWS states about task isolation on each compute option."
+verified_claims:
+  - claim: "The task execution role grants the Amazon ECS container and Fargate agents permission to make AWS API calls on your behalf."
+    source: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html
+  - claim: "These permissions are made available to the agent running on your instance by Amazon ECS periodically sending it the role's temporary credentials, but they aren't directly accessible by the containers in the task."
+    source: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html
+  - claim: "The task execution IAM role is required depending on the requirements of your task. You can have multiple task execution roles for different purposes and services associated with your account."
+    source: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html
+  - claim: "The task execution role is supported by Amazon ECS container agent version 1.16.0 and later."
+    source: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html
+  - claim: "It might be necessary to add inline policies to your task execution role for special use cases"
+    source: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html
+  - claim: "The permissions granted in the IAM role are vended to containers running in the task. This role allows your application code (running in the container) to use other AWS services."
+    source: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html
+  - claim: "These permissions aren't accessed by the Amazon ECS container and Fargate agents."
+    source: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html
+  - claim: "Task credentials have a context of ' taskArn ' that is attached to the session, so CloudTrail logs show which task the role credentials were vended for."
+    source: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html
+  - claim: "On ECS Fargate, EC2 instance profiles are not available for containers in your tasks."
+    source: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html
+  - claim: "Containers are not a security boundary and the use of task IAM roles does not change this."
+    source: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html
+  - claim: "Each task running on Fargate has its own isolation boundary and does not share the underlying kernel, CPU resources, memory resources, or elastic network interface with another task."
+    source: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html
+  - claim: "For EC2, ECS Managed Instances, and ECS Anywhere container instances, there is no task isolation and containers can potentially access credentials for other tasks"
+    source: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html
+  - claim: "The agent populates the environment variable AWS_CONTAINER_CREDENTIALS_RELATIVE_URI in the container with the URI of the credential ID"
+    source: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/security-iam-roles.html
+  - claim: "You can manually retrieve the temporary role credentials from inside a container by appending the environment variable to the IP address of the Amazon ECS container agent and running the curl command on the resulting string."
+    source: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/security-iam-roles.html
+  - claim: "We recommend that you assign a task role. Its role can be distinguished from the role of the Amazon EC2 instance that it's running on."
+    source: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/security-iam-roles.html
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">AWS Architecture Series &middot; #152 &middot; Containers</div>
+  <h1 class="post-title">Two roles, and neither one is where you looked</h1>
+  <p class="post-subtitle">An ECS task carries two IAM roles with two different consumers. Knowing which consumes which turns most container permission errors into a one-line diagnosis &mdash; and reveals the one case where the same API call needs a different role depending on when it happens.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Dec 2026</span>
+    <span>AWS Well-Architected &middot; Security</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      Every team running ECS has lost an hour to this: a task will not start, or starts and then cannot
+      reach S3, and somebody widens the wrong role. The two roles are not two halves of one permission set.
+      They are credentials issued to two different consumers, and the documentation says so in two sentences
+      that are rarely read side by side.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>One role is for the agent, the other is for your code, and neither can see the other's</strong></div>
+      <div class="challenge-body">
+        <p>
+          The execution role belongs to the platform:
+          <em>&ldquo;The task execution role grants the Amazon ECS container and Fargate agents permission to
+          make AWS API calls on your behalf.&rdquo;</em> And the containers never hold it:
+          <em>&ldquo;These permissions are made available to the agent running on your instance by Amazon ECS
+          periodically sending it the role's temporary credentials, but they aren't directly accessible by the
+          containers in the task.&rdquo;</em>
+        </p>
+        <p>
+          The task role is the mirror image:
+          <em>&ldquo;The permissions granted in the IAM role are vended to containers running in the task.
+          This role allows your application code (running in the container) to use other AWS
+          services.&rdquo;</em> with
+          <em>&ldquo;These permissions aren't accessed by the Amazon ECS container and Fargate
+          agents.&rdquo;</em>
+        </p>
+        <p>
+          Read those four sentences together and most ECS permission debugging collapses into a lookup, which
+          is interpretation rather than quotation but follows directly: anything that happens <em>before</em>
+          your process runs &mdash; pulling the image, authenticating to a private registry, creating the log
+          stream, resolving a task-definition secret &mdash; is the execution role. Anything your process does
+          <em>after</em> it starts is the task role. An image pull failure cannot be the task role, because the
+          agent cannot read it. An <code>AccessDenied</code> from your SDK call cannot be the execution role,
+          because your code cannot read that.
+        </p>
+        <p>
+          Two details that matter for the execution role specifically: it is not universally required &mdash;
+          <em>&ldquo;The task execution IAM role is required depending on the requirements of your task. You
+          can have multiple task execution roles for different purposes and services associated with your
+          account.&rdquo;</em> &mdash; and the managed policy is a floor, since
+          <em>&ldquo;It might be necessary to add inline policies to your task execution role for special use
+          cases&rdquo;</em>. There is also an agent-version floor worth knowing on older EC2 hosts:
+          <em>&ldquo;The task execution role is supported by Amazon ECS container agent version 1.16.0 and
+          later.&rdquo;</em>
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>The same Secrets Manager call needs a different role depending on when it happens</strong></div>
+      <div class="challenge-body">
+        <p>
+          This is the case that breaks the clean split, and it is the single most common source of the wrong
+          fix. A task definition that injects a secret as an environment variable has that secret resolved by
+          the agent, before the container exists &mdash; which is why the execution role's documented use
+          cases include a task definition that references sensitive data using Secrets Manager secrets or
+          Systems Manager Parameter Store parameters. The identical call made by your application at runtime
+          is the task role, because by then the consumer is your code.
+        </p>
+        <p>
+          So <code>secretsmanager:GetSecretValue</code> on the same secret ARN can belong in either role, or
+          both, and which one is wrong produces different symptoms: a task that fails to start versus a task
+          that starts and throws at first use. That reading is mine; what the documentation supplies is the
+          consumer of each role, and the consumer is what decides it.
+        </p>
+        <p>
+          The practical rule that falls out: grant the execution role only the secrets named in the task
+          definition, and the task role only the secrets the code fetches itself. Teams that grant both roles
+          the same broad secret access remove the distinction that would have told them which half failed.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>Task credentials are readable from inside the container, and on some compute options from other tasks</strong></div>
+      <div class="challenge-body">
+        <p>
+          The delivery mechanism is documented, and once you have seen it the security posture is obvious:
+          <em>&ldquo;The agent populates the environment variable AWS_CONTAINER_CREDENTIALS_RELATIVE_URI in
+          the container with the URI of the credential ID&rdquo;</em> and
+          <em>&ldquo;You can manually retrieve the temporary role credentials from inside a container by
+          appending the environment variable to the IP address of the Amazon ECS container agent and running
+          the curl command on the resulting string.&rdquo;</em> Anything that can execute in your container
+          can read your task role's credentials. That is not a flaw; it is how the SDK gets them.
+        </p>
+        <p>
+          AWS states the boundary question directly rather than leaving it to inference:
+          <em>&ldquo;Containers are not a security boundary and the use of task IAM roles does not change
+          this.&rdquo;</em> What differs is the compute option. On Fargate,
+          <em>&ldquo;Each task running on Fargate has its own isolation boundary and does not share the
+          underlying kernel, CPU resources, memory resources, or elastic network interface with another
+          task.&rdquo;</em> Elsewhere, the sentence to take to a threat model is this one:
+          <em>&ldquo;For EC2, ECS Managed Instances, and ECS Anywhere container instances, there is no task
+          isolation and containers can potentially access credentials for other tasks&rdquo;</em>.
+        </p>
+        <p>
+          Which means co-tenancy on a container instance is a privilege decision, not just a density one. Two
+          tasks with very different task roles on one EC2 host are, per that sentence, two tasks that can
+          potentially reach each other's credentials.
+        </p>
+        <p>
+          One compensating detail worth having: the audit trail is per task, not per role &mdash;
+          <em>&ldquo;Task credentials have a context of ' taskArn ' that is attached to the session, so
+          CloudTrail logs show which task the role credentials were vended for.&rdquo;</em> So a shared task
+          role across many tasks still produces attributable CloudTrail events.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <img src="/blog/assets/diagrams/arch-152-ecs-task-roles.svg" alt="Diagram: the two IAM roles on an Amazon ECS task, which consumer holds each one, and what each therefore explains when a permission error occurs. The task execution role grants the Amazon ECS container and Fargate agents permission to make AWS API calls on your behalf, and those permissions are made available to the agent running on your instance by Amazon ECS periodically sending it the role's temporary credentials, but they aren't directly accessible by the containers in the task. Its documented use cases include pulling a container image from an Amazon ECR private repository, pulling from a private repository in a different account, sending container logs to CloudWatch Logs using the awslogs log driver, using private registry authentication, using Runtime Monitoring, and a task definition that references sensitive data using Secrets Manager secrets or Systems Manager Parameter Store parameters. The task execution IAM role is required depending on the requirements of your task, you can have multiple task execution roles for different purposes, the managed policy is a floor because it might be necessary to add inline policies for special use cases, and the role is supported by Amazon ECS container agent version 1.16.0 and later. The task role is the mirror image: the permissions granted in the IAM role are vended to containers running in the task, this role allows your application code running in the container to use other AWS services, and these permissions aren't accessed by the Amazon ECS container and Fargate agents. The architectural consequence, which is interpretation rather than documentation, is that anything happening before your process runs is the execution role and anything your process does afterwards is the task role, so an image pull failure cannot be the task role and an AccessDenied from your SDK call cannot be the execution role. The case that crosses the line is secrets, because a task definition secret is resolved by the agent under the execution role while the same Secrets Manager call made by application code at runtime uses the task role, which means the same action on the same secret ARN can belong in either role and the symptoms differ: a task that fails to start versus a task that starts and throws at first use. On delivery and isolation, the agent populates the environment variable AWS_CONTAINER_CREDENTIALS_RELATIVE_URI in the container with the URI of the credential ID, and you can manually retrieve the temporary role credentials from inside a container by appending that environment variable to the IP address of the Amazon ECS container agent and running the curl command on the resulting string. AWS states that containers are not a security boundary and the use of task IAM roles does not change this. Each task running on Fargate has its own isolation boundary and does not share the underlying kernel, CPU resources, memory resources, or elastic network interface with another task, whereas for EC2, ECS Managed Instances, and ECS Anywhere container instances there is no task isolation and containers can potentially access credentials for other tasks. On Fargate, EC2 instance profiles are not available for containers in your tasks. Task credentials have a context of taskArn attached to the session, so CloudTrail logs show which task the role credentials were vended for.">
+
+    <p>
+      One more asymmetry belongs here because it changes what "fall back to the instance profile" means. On
+      EC2 an unset task role leaves your container reaching the instance profile instead; on Fargate there is
+      nothing to fall back to, because
+      <em>&ldquo;On ECS Fargate, EC2 instance profiles are not available for containers in your
+      tasks.&rdquo;</em> A task definition that works on EC2 without a task role and fails on Fargate is
+      usually this, and it looks like a Fargate bug rather than a missing role.
+    </p>
+    <p>
+      The recommendation itself is explicit about why a task role rather than an instance profile:
+      <em>&ldquo;We recommend that you assign a task role. Its role can be distinguished from the role of the
+      Amazon EC2 instance that it's running on.&rdquo;</em>
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+
+    <h3>Splitting platform credentials from application credentials is the right seam</h3>
+    <p>
+      The agent needs to pull images and write logs for every task on the host; your code needs whatever your
+      code needs. Merging those into one role would mean every application inherited image-pull and
+      log-writing permissions, and every platform operation inherited the application's access. Two roles with
+      two consumers keeps each set as small as its job.
+    </p>
+
+    <h3>Keeping execution-role credentials out of the container is what makes the split real</h3>
+    <p>
+      If the container could read the execution role, the separation would be cosmetic &mdash; any process in
+      the container could use the platform's permissions. The documented statement that those credentials
+      aren't directly accessible by the containers is the sentence that turns a naming convention into a
+      control.
+    </p>
+
+    <h3>Saying containers are not a security boundary is better than implying they are</h3>
+    <p>
+      It would be easy to let task roles read as per-container isolation. AWS instead states the limit, names
+      the compute options where task isolation does not exist, and leaves the choice with the reader. That is
+      the honest version, and it puts the Fargate-versus-EC2 decision where it belongs: in the threat model
+      rather than in the cost model alone.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+
+    <h3>Which role, by symptom</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>What failed</th><th>Role</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Image pull from ECR private repository</td>
+            <td>Execution</td>
+            <td>The agent pulls, and it cannot read the task role</td>
+          </tr>
+          <tr>
+            <td>No log stream in CloudWatch Logs with <code>awslogs</code></td>
+            <td>Execution</td>
+            <td>The log driver is platform-side</td>
+          </tr>
+          <tr>
+            <td>Task definition secret not injected</td>
+            <td>Execution</td>
+            <td>Resolved before the container starts</td>
+          </tr>
+          <tr>
+            <td>Private registry authentication</td>
+            <td>Execution</td>
+            <td>Documented execution-role use case</td>
+          </tr>
+          <tr>
+            <td><code>AccessDenied</code> from application code</td>
+            <td>Task</td>
+            <td>Only the task role is vended to containers</td>
+          </tr>
+          <tr>
+            <td>Runtime <code>GetSecretValue</code> from the app</td>
+            <td>Task</td>
+            <td>Same API as above, different consumer</td>
+          </tr>
+          <tr>
+            <td>Works on EC2, denied on Fargate, no task role set</td>
+            <td>Task (missing)</td>
+            <td>Instance profiles are not available to Fargate containers</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Debugging a task that will not start</td>
+            <td>Look only at the execution role first</td>
+            <td>Pre-start work is the agent's, under that role</td>
+          </tr>
+          <tr>
+            <td>Granting secret access</td>
+            <td>Split it: task-definition secrets to execution, code-fetched secrets to task</td>
+            <td>Granting both to both destroys the signal that tells you which failed</td>
+          </tr>
+          <tr>
+            <td>Reusing one execution role everywhere</td>
+            <td>Consider several</td>
+            <td>Multiple execution roles for different purposes is documented and supported</td>
+          </tr>
+          <tr>
+            <td>Co-locating tasks with different task roles on EC2</td>
+            <td>Treat it as a privilege decision</td>
+            <td>No task isolation there; containers can potentially access other tasks' credentials</td>
+          </tr>
+          <tr>
+            <td>Workloads needing strict isolation</td>
+            <td>Fargate</td>
+            <td>Each task has its own isolation boundary and shares no kernel or ENI</td>
+          </tr>
+          <tr>
+            <td>Sharing one task role across many tasks</td>
+            <td>Acceptable for audit, still broad for access</td>
+            <td>CloudTrail carries <code>taskArn</code>, so events stay attributable</td>
+          </tr>
+          <tr>
+            <td>Assuming the managed policy is enough</td>
+            <td>Expect inline additions</td>
+            <td>AWS says special use cases may require them</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running</h3>
+    <ul>
+      <li>
+        Every task definition where the execution role and the task role are the same role, which collapses
+        the separation the design exists to provide.
+      </li>
+      <li>
+        Execution roles carrying application permissions &mdash; S3, DynamoDB, anything your code uses &mdash;
+        which no container can reach and no agent needs.
+      </li>
+      <li>
+        Task roles carrying <code>ecr:*</code> or <code>logs:CreateLogStream</code> for the
+        <code>awslogs</code> driver, which the container never exercises.
+      </li>
+      <li>
+        EC2 and ECS Managed Instances hosts running tasks whose roles differ materially in privilege.
+      </li>
+      <li>
+        Fargate task definitions with no task role, which have no instance profile to fall back on.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      The two-role design is one of the clearer separations in AWS, and it is routinely read as one
+      permissions surface with a confusing naming scheme. It is not: it is two credential paths with
+      different consumers, and the documentation names the consumer in each case in a single sentence.
+    </p>
+    <p>
+      Once the consumer is the first question, the diagnosis stops being a search. Before the process starts,
+      the agent is acting; after it starts, your code is acting; and the only place the line genuinely blurs
+      is a secret, where the same API belongs to whichever side fetches it.
+    </p>
+    <p>
+      The finding I would act on is the isolation sentence, because it is the one that is a design input
+      rather than a debugging aid. If you are packing tasks with different privilege levels onto shared EC2
+      or ECS Managed Instances capacity, AWS's own documentation says those containers can potentially access
+      credentials for other tasks. That is worth knowing before an auditor asks, and it is a sentence you can
+      hand them.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Storage &mdash; S3 Object Lock and lifecycle rules: what a retention period actually prevents, which lifecycle transitions still apply to a locked object, and why a bucket in compliance mode can refuse the account that created it.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html" target="_blank" rel="noopener">Amazon ECS task execution IAM role &#8212; that the role grants the container and Fargate agents permission to call AWS on your behalf, that its credentials are sent to the agent and are not directly accessible by the containers, the documented use cases including ECR pulls, the awslogs driver, private registry authentication and task-definition secrets, that multiple execution roles are supported, that inline policies may be needed beyond the managed policy, and the agent version 1.16.0 floor</a></li>
+      <li><a href="https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html" target="_blank" rel="noopener">Amazon ECS task IAM role &#8212; that task role permissions are vended to containers for application code and are not accessed by the agents, that EC2 instance profiles are not available to Fargate containers, the taskArn session context that makes CloudTrail events attributable per task, and the explicit statements that containers are not a security boundary, that each Fargate task has its own isolation boundary, and that EC2, ECS Managed Instances and ECS Anywhere have no task isolation</a></li>
+      <li><a href="https://docs.aws.amazon.com/AmazonECS/latest/developerguide/security-iam-roles.html" target="_blank" rel="noopener">Best practices for IAM roles in Amazon ECS &#8212; the recommendation to assign a task role distinct from the instance's role, and the credential delivery mechanism including the AWS_CONTAINER_CREDENTIALS_RELATIVE_URI environment variable and retrieving the temporary credentials from inside a container</a></li>
+    </ul>
+  </div>
+
+</div>

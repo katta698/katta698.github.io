@@ -1,0 +1,698 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>AWS Architecture Series #152 — Two roles, and neither one is where you looked | Jayanth Katta Blog</title>
+<meta name="description" content="An ECS task has two IAM roles and they serve different consumers, which is why debugging one with the other wastes an afternoon. The task execution role grants the Amazon ECS container and Fargate agents permission to make AWS API calls on your behalf, and its permissions are made available to the agent running on your instance by Amazon ECS periodically sending it the role&#x27;s temporary credentials, but they aren&#x27;t directly accessible by the containers in the task. The task role is the opposite: the permissions granted in the IAM role are vended to containers running in the task, and these permissions aren&#x27;t accessed by the Amazon ECS container and Fargate agents. So an image pull failure is never the task role and an AccessDenied from your application code is never the execution role. The case that crosses the line is secrets: a task definition that references sensitive data using Secrets Manager secrets needs the execution role, while the same API called from inside your container needs the task role. And the isolation assumption underneath all of it is stated plainly: containers are not a security boundary and the use of task IAM roles does not change this."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="Two roles, and neither one is where you looked"/>
+<meta property="og:description" content="An ECS task has two IAM roles and they serve different consumers, which is why debugging one with the other wastes an afternoon. The task execution role grants the Amazon ECS container and Fargate agents permission to make AWS API calls on your behalf, and its permissions are made available to the agent running on your instance by Amazon ECS periodically sending it the role&#x27;s temporary credentials, but they aren&#x27;t directly accessible by the containers in the task. The task role is the opposite: the permissions granted in the IAM role are vended to containers running in the task, and these permissions aren&#x27;t accessed by the Amazon ECS container and Fargate agents. So an image pull failure is never the task role and an AccessDenied from your application code is never the execution role. The case that crosses the line is secrets: a task definition that references sensitive data using Secrets Manager secrets needs the execution role, while the same API called from inside your container needs the task role. And the isolation assumption underneath all of it is stated plainly: containers are not a security boundary and the use of task IAM roles does not change this."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/aws-architecture-ecs-task-roles/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="Two roles, and neither one is where you looked"/>
+<meta name="twitter:description" content="An ECS task has two IAM roles and they serve different consumers, which is why debugging one with the other wastes an afternoon. The task execution role grants the Amazon ECS container and Fargate agents permission to make AWS API calls on your behalf, and its permissions are made available to the agent running on your instance by Amazon ECS periodically sending it the role&#x27;s temporary credentials, but they aren&#x27;t directly accessible by the containers in the task. The task role is the opposite: the permissions granted in the IAM role are vended to containers running in the task, and these permissions aren&#x27;t accessed by the Amazon ECS container and Fargate agents. So an image pull failure is never the task role and an AccessDenied from your application code is never the execution role. The case that crosses the line is secrets: a task definition that references sensitive data using Secrets Manager secrets needs the execution role, while the same API called from inside your container needs the task role. And the isolation assumption underneath all of it is stated plainly: containers are not a security boundary and the use of task IAM roles does not change this."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/aws-architecture-ecs-task-roles/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/brand-mark-96.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=7bb683fb"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=ce821373" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=ce821373">
+<script src="/blog/assets/site-footer.js?v=ce821373" data-site-footer defer></script>
+<script type="application/ld+json" id="blog-schema">{"@context":"https://schema.org","@graph":[{"@type":"BlogPosting","headline":"AWS Architecture Series #152 — Two roles, and neither one is where you looked","url":"https://jayanthkatta.com/blog/aws-architecture-ecs-task-roles/","mainEntityOfPage":"https://jayanthkatta.com/blog/aws-architecture-ecs-task-roles/","datePublished":"2026-12-23","author":{"@type":"Person","name":"Jayanth Katta","url":"https://jayanthkatta.com/"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://jayanthkatta.com/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://jayanthkatta.com/blog/"},{"@type":"ListItem","position":3,"name":"AWS Architecture Series #152 — Two roles, and neither one is where you looked","item":"https://jayanthkatta.com/blog/aws-architecture-ecs-task-roles/"}]}]}</script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>AWS Architecture Series #152 — Two roles, and neither one is where you looked…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span></div>
+      <h1>AWS Architecture Series #152 — Two roles, and neither one is where you looked</h1>
+      <p class="post-description">An ECS task has two IAM roles and they serve different consumers, which is why debugging one with the other wastes an afternoon. The task execution role grants the Amazon ECS container and Fargate agents permission to make AWS API calls on your behalf, and its permissions are made available to the agent running on your instance by Amazon ECS periodically sending it the role's temporary credentials, but they aren't directly accessible by the containers in the task. The task role is the opposite: the permissions granted in the IAM role are vended to containers running in the task, and these permissions aren't accessed by the Amazon ECS container and Fargate agents. So an image pull failure is never the task role and an AccessDenied from your application code is never the execution role. The case that crosses the line is secrets: a task definition that references sensitive data using Secrets Manager secrets needs the execution role, while the same API called from inside your container needs the task role. And the isolation assumption underneath all of it is stated plainly: containers are not a security boundary and the use of task IAM roles does not change this.</p>
+      <div class="post-info">
+        <span>Dec 23, 2026</span>
+        <span class="post-info-dot"></span>
+        <span>11 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 23 December 2026.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="aws-architecture-ecs-task-roles" data-topics="AWS,Architecture,AWS Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official AWS Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      Every team running ECS has lost an hour to this: a task will not start, or starts and then cannot
+      reach S3, and somebody widens the wrong role. The two roles are not two halves of one permission set.
+      They are credentials issued to two different consumers, and the documentation says so in two sentences
+      that are rarely read side by side.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>One role is for the agent, the other is for your code, and neither can see the other's</strong></div>
+      <div class="challenge-body">
+        <p>
+          The execution role belongs to the platform:
+          <em>&ldquo;The task execution role grants the Amazon ECS container and Fargate agents permission to
+          make AWS API calls on your behalf.&rdquo;</em> And the containers never hold it:
+          <em>&ldquo;These permissions are made available to the agent running on your instance by Amazon ECS
+          periodically sending it the role's temporary credentials, but they aren't directly accessible by the
+          containers in the task.&rdquo;</em>
+        </p>
+        <p>
+          The task role is the mirror image:
+          <em>&ldquo;The permissions granted in the IAM role are vended to containers running in the task.
+          This role allows your application code (running in the container) to use other AWS
+          services.&rdquo;</em> with
+          <em>&ldquo;These permissions aren't accessed by the Amazon ECS container and Fargate
+          agents.&rdquo;</em>
+        </p>
+        <p>
+          Read those four sentences together and most ECS permission debugging collapses into a lookup, which
+          is interpretation rather than quotation but follows directly: anything that happens <em>before</em>
+          your process runs &mdash; pulling the image, authenticating to a private registry, creating the log
+          stream, resolving a task-definition secret &mdash; is the execution role. Anything your process does
+          <em>after</em> it starts is the task role. An image pull failure cannot be the task role, because the
+          agent cannot read it. An <code>AccessDenied</code> from your SDK call cannot be the execution role,
+          because your code cannot read that.
+        </p>
+        <p>
+          Two details that matter for the execution role specifically: it is not universally required &mdash;
+          <em>&ldquo;The task execution IAM role is required depending on the requirements of your task. You
+          can have multiple task execution roles for different purposes and services associated with your
+          account.&rdquo;</em> &mdash; and the managed policy is a floor, since
+          <em>&ldquo;It might be necessary to add inline policies to your task execution role for special use
+          cases&rdquo;</em>. There is also an agent-version floor worth knowing on older EC2 hosts:
+          <em>&ldquo;The task execution role is supported by Amazon ECS container agent version 1.16.0 and
+          later.&rdquo;</em>
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>The same Secrets Manager call needs a different role depending on when it happens</strong></div>
+      <div class="challenge-body">
+        <p>
+          This is the case that breaks the clean split, and it is the single most common source of the wrong
+          fix. A task definition that injects a secret as an environment variable has that secret resolved by
+          the agent, before the container exists &mdash; which is why the execution role's documented use
+          cases include a task definition that references sensitive data using Secrets Manager secrets or
+          Systems Manager Parameter Store parameters. The identical call made by your application at runtime
+          is the task role, because by then the consumer is your code.
+        </p>
+        <p>
+          So <code>secretsmanager:GetSecretValue</code> on the same secret ARN can belong in either role, or
+          both, and which one is wrong produces different symptoms: a task that fails to start versus a task
+          that starts and throws at first use. That reading is mine; what the documentation supplies is the
+          consumer of each role, and the consumer is what decides it.
+        </p>
+        <p>
+          The practical rule that falls out: grant the execution role only the secrets named in the task
+          definition, and the task role only the secrets the code fetches itself. Teams that grant both roles
+          the same broad secret access remove the distinction that would have told them which half failed.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>Task credentials are readable from inside the container, and on some compute options from other tasks</strong></div>
+      <div class="challenge-body">
+        <p>
+          The delivery mechanism is documented, and once you have seen it the security posture is obvious:
+          <em>&ldquo;The agent populates the environment variable AWS_CONTAINER_CREDENTIALS_RELATIVE_URI in
+          the container with the URI of the credential ID&rdquo;</em> and
+          <em>&ldquo;You can manually retrieve the temporary role credentials from inside a container by
+          appending the environment variable to the IP address of the Amazon ECS container agent and running
+          the curl command on the resulting string.&rdquo;</em> Anything that can execute in your container
+          can read your task role's credentials. That is not a flaw; it is how the SDK gets them.
+        </p>
+        <p>
+          AWS states the boundary question directly rather than leaving it to inference:
+          <em>&ldquo;Containers are not a security boundary and the use of task IAM roles does not change
+          this.&rdquo;</em> What differs is the compute option. On Fargate,
+          <em>&ldquo;Each task running on Fargate has its own isolation boundary and does not share the
+          underlying kernel, CPU resources, memory resources, or elastic network interface with another
+          task.&rdquo;</em> Elsewhere, the sentence to take to a threat model is this one:
+          <em>&ldquo;For EC2, ECS Managed Instances, and ECS Anywhere container instances, there is no task
+          isolation and containers can potentially access credentials for other tasks&rdquo;</em>.
+        </p>
+        <p>
+          Which means co-tenancy on a container instance is a privilege decision, not just a density one. Two
+          tasks with very different task roles on one EC2 host are, per that sentence, two tasks that can
+          potentially reach each other's credentials.
+        </p>
+        <p>
+          One compensating detail worth having: the audit trail is per task, not per role &mdash;
+          <em>&ldquo;Task credentials have a context of ' taskArn ' that is attached to the session, so
+          CloudTrail logs show which task the role credentials were vended for.&rdquo;</em> So a shared task
+          role across many tasks still produces attributable CloudTrail events.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <img src="/blog/assets/diagrams/arch-152-ecs-task-roles.svg" alt="Diagram: the two IAM roles on an Amazon ECS task, which consumer holds each one, and what each therefore explains when a permission error occurs. The task execution role grants the Amazon ECS container and Fargate agents permission to make AWS API calls on your behalf, and those permissions are made available to the agent running on your instance by Amazon ECS periodically sending it the role's temporary credentials, but they aren't directly accessible by the containers in the task. Its documented use cases include pulling a container image from an Amazon ECR private repository, pulling from a private repository in a different account, sending container logs to CloudWatch Logs using the awslogs log driver, using private registry authentication, using Runtime Monitoring, and a task definition that references sensitive data using Secrets Manager secrets or Systems Manager Parameter Store parameters. The task execution IAM role is required depending on the requirements of your task, you can have multiple task execution roles for different purposes, the managed policy is a floor because it might be necessary to add inline policies for special use cases, and the role is supported by Amazon ECS container agent version 1.16.0 and later. The task role is the mirror image: the permissions granted in the IAM role are vended to containers running in the task, this role allows your application code running in the container to use other AWS services, and these permissions aren't accessed by the Amazon ECS container and Fargate agents. The architectural consequence, which is interpretation rather than documentation, is that anything happening before your process runs is the execution role and anything your process does afterwards is the task role, so an image pull failure cannot be the task role and an AccessDenied from your SDK call cannot be the execution role. The case that crosses the line is secrets, because a task definition secret is resolved by the agent under the execution role while the same Secrets Manager call made by application code at runtime uses the task role, which means the same action on the same secret ARN can belong in either role and the symptoms differ: a task that fails to start versus a task that starts and throws at first use. On delivery and isolation, the agent populates the environment variable AWS_CONTAINER_CREDENTIALS_RELATIVE_URI in the container with the URI of the credential ID, and you can manually retrieve the temporary role credentials from inside a container by appending that environment variable to the IP address of the Amazon ECS container agent and running the curl command on the resulting string. AWS states that containers are not a security boundary and the use of task IAM roles does not change this. Each task running on Fargate has its own isolation boundary and does not share the underlying kernel, CPU resources, memory resources, or elastic network interface with another task, whereas for EC2, ECS Managed Instances, and ECS Anywhere container instances there is no task isolation and containers can potentially access credentials for other tasks. On Fargate, EC2 instance profiles are not available for containers in your tasks. Task credentials have a context of taskArn attached to the session, so CloudTrail logs show which task the role credentials were vended for.">
+
+    <p>
+      One more asymmetry belongs here because it changes what "fall back to the instance profile" means. On
+      EC2 an unset task role leaves your container reaching the instance profile instead; on Fargate there is
+      nothing to fall back to, because
+      <em>&ldquo;On ECS Fargate, EC2 instance profiles are not available for containers in your
+      tasks.&rdquo;</em> A task definition that works on EC2 without a task role and fails on Fargate is
+      usually this, and it looks like a Fargate bug rather than a missing role.
+    </p>
+    <p>
+      The recommendation itself is explicit about why a task role rather than an instance profile:
+      <em>&ldquo;We recommend that you assign a task role. Its role can be distinguished from the role of the
+      Amazon EC2 instance that it's running on.&rdquo;</em>
+    </p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <h3>Splitting platform credentials from application credentials is the right seam</h3>
+    <p>
+      The agent needs to pull images and write logs for every task on the host; your code needs whatever your
+      code needs. Merging those into one role would mean every application inherited image-pull and
+      log-writing permissions, and every platform operation inherited the application's access. Two roles with
+      two consumers keeps each set as small as its job.
+    </p>
+
+    <h3>Keeping execution-role credentials out of the container is what makes the split real</h3>
+    <p>
+      If the container could read the execution role, the separation would be cosmetic &mdash; any process in
+      the container could use the platform's permissions. The documented statement that those credentials
+      aren't directly accessible by the containers is the sentence that turns a naming convention into a
+      control.
+    </p>
+
+    <h3>Saying containers are not a security boundary is better than implying they are</h3>
+    <p>
+      It would be easy to let task roles read as per-container isolation. AWS instead states the limit, names
+      the compute options where task isolation does not exist, and leaves the choice with the reader. That is
+      the honest version, and it puts the Fargate-versus-EC2 decision where it belongs: in the threat model
+      rather than in the cost model alone.
+    </p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <h3>Which role, by symptom</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>What failed</th><th>Role</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Image pull from ECR private repository</td>
+            <td>Execution</td>
+            <td>The agent pulls, and it cannot read the task role</td>
+          </tr>
+          <tr>
+            <td>No log stream in CloudWatch Logs with <code>awslogs</code></td>
+            <td>Execution</td>
+            <td>The log driver is platform-side</td>
+          </tr>
+          <tr>
+            <td>Task definition secret not injected</td>
+            <td>Execution</td>
+            <td>Resolved before the container starts</td>
+          </tr>
+          <tr>
+            <td>Private registry authentication</td>
+            <td>Execution</td>
+            <td>Documented execution-role use case</td>
+          </tr>
+          <tr>
+            <td><code>AccessDenied</code> from application code</td>
+            <td>Task</td>
+            <td>Only the task role is vended to containers</td>
+          </tr>
+          <tr>
+            <td>Runtime <code>GetSecretValue</code> from the app</td>
+            <td>Task</td>
+            <td>Same API as above, different consumer</td>
+          </tr>
+          <tr>
+            <td>Works on EC2, denied on Fargate, no task role set</td>
+            <td>Task (missing)</td>
+            <td>Instance profiles are not available to Fargate containers</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Debugging a task that will not start</td>
+            <td>Look only at the execution role first</td>
+            <td>Pre-start work is the agent's, under that role</td>
+          </tr>
+          <tr>
+            <td>Granting secret access</td>
+            <td>Split it: task-definition secrets to execution, code-fetched secrets to task</td>
+            <td>Granting both to both destroys the signal that tells you which failed</td>
+          </tr>
+          <tr>
+            <td>Reusing one execution role everywhere</td>
+            <td>Consider several</td>
+            <td>Multiple execution roles for different purposes is documented and supported</td>
+          </tr>
+          <tr>
+            <td>Co-locating tasks with different task roles on EC2</td>
+            <td>Treat it as a privilege decision</td>
+            <td>No task isolation there; containers can potentially access other tasks' credentials</td>
+          </tr>
+          <tr>
+            <td>Workloads needing strict isolation</td>
+            <td>Fargate</td>
+            <td>Each task has its own isolation boundary and shares no kernel or ENI</td>
+          </tr>
+          <tr>
+            <td>Sharing one task role across many tasks</td>
+            <td>Acceptable for audit, still broad for access</td>
+            <td>CloudTrail carries <code>taskArn</code>, so events stay attributable</td>
+          </tr>
+          <tr>
+            <td>Assuming the managed policy is enough</td>
+            <td>Expect inline additions</td>
+            <td>AWS says special use cases may require them</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running</h3>
+    <ul>
+      <li>
+        Every task definition where the execution role and the task role are the same role, which collapses
+        the separation the design exists to provide.
+      </li>
+      <li>
+        Execution roles carrying application permissions &mdash; S3, DynamoDB, anything your code uses &mdash;
+        which no container can reach and no agent needs.
+      </li>
+      <li>
+        Task roles carrying <code>ecr:*</code> or <code>logs:CreateLogStream</code> for the
+        <code>awslogs</code> driver, which the container never exercises.
+      </li>
+      <li>
+        EC2 and ECS Managed Instances hosts running tasks whose roles differ materially in privilege.
+      </li>
+      <li>
+        Fargate task definitions with no task role, which have no instance profile to fall back on.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      The two-role design is one of the clearer separations in AWS, and it is routinely read as one
+      permissions surface with a confusing naming scheme. It is not: it is two credential paths with
+      different consumers, and the documentation names the consumer in each case in a single sentence.
+    </p>
+    <p>
+      Once the consumer is the first question, the diagnosis stops being a search. Before the process starts,
+      the agent is acting; after it starts, your code is acting; and the only place the line genuinely blurs
+      is a secret, where the same API belongs to whichever side fetches it.
+    </p>
+    <p>
+      The finding I would act on is the isolation sentence, because it is the one that is a design input
+      rather than a debugging aid. If you are packing tasks with different privilege levels onto shared EC2
+      or ECS Managed Instances capacity, AWS's own documentation says those containers can potentially access
+      credentials for other tasks. That is worth knowing before an auditor asks, and it is a sentence you can
+      hand them.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Storage &mdash; S3 Object Lock and lifecycle rules: what a retention period actually prevents, which lifecycle transitions still apply to a locked object, and why a bucket in compliance mode can refuse the account that created it.</p>
+    </div>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official AWS Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html" target="_blank" rel="noopener">Amazon ECS task execution IAM role &#8212; that the role grants the container and Fargate agents permission to call AWS on your behalf, that its credentials are sent to the agent and are not directly accessible by the containers, the documented use cases including ECR pulls, the awslogs driver, private registry authentication and task-definition secrets, that multiple execution roles are supported, that inline policies may be needed beyond the managed policy, and the agent version 1.16.0 floor</a></li>
+      <li><a href="https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html" target="_blank" rel="noopener">Amazon ECS task IAM role &#8212; that task role permissions are vended to containers for application code and are not accessed by the agents, that EC2 instance profiles are not available to Fargate containers, the taskArn session context that makes CloudTrail events attributable per task, and the explicit statements that containers are not a security boundary, that each Fargate task has its own isolation boundary, and that EC2, ECS Managed Instances and ECS Anywhere have no task isolation</a></li>
+      <li><a href="https://docs.aws.amazon.com/AmazonECS/latest/developerguide/security-iam-roles.html" target="_blank" rel="noopener">Best practices for IAM roles in Amazon ECS &#8212; the recommendation to assign a task role distinct from the instance's role, and the credential delivery mechanism including the AWS_CONTAINER_CREDENTIALS_RELATIVE_URI environment variable and retrieving the temporary credentials from inside a container</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/aws-daily-intelligence-security-group-custom-rule-limits/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">AWS Daily Intelligence #108 — Per-group rule limits, and the ceiling that still multiplies</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/aws-architecture-ecs-task-roles/';
+      this.page.identifier = 'aws-architecture-ecs-task-roles';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=ce821373"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>
