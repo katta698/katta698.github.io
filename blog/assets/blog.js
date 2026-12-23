@@ -1701,51 +1701,72 @@
   });
 })();
 
-// A first Play requests a shared recording. Page views never request audio.
+// A first Play requests a shared recording by narration type. Page views never request audio.
 (function () {
   const header = document.querySelector('article .post-header');
   const path = location.pathname.match(/^\/blog\/([a-z0-9-]{1,190})\/(?:index\.html)?$/);
   if (!header || !path || document.getElementById('bella-summary')) return;
-  const title = 'Audio summary · Bella AI voice · elevenlabs.io';
+  const tags = Array.from(header.querySelectorAll('.post-header-meta .tag-badge'), el => el.textContent).join(' ');
+  const kind = /\b(life|health)\b/i.test(tags) ? 'full' : /\barchitecture\b/i.test(tags) ? 'architecture' : 'short';
+  const labels = {full:'full article in English', architecture:'architecture briefing', short:'summary'};
   const box = document.createElement('div');
   box.id = 'bella-summary';
   box.style.cssText = 'margin:1rem 0;display:grid;justify-items:start;gap:.45rem';
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.style.cssText = 'cursor:pointer;font:inherit;font-size:.94rem;color:inherit;background:transparent;border:1px solid currentColor;border-radius:24px;min-height:44px;padding:.5rem 1rem';
-  button.textContent = '▶  Listen to summary';
-  button.title = title;
+  function makeButton(label) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.style.cssText = 'cursor:pointer;font:inherit;font-size:.94rem;color:inherit;background:transparent;border:1px solid currentColor;border-radius:24px;min-height:44px;padding:.5rem 1rem';
+    button.textContent = '▶  Listen to ' + label;
+    button.title = label + ' · Bella AI voice · elevenlabs.io';
+    return button;
+  }
+  const button = makeButton(labels[kind]);
   const credit = document.createElement('small');
-  credit.textContent = 'Bella AI voice · elevenlabs.io';
+  credit.textContent = (kind === 'full' ? '' : 'AI summary · ') + 'Bella AI voice · elevenlabs.io';
   const status = document.createElement('small');
   status.setAttribute('role', 'status');
   box.append(button, credit, status);
   header.append(box);
-  button.addEventListener('click', async function (event) {
-    if (!event.isTrusted || button.disabled) return;
-    button.disabled = true;
+  const choices = [button];
+  if (path[1] === 'why-i-pray') {
+    const saved = makeButton('saved short summary');
+    box.insertBefore(saved, credit);
+    choices.push(saved);
+  }
+  let current;
+  for (const choice of choices) choice.addEventListener('click', async function (event) {
+    if (!event.isTrusted || choice.disabled) return;
+    choices.forEach(el => el.disabled = true);
+    const prefix = choice === button ? kind + '~' : '';
+    if (current) current.pause();
     status.textContent = 'Preparing audio…';
     try {
-      const response = await fetch('https://jayanth-audio.katta-jayant.workers.dev/bella/' + path[1], {
+      const response = await fetch('https://jayanth-audio.katta-jayant.workers.dev/bella/' + prefix + path[1], {
         method: 'POST', headers: {'X-Listen': '1'}, credentials: 'omit', referrerPolicy: 'no-referrer'
       });
       if (response.status !== 200 || !response.headers.get('Content-Type')?.startsWith('audio/')) {
-        status.textContent = [202,409,429].includes(response.status) ? await response.text() : 'Audio is temporarily unavailable.';
-        button.disabled = false;
+        status.textContent = [202,409,422,429].includes(response.status) ? await response.text() : 'Audio is temporarily unavailable.';
         return;
       }
       const player = document.createElement('audio');
       player.controls = true;
-      player.title = title;
-      player.setAttribute('aria-label', title);
+      player.title = choice.title;
+      player.setAttribute('aria-label', choice.title);
       player.style.cssText = 'width:100%;max-width:24rem';
       player.src = URL.createObjectURL(await response.blob());
-      button.replaceWith(player);
+      if (current) {
+        URL.revokeObjectURL(current.src);
+        current.remove();
+      }
+      current = player;
+      choices.forEach(el => el.hidden = el === choice);
+      box.prepend(player);
       status.textContent = '';
       try { await player.play(); } catch { status.textContent = 'Tap Play to listen.'; }
     } catch {
       status.textContent = 'Audio is temporarily unavailable.';
-      button.disabled = false;
+    } finally {
+      choices.forEach(el => el.disabled = false);
     }
   });
 })();
