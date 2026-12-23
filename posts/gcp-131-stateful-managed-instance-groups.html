@@ -1,0 +1,169 @@
+---
+title: "GCP Architecture Series #131 — Stateful Managed Instance Groups"
+date: '2026-12-22T09:00:00'
+slug: gcp-architecture-stateful-managed-instance-groups
+labels: [GCP, "GCP Architecture Series"]
+seo_description: "What makes a managed instance group stateful: the stateful policy, per-instance configurations, which items can be preserved, how autoDelete decides what survives a recreate, and the update cost statefulness imposes."
+verified: '2026-12-22'
+verified_claims:
+  - claim: "A MIG is considered stateful if you have created a stateful configuration"
+    source: https://docs.cloud.google.com/compute/docs/instance-groups/how-stateful-migs-work
+  - claim: "A stateful policy defines items that you want to preserve for all instances in your MIG"
+    source: https://docs.cloud.google.com/compute/docs/instance-groups/how-stateful-migs-work
+  - claim: "A per-instance configuration defines items to preserve for a specific VM instance"
+    source: https://docs.cloud.google.com/compute/docs/instance-groups/how-stateful-migs-work
+  - claim: "The MIG automatically applies your stateful policy configuration to new and existing instances"
+    source: https://docs.cloud.google.com/compute/docs/instance-groups/how-stateful-migs-work
+  - claim: "When creating or updating per-instance configurations, you can choose whether to apply the new configuration manually or have it applied automatically"
+    source: https://docs.cloud.google.com/compute/docs/instance-groups/how-stateful-migs-work
+  - claim: "Updates to a stateful policy do not disrupt running VMs"
+    source: https://docs.cloud.google.com/compute/docs/instance-groups/how-stateful-migs-work
+  - claim: "The MIG sets autoDelete to FALSE for disks that you configure as stateful"
+    source: https://docs.cloud.google.com/compute/docs/instance-groups/how-stateful-migs-work
+  - claim: "This prevents deletion of that disk on instance recreation by autohealing, updating, or manual recreation"
+    source: https://docs.cloud.google.com/compute/docs/instance-groups/how-stateful-migs-work
+  - claim: "The MIG sets autoDelete to match your instance template configuration"
+    source: https://docs.cloud.google.com/compute/docs/instance-groups/how-stateful-migs-work
+  - claim: "Changing the value of the autoDelete flag does not disrupt a running VM"
+    source: https://docs.cloud.google.com/compute/docs/instance-groups/how-stateful-migs-work
+  - claim: "Persistent disks, including support for disks that are not defined in the instance template"
+    source: https://docs.cloud.google.com/compute/docs/instance-groups/stateful-migs
+  - claim: "All MIGs support custom and preservable instance names"
+    source: https://docs.cloud.google.com/compute/docs/instance-groups/stateful-migs
+  - claim: "The MIG never deletes the disk"
+    source: https://docs.cloud.google.com/compute/docs/instance-groups/preserved-state
+  - claim: "The MIG deletes the disk when the instance is permanently deleted"
+    source: https://docs.cloud.google.com/compute/docs/instance-groups/preserved-state
+  - claim: "The MIG does not delete stateful resources when autohealing, updating, or recreating instances"
+    source: https://docs.cloud.google.com/compute/docs/instance-groups/preserved-state
+  - claim: "Permanent VM deletion results in the loss of all stateful metadata key-value pairs"
+    source: https://docs.cloud.google.com/compute/docs/instance-groups/preserved-state
+  - claim: "you must keep the instance names when replacing instances or, equivalently, set the replacement method to RECREATE"
+    source: https://docs.cloud.google.com/compute/docs/instance-groups/rolling-out-updates-to-managed-instance-groups
+  - claim: "To use this mode, you must set maxSurge to 0"
+    source: https://docs.cloud.google.com/compute/docs/instance-groups/rolling-out-updates-to-managed-instance-groups
+  - claim: "Preserves instance names through an update"
+    source: https://docs.cloud.google.com/compute/docs/instance-groups/rolling-out-updates-to-managed-instance-groups
+---
+<div id="jk-post">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      Everything the series has said about managed instance groups so far rests on one assumption: that the VMs are interchangeable. Autohealing deletes a failing VM and makes another. A rolling update replaces instances with new ones under new names. Autoscaling adds and removes members according to a signal. None of that is safe if the VM on disk is the thing you care about &mdash; a database replica with its data volume, a broker holding a partition, a clustered node whose peers know it by name.
+    </p>
+    <p>
+      The obvious answer is to stop using a MIG, run the VMs by hand, and give up autohealing and orchestrated updates along with it. A stateful MIG is the alternative: keep the group, and tell it which parts of each instance must survive the group&rsquo;s own actions. That trade is real but it is not free, and the price shows up in a place that is easy to miss until an update is running.
+    </p>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <p>
+      Statefulness is not a flag on the group. <em>A MIG is considered stateful if you have created a stateful configuration</em>, and that configuration comes in two forms with different scopes.
+    </p>
+    <img src="/blog/assets/diagrams/gcp-131-stateful-managed-instance-groups.svg" alt="Diagram: a stateful managed instance group showing the group-wide stateful policy and per-instance configurations, the four preservable item types, and how the autoDelete flag decides what survives recreation versus permanent deletion." style="width:100%;max-width:860px;">
+    <p>
+      <strong>Two scopes, two ways of being applied.</strong> <em>A stateful policy defines items that you want to preserve for all instances in your MIG</em>; <em>a per-instance configuration defines items to preserve for a specific VM instance</em>. The difference in how they take effect matters operationally: <em>the MIG automatically applies your stateful policy configuration to new and existing instances</em>, whereas <em>when creating or updating per-instance configurations, you can choose whether to apply the new configuration manually or have it applied automatically</em>. A policy is a property of the group; a per-instance configuration is a statement about one named member, and you decide when it lands.
+    </p>
+    <p>
+      <strong>What can be preserved is a short, specific list.</strong> Instance names; <em>persistent disks, including support for disks that are not defined in the instance template</em>; instance-specific metadata; and IP addresses. The disk clause is the interesting one &mdash; a volume attached to a particular VM after the fact, which the template knows nothing about, can still be preserved. Names are the exception to all of this: <em>all MIGs support custom and preservable instance names</em>, stateful or not.
+    </p>
+    <p>
+      <strong>Preservation is implemented by flipping a flag you already know.</strong> There is no hidden mechanism here. When you mark a disk stateful, <em>the MIG sets autoDelete to FALSE for disks that you configure as stateful</em>, and <em>this prevents deletion of that disk on instance recreation by autohealing, updating, or manual recreation</em>. For everything else, <em>the MIG sets autoDelete to match your instance template configuration</em>. Statefulness is the group taking ownership of a per-disk setting on your behalf, consistently, for the disks you nominated.
+    </p>
+    <p>
+      <strong>Turning it on is not a disruptive act.</strong> Two separate statements in the documentation are worth putting together: <em>updates to a stateful policy do not disrupt running VMs</em>, and <em>changing the value of the autoDelete flag does not disrupt a running VM</em>. So adopting a stateful policy on a group that is already serving does not restart anything. The reconfiguration is cheap; it is the subsequent update behaviour that costs.
+    </p>
+    <p>
+      <strong>Two different kinds of deletion, and only one of them is governed.</strong> This is the distinction to get right. <em>The MIG does not delete stateful resources when autohealing, updating, or recreating instances</em> &mdash; that is the whole point, and it is unconditional. What you choose is the behaviour on permanent deletion, via <code>autoDelete</code> on the resource: with <code>NEVER</code>, the default, <em>the MIG never deletes the disk</em>; with <code>ON_PERMANENT_INSTANCE_DELETION</code>, <em>the MIG deletes the disk when the instance is permanently deleted</em>. Recreation never destroys preserved state. Permanent deletion destroys exactly as much as you said it could.
+    </p>
+    <p>
+      <strong>Metadata is the exception, and it is not configurable.</strong> Disks and IP addresses get a choice; stateful metadata does not. <em>Permanent VM deletion results in the loss of all stateful metadata key-value pairs.</em> If a per-instance metadata value is the only record of something &mdash; a shard assignment, a node identity &mdash; it needs to exist somewhere other than the instance, because no setting will save it from a permanent delete.
+    </p>
+    <p>
+      <strong>The cost lands on updates.</strong> Here is where statefulness collides with #130. A stateful group cannot let the Updater rename its instances, so <em>you must keep the instance names when replacing instances or, equivalently, set the replacement method to RECREATE</em>. <code>RECREATE</code> <em>preserves instance names through an update</em>, and it carries a hard requirement: <em>to use this mode, you must set maxSurge to 0</em>. Setting surge to zero removes the only configuration that gives a zero-downtime rollout, because that configuration is surge above zero with unavailability at zero. A stateful MIG therefore cannot update without a capacity dip. That conclusion is not written in one place; it follows from a limitation on one page and a replacement-method rule on another.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+    <p>
+      The design is conservative in the right direction. The group&rsquo;s own lifecycle actions &mdash; the ones it takes without asking, when a health check fails or an update rolls &mdash; can never destroy preserved state. Only an explicit permanent deletion can, and even then only to the extent you configured. That asymmetry is what makes it safe to leave autohealing enabled on a database node, which is the entire reason to put a stateful workload in a MIG rather than running it by hand.
+    </p>
+    <p>
+      Implementing preservation through <code>autoDelete</code> rather than a bespoke mechanism is worth noticing too. It means the preservation guarantee is visible on the VM resource itself, not only in the group&rsquo;s configuration: you can inspect <code>instances.disks[].autoDelete</code> and see what will happen. A mechanism you can read from the resource you are worried about is easier to trust than one you have to infer from policy.
+    </p>
+    <p>
+      The two scopes also map cleanly onto two real situations. A policy covers the case where every member has the same shape &mdash; every node keeps its data disk. Per-instance configurations cover the case where members are genuinely not alike, which is the normal condition for a cluster with identities. Being able to apply the latter manually matters: a change to one member of a quorum is a thing you want to time yourself.
+    </p>
+    <p>
+      What does not hold up is any expectation that statefulness is free. It costs the surge, and therefore the seamless update, and it narrows the group&rsquo;s freedom to act. The documentation never claims otherwise, but it also never puts the three facts side by side, so the cost is easy to discover late.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+    <div style="overflow-x:auto">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Choice</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Policy or per-instance configuration</td>
+            <td>Policy for uniform members; per-instance for cluster identities</td>
+            <td>A policy applies automatically to new and existing instances; a per-instance configuration can be applied on your schedule, which matters when touching one member of a quorum.</td>
+          </tr>
+          <tr>
+            <td>Behaviour on permanent deletion</td>
+            <td><code>NEVER</code> for anything holding data you cannot regenerate</td>
+            <td>It is the default, and recreation never deletes stateful resources anyway. <code>ON_PERMANENT_INSTANCE_DELETION</code> is for volumes whose lifetime genuinely ends with the VM.</td>
+          </tr>
+          <tr>
+            <td>Where instance identity lives</td>
+            <td>Not solely in stateful metadata</td>
+            <td>Permanent deletion loses all stateful metadata key-value pairs, with no flag to prevent it. Disks and IP addresses have a choice; metadata does not.</td>
+          </tr>
+          <tr>
+            <td>Update strategy</td>
+            <td>Accept a capacity dip, and size the group for it</td>
+            <td><code>RECREATE</code> is mandatory for preserved names and forces <code>maxSurge</code> to 0, which removes the zero-downtime pairing. Plan headroom instead of expecting a seamless rollout.</td>
+          </tr>
+          <tr>
+            <td>Adopting statefulness on a live group</td>
+            <td>Safe to do in place</td>
+            <td>Stateful policy updates do not disrupt running VMs and changing <code>autoDelete</code> does not either, so the switch itself costs no downtime.</td>
+          </tr>
+          <tr>
+            <td>Disks outside the template</td>
+            <td>Preserve them explicitly rather than folding them into the template</td>
+            <td>Preservation supports disks that are not defined in the instance template, so a volume attached to one VM can be kept without reshaping the template for every member.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      A stateful MIG is a narrower promise than it first appears, and the narrowness is what makes it usable. It does not make a VM permanent; it guarantees that the group&rsquo;s own actions &mdash; healing, updating, recreating &mdash; will not take your disk, your address or your name away, and it leaves permanent deletion under your control. Read that way, the feature is less about state than about trust: it is what lets you leave autohealing switched on for a workload where a lost volume would be the actual outage. The bill arrives at update time, as a capacity dip you cannot configure away, and the right response is to plan for it rather than to be surprised by it.
+    </p>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official Google Cloud Reference</h2>
+    <ul>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/how-stateful-migs-work" target="_blank" rel="noopener">How stateful MIGs work</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/stateful-migs" target="_blank" rel="noopener">About stateful MIGs</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/preserved-state" target="_blank" rel="noopener">How operations affect preserved state</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/configuring-stateful-disks-in-migs" target="_blank" rel="noopener">Configure stateful Persistent Disk volumes</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/configuring-stateful-ip-addresses-in-migs" target="_blank" rel="noopener">Configure stateful IP addresses</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/configuring-stateful-metadata-in-migs" target="_blank" rel="noopener">Configure stateful metadata</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/applying-viewing-removing-stateful-config-in-migs" target="_blank" rel="noopener">Apply, view, and remove stateful configuration</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instance-groups/rolling-out-updates-to-managed-instance-groups" target="_blank" rel="noopener">Rolling out updates to managed instance groups</a></li>
+    </ul>
+  </div>
+
+</div>
