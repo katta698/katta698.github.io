@@ -2048,3 +2048,19 @@ function blogResume(media) {
   };
   select(resume.lastIndex(songs),false);
 })().catch(() => { /* Reading the blog remains available if the library is offline. */ });
+
+// Keep the extra assets off desktop and unrelated pages.
+(() => {
+  if (!/^\/blog\/(index\.html)?$/.test(location.pathname) &&
+      !document.querySelector('article .post-body')) return;
+  const mobile = matchMedia('(max-width:820px)');
+  function loadShortcuts() {
+    if (!mobile.matches) return;
+    mobile.removeEventListener('change',loadShortcuts);
+    const jumps = document.createElement('script');
+    jumps.src = '/blog/assets/section-jumps.js?v=1';
+    document.head.append(jumps);
+  }
+  if (mobile.matches) loadShortcuts();
+  else mobile.addEventListener('change',loadShortcuts);
+})();
