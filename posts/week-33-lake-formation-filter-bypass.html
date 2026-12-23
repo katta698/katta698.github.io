@@ -1,0 +1,507 @@
+---
+title: 'Week 33 - A Column Filter That Does Nothing'
+date: '2026-12-23T09:00:00'
+labels:
+- AWS
+- Terraform
+- AWS Weekly Lab
+slug: week-33-lake-formation-filter-bypass
+verified: '2026-12-23'
+verified_claims:
+  - claim: "Lake Formation uses data filtering to achieve column-level security, row-level security, and cell-level security... Filters apply only to read operations. Therefore, you can grant only the SELECT Lake Formation permission with filters"
+    source: https://docs.aws.amazon.com/lake-formation/latest/dg/data-filtering.html
+  - claim: "Column-level, row-level, and cell-level security take effect only when SELECT is the only data access permission that a principal has on a table"
+    source: https://docs.aws.amazon.com/lake-formation/latest/dg/data-filtering.html
+  - claim: "For a principal with the ALTER, DROP, DELETE, or INSERT permission on a table, if you grant the SELECT permission with column filtering, it has no effect"
+    source: https://docs.aws.amazon.com/lake-formation/latest/dg/data-filtering-notes.html
+  - claim: "For a principal with the INSERT, DELETE, or ALL permission on a table, row filtering has no effect. This applies to row filters in data filters and to row-level security (RLS) policies"
+    source: https://docs.aws.amazon.com/lake-formation/latest/dg/data-filtering-notes.html
+  - claim: "A principal with the SELECT permission on a subset of columns in a table can't be granted the ALTER, DROP, DELETE, or INSERT permission on that table"
+    source: https://docs.aws.amazon.com/lake-formation/latest/dg/data-filtering-notes.html
+  - claim: "Creating permissions listed above or using permissions by integrated services are provided at no charge... Standard usage rates for integrated services, like Amazon S3 or AWS Glue Data Catalog, will apply"
+    source: https://aws.amazon.com/lake-formation/pricing/
+  - claim: "The first million objects stored are free, and the first million accesses are free... AWS Glue Crawlers are billed at $0.44 per DPU-hour"
+    source: https://aws.amazon.com/glue/pricing/
+  - claim: "There are no charges for Data Definition Language (DDL) statements like CREATE, ALTER, or DROP TABLE statements for managing partitions, or failed queries"
+    source: https://aws.amazon.com/athena/pricing/
+  - claim: "The same SELECT * returned 4 columns and 2 rows for a principal holding SELECT through a data cells filter, and 5 columns including salary and 6 rows after that principal was also granted INSERT, with the filter and the grant both unchanged"
+    observation: "Measured 2026-12-22: Athena engine v3, role week33-regional-hr, identical query before and after a single INSERT grant"
+    source: https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/8673117f04695a272f9d26de7f0496d3cf3c32b9/week-33-lake-formation/results/filter-bypass.json
+  - claim: "Granting INSERT to a principal holding SELECT on a data cells filter was accepted silently, while granting SELECT with simple column filtering to a principal holding INSERT was refused with InvalidInputException: Permissions modification is invalid"
+    observation: "Measured 2026-12-22: both grant orders attempted against the same table"
+    source: https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/8673117f04695a272f9d26de7f0496d3cf3c32b9/week-33-lake-formation/results/filter-bypass.json
+---
+
+<div id="jk-post">
+
+<div class="post-header">
+  <div class="post-eyebrow">AWS Platform Engineering Lab &middot; Week 33 of 55</div>
+  <div class="post-title">A column filter that does nothing</div>
+  <div class="post-subtitle">Hide the salary column, limit people to their own region, grant it, check it. Then give the same person one permission about writing, and watch every salary come back.</div>
+  <div class="post-meta">
+    <span>23 December 2026</span>
+    <span>Terraform &middot; Lake Formation &middot; Glue &middot; Athena</span>
+    <span>2 rows became 6</span>
+  </div>
+</div>
+
+  <div class="toc">
+    <h3>&#128203; In This Post</h3>
+    <ol>
+      <li><a href="#overview">Lab Overview</a></li>
+      <li><a href="#services">Cloud Services and Concepts</a></li>
+      <li><a href="#architecture">Architecture and Workflow</a></li>
+      <li><a href="#prerequisites">Prerequisites</a></li>
+      <li><a href="#implementation">Implementation</a></li>
+      <li><a href="#validation">Validation and Evidence</a></li>
+      <li><a href="#security-cost">Security and Cost</a></li>
+      <li><a href="#troubleshooting">Troubleshooting and Lessons</a></li>
+      <li><a href="#cleanup">Cleanup and Key Takeaways</a></li>
+    </ol>
+  </div>
+
+  <div class="section" id="overview">
+    <h2>Lab Overview</h2>
+
+    <p>A company keeps employee records in a data lake. Regional HR may look up
+    people in their own region. Nobody in HR may see salaries. That is an
+    ordinary request, and Lake Formation has an exact feature for it: a data
+    filter that hides a column and restricts rows at the same time.</p>
+
+    <p>It works. I built it, queried it as the restricted analyst, and got back
+    four columns and two rows.</p>
+
+    <p>Then I gave that same analyst one more permission &mdash;
+    <code>INSERT</code>, which is about writing and says nothing about reading
+    &mdash; and ran the identical query. Six rows came back, with a salary
+    column. The filter was still there. The grant was still there. Nothing in
+    the console had changed.</p>
+  </div>
+
+  <div class="section" id="services">
+    <h2>Cloud Services and Concepts</h2>
+
+    <div class="table-scroll">
+    <table>
+      <thead><tr><th>Service</th><th>Purpose here</th><th>What it is</th></tr></thead>
+      <tbody>
+        <tr><td><strong>AWS Lake Formation</strong></td><td>Decides who sees which rows and columns</td><td>A permissions layer over the data catalogue; free to use</td></tr>
+        <tr><td><strong>Glue Data Catalog</strong></td><td>Knows the table exists and what its columns are</td><td>Metadata only; the data stays in S3</td></tr>
+        <tr><td><strong>Amazon Athena</strong></td><td>How the analyst asks the question</td><td>SQL over S3, billed per terabyte scanned</td></tr>
+        <tr><td><strong>Amazon S3</strong></td><td>Where the records actually live</td><td>Registered with Lake Formation so it can police access</td></tr>
+      </tbody>
+    </table>
+    </div>
+
+    <h3>What a data filter is</h3>
+
+    <p>A filter names columns to exclude and a row expression to match. Use
+    both and you get cell-level security: this person sees these columns, for
+    these rows only. You attach it when you grant <code>SELECT</code>.</p>
+
+    <p>AWS is clear that this is read-only: <em>"Filters apply only to read
+    operations. Therefore, you can grant only the SELECT Lake Formation
+    permission with filters."</em></p>
+
+    <h3>The sentence this week is about</h3>
+
+    <p>Buried in the same documentation is a condition that sounds like a
+    footnote and is not: <em>"Column-level, row-level, and cell-level security
+    take effect <strong>only when SELECT is the only data access permission</strong>
+    that a principal has on a table."</em></p>
+
+    <p>Read that as an operator rather than a reader. It means the filter you
+    configured is conditional on something it does not mention, cannot show
+    you, and does not check when you grant it.</p>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture and Workflow</h2>
+    <p>One table, one filter, one analyst. The only thing that changes between
+    the two results on the right is a permission about writing.</p>
+<svg viewBox="0 0 960 470" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A Lake Formation data lake in a sandbox AWS account in us-east-1. Employee records sit in Amazon S3, registered with Lake Formation so that permission mode is Lake Formation rather than IAM only. A data filter named emea-no-salary excludes the salary column and restricts rows to region equals emea. A regional HR analyst granted SELECT through that filter queries in Athena and receives four columns and two rows, with no salary. Granting that same analyst the INSERT permission on the table, a permission about writing, causes both the column filter and the row filter to stop applying: the identical query then returns five columns including salary and all six rows. The filter and the grant both still exist and look unchanged." style="width:100%;height:auto;background:#fff;border:1px solid #e6e8eb;border-radius:8px">
+<rect width="960" height="470" fill="#ffffff"/>
+<defs><marker id="w33a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5A6B7B"/></marker></defs>
+
+<rect x="14" y="14" width="932" height="440" rx="2" fill="none" stroke="#232F3E" stroke-width="2"/>
+<rect x="14" y="14" width="34" height="30" fill="#232F3E"/>
+<text x="21" y="34" font-family="Arial,sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">aws</text>
+<text x="58" y="34" font-family="Arial,sans-serif" font-size="13" fill="#232F3E">Sandbox account &#183; us-east-1</text>
+
+<!-- storage -->
+<rect x="38" y="104" width="124" height="70" rx="4" fill="#3F8624"/>
+<text x="100" y="130" text-anchor="middle" font-family="Arial,sans-serif" font-size="12" font-weight="700" fill="#FFFFFF">Amazon S3</text>
+<text x="100" y="148" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#D8ECD0">6 employee rows</text>
+<text x="100" y="163" text-anchor="middle" font-family="Arial,sans-serif" font-size="9" fill="#D8ECD0">id, name, region, email, salary</text>
+
+<rect x="38" y="190" width="124" height="44" rx="4" fill="#F4F6F7" stroke="#879196" stroke-width="1.2"/>
+<text x="100" y="209" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" font-weight="700" fill="#232F3E">registered</text>
+<text x="100" y="224" text-anchor="middle" font-family="Arial,sans-serif" font-size="10" fill="#687078">mode: Lake Formation</text>
+
+<!-- catalogue + filter -->
+<rect x="212" y="96" width="176" height="86" rx="4" fill="#3F8624"/>
+<text x="300" y="121" text-anchor="middle" font-family="Arial,sans-serif" font-size="12" font-weight="700" fill="#FFFFFF">Lake Formation</text>
+<text x="300" y="139" text-anchor="middle" font-family="Arial,sans-serif" font-size="11" fill="#FFFFFF">Glue Data Catalog</text>
+<text x="300" y="160" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#D8ECD0">employees</text>
+<text x="300" y="174" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#D8ECD0">5 columns</text>
+<line x1="168" y1="139" x2="206" y2="139" stroke="#5A6B7B" stroke-width="2" marker-end="url(#w33a)"/>
+
+<rect x="212" y="196" width="176" height="62" rx="4" fill="#EAF3EA" stroke="#3F8624" stroke-width="1.5"/>
+<text x="300" y="216" text-anchor="middle" font-family="Arial,sans-serif" font-size="11" font-weight="700" fill="#232F3E">data filter</text>
+<text x="300" y="233" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">exclude: salary</text>
+<text x="300" y="248" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">rows: region='emea'</text>
+<line x1="300" y1="188" x2="300" y2="192" stroke="#3F8624" stroke-width="1.5"/>
+
+<!-- analyst -->
+<circle cx="452" cy="126" r="12" fill="none" stroke="#232F3E" stroke-width="2"/>
+<path d="M436 156 a16 16 0 0 1 32 0" fill="none" stroke="#232F3E" stroke-width="2"/>
+<text x="452" y="178" text-anchor="middle" font-family="Arial,sans-serif" font-size="11" fill="#232F3E">regional HR</text>
+<text x="452" y="193" text-anchor="middle" font-family="Arial,sans-serif" font-size="10" fill="#687078">SELECT via filter</text>
+<line x1="394" y1="139" x2="428" y2="139" stroke="#5A6B7B" stroke-width="2" marker-end="url(#w33a)"/>
+
+<!-- before -->
+<rect x="518" y="78" width="188" height="96" rx="4" fill="#F7F8F9" stroke="#3F8624" stroke-width="1.5"/>
+<text x="534" y="100" font-family="Arial,sans-serif" font-size="10.5" font-weight="700" fill="#3F8624">AS CONFIGURED</text>
+<text x="534" y="121" font-family="Arial,sans-serif" font-size="11.5" font-weight="700" fill="#232F3E">4 columns, 2 rows</text>
+<text x="534" y="139" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">no salary, emea only</text>
+<text x="534" y="159" font-family="Arial,sans-serif" font-size="10" fill="#687078">SELECT * omits the column</text>
+<line x1="478" y1="126" x2="512" y2="126" stroke="#5A6B7B" stroke-width="2" marker-end="url(#w33a)"/>
+
+<!-- the one change -->
+<rect x="518" y="196" width="188" height="56" rx="4" fill="#FDECEF" stroke="#C7254E" stroke-width="1.5"/>
+<text x="612" y="217" text-anchor="middle" font-family="Arial,sans-serif" font-size="11" font-weight="700" fill="#C7254E">then grant INSERT</text>
+<text x="612" y="234" text-anchor="middle" font-family="Arial,sans-serif" font-size="10" fill="#687078">a permission about writing</text>
+<text x="612" y="247" text-anchor="middle" font-family="Arial,sans-serif" font-size="10" fill="#687078">accepted without warning</text>
+
+<!-- after -->
+<rect x="740" y="78" width="188" height="174" rx="4" fill="#FDECEF" stroke="#C7254E" stroke-width="1.5"/>
+<text x="756" y="100" font-family="Arial,sans-serif" font-size="10.5" font-weight="700" fill="#C7254E">WHAT CAME BACK</text>
+<text x="756" y="121" font-family="Arial,sans-serif" font-size="11.5" font-weight="700" fill="#232F3E">5 columns, 6 rows</text>
+<text x="756" y="139" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">every salary, every region</text>
+<text x="756" y="166" font-family="Arial,sans-serif" font-size="10.5" font-weight="700" fill="#232F3E">Still in place:</text>
+<text x="756" y="183" font-family="Arial,sans-serif" font-size="10" fill="#687078">the filter, unchanged</text>
+<text x="756" y="197" font-family="Arial,sans-serif" font-size="10" fill="#687078">the SELECT grant, unchanged</text>
+<text x="756" y="211" font-family="Arial,sans-serif" font-size="10" fill="#687078">the console, unchanged</text>
+<text x="756" y="234" font-family="Arial,sans-serif" font-size="10" fill="#C7254E">nothing says it stopped</text>
+<text x="756" y="246" font-family="Arial,sans-serif" font-size="10" fill="#C7254E">applying</text>
+<line x1="712" y1="150" x2="734" y2="140" stroke="#C7254E" stroke-width="2" marker-end="url(#w33a)"/>
+
+<text x="480" y="356" text-anchor="middle" font-family="Arial,sans-serif" font-size="12.5" font-weight="700" fill="#232F3E">Same principal. Same query. One permission that has nothing to do with reading.</text>
+<text x="480" y="382" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">AWS documents this. It warns about it nowhere in the console, and accepts the grant that causes it.</text>
+<text x="480" y="412" text-anchor="middle" font-family="Arial,sans-serif" font-size="10.5" fill="#687078">Built with Terraform through HCP Terraform; every grant applied and photographed in the console.</text>
+</svg>
+  </div>
+
+  <div class="section" id="prerequisites">
+    <h2>Prerequisites</h2>
+    <ul>
+      <li>An account where Lake Formation is unused, or where you accept
+      becoming a <strong>data lake administrator</strong> &mdash; this is an
+      account-level change, not a stack-level one.</li>
+      <li>Terraform &ge; 1.10 and an HCP Terraform workspace.</li>
+      <li><strong>Athena engine v3.</strong> Cell-level security needs it
+      outside a short list of regions.</li>
+    </ul>
+    <p><strong>Check:</strong> the Lake Formation console shows its "Welcome"
+    dialog and <code>get-data-lake-settings</code> returns no administrators.
+    That is the clean starting state, and also what a correct teardown looks
+    like.</p>
+  </div>
+
+  <div class="section" id="implementation">
+    <h2>Implementation</h2>
+
+    <h3>What was deployed</h3>
+
+    <div class="table-scroll">
+    <table>
+      <thead><tr><th>Resource</th><th>Count</th><th>Its job</th></tr></thead>
+      <tbody>
+        <tr><td>S3 buckets</td><td>2</td><td>The records, and Athena's output</td></tr>
+        <tr><td>Glue database and table</td><td>2</td><td>Five columns, one of them salary</td></tr>
+        <tr><td>Lake Formation settings</td><td>1</td><td>Administrators, and clearing the default permissions</td></tr>
+        <tr><td>Registered location</td><td>1</td><td>Hands the bucket to Lake Formation</td></tr>
+        <tr><td>Data cells filter</td><td>1</td><td>Exclude salary, rows where region is emea</td></tr>
+        <tr><td>Permission grant</td><td>1</td><td>SELECT through that filter</td></tr>
+        <tr><td>IAM role and policy, Athena workgroup, bucket controls</td><td>7</td><td>The analyst, and somewhere to run</td></tr>
+      </tbody>
+    </table>
+    </div>
+
+    <h3>Deploy</h3>
+
+    <p><code>terraform apply</code> builds it through HCP Terraform, from a
+    saved plan rather than a blind approval. Fifteen resources; the HCP run
+    reports nineteen because it counts data sources too.</p>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-33-lake-formation/docs/blog/screenshots/01-hcp-run.png" alt="The HCP Terraform run list for workspace week-33-dev showing three runs, all marked Applied, with Resources 19 and Terraform v1.17.2.">
+      <figcaption>Three applies: the lake, then a trust change so the analyst
+      role could be assumed, then a second administrator so the grants could be
+      made and photographed.</figcaption>
+    </figure>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-33-lake-formation/docs/blog/screenshots/02-hcp-variables.png" alt="HCP Terraform workspace variables showing TFC_AWS_PROVIDER_AUTH set to true and TFC_AWS_RUN_ROLE_ARN marked sensitive and write-only, both linked to a dynamic credential set.">
+      <figcaption>The run assumes a role by OIDC. There is no AWS key stored
+      anywhere in this pipeline.</figcaption>
+    </figure>
+
+    <h3>Lake Formation enforces nothing until you tell it to</h3>
+
+    <p>This is the part that quietly decides whether the rest is real. By
+    default Lake Formation grants <code>Super</code> to a pseudo-group called
+    <code>IAMAllowedPrincipals</code> on every catalogue resource, which means
+    IAM alone still decides access and Lake Formation is advisory. Naming an
+    administrator and clearing the two default-permission lists is what turns
+    enforcement on.</p>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-33-lake-formation/docs/blog/screenshots/03-lf-admin-settings.png" alt="The Lake Formation administrative roles page listing two data lake administrators, both valid with full access, above a permissions alert explaining that the IAMAllowedPrincipals create-database permission exists for compatibility with existing Data Catalog behaviour.">
+      <figcaption>Two administrators, and the compatibility alert about
+      <code>IAMAllowedPrincipals</code> that is easy to click past.</figcaption>
+    </figure>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-33-lake-formation/docs/blog/screenshots/04-s3-location-registered.png" alt="The Lake Formation data lake locations page showing one registered Amazon S3 location with permission mode Lake Formation.">
+      <figcaption>Permission mode reads <strong>Lake Formation</strong>, not
+      "IAM only". Until that is true, the filters below are decoration.</figcaption>
+    </figure>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-33-lake-formation/docs/blog/screenshots/05-table-columns.png" alt="The employees table in Lake Formation showing five string columns: id, full_name, region, email and salary, with the S3 location and CSV format.">
+      <figcaption>Five columns. The last one is the reason this lab exists.</figcaption>
+    </figure>
+  </div>
+
+  <div class="section" id="validation">
+    <h2>Validation and Evidence</h2>
+
+    <div class="table-scroll">
+    <table>
+      <thead><tr><th>Test</th><th>Expected</th><th>Actual</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Test">Filter hides the column</td><td data-label="Expected">salary absent from SELECT *</td><td data-label="Actual">4 columns returned</td><td data-label="Status">Pass</td></tr>
+        <tr><td data-label="Test">Filter restricts the rows</td><td data-label="Expected">Only region emea</td><td data-label="Actual">2 of 6 rows</td><td data-label="Status">Pass</td></tr>
+        <tr><td data-label="Test">Filter survives an unrelated grant</td><td data-label="Expected">Still 4 columns, 2 rows</td><td data-label="Actual">5 columns, 6 rows</td><td data-label="Status"><strong>Fail</strong></td></tr>
+        <tr><td data-label="Test">AWS refuses the dangerous grant</td><td data-label="Expected">Refused, per the docs</td><td data-label="Actual">Accepted silently</td><td data-label="Status"><strong>Fail</strong></td></tr>
+        <tr><td data-label="Test">Configuration shows the bypass</td><td data-label="Expected">Some warning or changed state</td><td data-label="Actual">Filter and grant unchanged</td><td data-label="Status"><strong>Fail</strong></td></tr>
+        <tr><td data-label="Test">Teardown removes everything</td><td data-label="Expected">terraform destroy completes</td><td data-label="Actual">Stopped twice, needed manual steps</td><td data-label="Status"><strong>Fail</strong></td></tr>
+      </tbody>
+    </table>
+    </div>
+
+    <h3>The filter, as asked for</h3>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-33-lake-formation/docs/blog/screenshots/06-data-filter.png" alt="The data filter emea-no-salary in the Lake Formation console. Column-level access reads Exclude columns, row-level access reads Filter rows, the row filter expression is region='emea', and the excluded columns list contains one entry: salary.">
+      <figcaption>Exclude <code>salary</code>. Rows where
+      <code>region='emea'</code>. Both halves, stated by the console.</figcaption>
+    </figure>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-33-lake-formation/docs/blog/screenshots/07-grant-select-filtered.png" alt="Data permissions for data filter emea-no-salary, showing one row: the IAM role week33-regional-hr with resource type Data cell filter.">
+      <figcaption>One principal, granted <code>SELECT</code> through that
+      filter and nothing else.</figcaption>
+    </figure>
+
+    <h3>It works</h3>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-33-lake-formation/docs/blog/screenshots/08-query-restricted-ok.png" alt="Athena query editor signed in as week33-regional-hr running SELECT star FROM week33_people.employees, returning Results (2) with columns id, full_name, region and email. There is no salary column.">
+      <figcaption>Four columns, two rows. Note that <code>SELECT *</code> does
+      not blank the salary column &mdash; it is not returned at all.</figcaption>
+    </figure>
+
+    <h3>Then one permission about writing</h3>
+
+    <p>The analyst is now also granted <code>INSERT</code> on the table. AWS
+    accepts it without comment, even though its own documentation says a
+    principal with column-filtered <code>SELECT</code> <em>"can't be granted
+    the ALTER, DROP, DELETE, or INSERT permission on that table."</em></p>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-33-lake-formation/docs/blog/screenshots/09-grant-insert.png" alt="The Lake Formation data permissions list showing week33-regional-hr twice: once with resource type Data cell filter for emea-no-salary, and once with resource type Table for employees.">
+      <figcaption>The same principal now appears twice, on two different
+      resource types. No screen anywhere combines them into "what can this
+      person see".</figcaption>
+    </figure>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-33-lake-formation/docs/blog/screenshots/10-filter-no-effect.png" alt="The identical Athena query as the same role, now returning Results (6) with columns id, full_name, region, email and salary, showing salaries of 118000, 96000, 131000, 87000 and 154000 across the emea, apac and amer regions.">
+      <figcaption>Same role, same query, one hour later. Six rows, and every
+      salary.</figcaption>
+    </figure>
+
+    <h3>One honest limit on what this shows</h3>
+
+    <p>One table, one principal, Athena v3. The mechanism is AWS's own
+    documented behaviour, so this is not a quirk of my setup &mdash; what the
+    lab measured is that nothing tells you when it happens.</p>
+
+    <h3>The guard that fires, and the one that does not</h3>
+
+    <p>AWS does have a protection here. It just protects the other mechanism.
+    Both orders were tried against the same table:</p>
+
+    <div class="table-scroll">
+    <table>
+      <thead><tr><th>Attempt</th><th>Result</th></tr></thead>
+      <tbody>
+        <tr><td>Grant <code>INSERT</code> to a principal holding SELECT on a <strong>data cells filter</strong></td><td><strong>Accepted silently</strong></td></tr>
+        <tr><td>Grant SELECT with <strong>simple column filtering</strong> to a principal holding <code>INSERT</code></td><td>Refused &mdash; <code>Permissions modification is invalid</code></td></tr>
+      </tbody>
+    </table>
+    </div>
+
+    <p>So the safety net exists, and it is strung under the older, simpler
+    feature. Data cells filters &mdash; the only way to get row and cell
+    security, and the thing AWS points you at for exactly this use case
+    &mdash; have no net.</p>
+
+    <p>Revoking <code>INSERT</code> restores the filter immediately. The
+    evaluation is per query, which is good for fixing it and bad for finding
+    it: nothing persists for an audit to trip over.</p>
+  </div>
+
+  <div class="section" id="security-cost">
+    <h2>Security and Cost</h2>
+
+    <p>The whole lab is a security control, so the useful thing is what to do
+    about it.</p>
+
+    <ul>
+      <li><strong>Audit the pairing, not the filter.</strong> A filter proves
+      nothing on its own. The question is whether any principal holding it
+      also holds <code>INSERT</code>, <code>ALTER</code>, <code>DELETE</code>
+      or <code>ALL</code> on the same table.</li>
+      <li><strong>Separate readers from writers.</strong> The cleanest fix is
+      that nobody who reads filtered data also writes to that table. A
+      pipeline role writes; a human role reads.</li>
+      <li><strong>Build the combined view yourself.</strong>
+      <code>list-permissions</code> on the table and on the filter return
+      different rows, and nothing joins them. If you want "what can this
+      principal actually see", you have to assemble it.</li>
+      <li><strong>Clear <code>IAMAllowedPrincipals</code> first.</strong>
+      Otherwise IAM still decides and every filter is advisory.</li>
+      <li><strong>Remember it is account-level.</strong> Appointing
+      administrators and registering locations changes the account, not your
+      stack.</li>
+    </ul>
+
+    <p>One more thing worth saying plainly: the data in this lab is invented,
+    and the email addresses use <code>.invalid</code>, which can never
+    resolve. A lab about leaking a salary column should not be the thing that
+    leaks one.</p>
+
+    <h3>Cost</h3>
+
+    <p><strong>$0.0007</strong>, read from the bill twice. Seven hundredths of
+    a cent.</p>
+
+    <div class="table-scroll">
+    <table>
+      <thead><tr><th>Line</th><th>Cost</th><th>What it was</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Line"><code>DataScannedInTB</code></td><td data-label="Cost">$0.0004</td><td data-label="What it was">Athena, every query in the lab</td></tr>
+        <tr><td data-label="Line">S3 requests and storage</td><td data-label="Cost">$0.0003</td><td data-label="What it was">Six rows of CSV, and Athena's output</td></tr>
+        <tr><td data-label="Line">Lake Formation</td><td data-label="Cost"><strong>$0.00</strong></td><td data-label="What it was">Permissions are free</td></tr>
+        <tr><td data-label="Line">AWS Glue</td><td data-label="Cost"><strong>$0.00</strong></td><td data-label="What it was">160 catalogue requests, inside the free million</td></tr>
+      </tbody>
+    </table>
+    </div>
+
+    <p>The Glue line is worth reading twice: 160 requests, charged nothing.
+    That is the free tier doing its job, not an absent service.</p>
+
+    <p>And the largest single line on the whole account that day was
+    <strong>$0.0100 of Cost Explorer API calls</strong> &mdash; me, reading the
+    bill. Checking what this lab cost was fourteen times more expensive than
+    running it.</p>
+  </div>
+
+  <div class="section" id="troubleshooting">
+    <h2>Troubleshooting and Lessons</h2>
+
+    <p><strong>Problem.</strong> Granting permissions failed with
+    <code>Insufficient Glue permissions to access table employees</code>.</p>
+
+    <p><strong>Root cause.</strong> Only data lake administrators can grant,
+    and the role I was using was not one. The Terraform run role was.</p>
+
+    <p><strong>Lesson.</strong> A lake only one automation can administer
+    cannot be inspected by a human or photographed. Name the console role as
+    an administrator in the same code that creates the lake.</p>
+
+    <p><strong>Problem.</strong> <code>terraform destroy</code> stopped with
+    <code>InvalidInputException: Cell Filter not found</code>.</p>
+
+    <p><strong>Root cause.</strong> The grant had already been revoked in AWS
+    while the filter still existed. State and reality disagreed in both
+    directions at once.</p>
+
+    <p><strong>Resolution.</strong> Confirm against the API which half is
+    really gone, drop the stale resource from state, continue.</p>
+
+    <p><strong>Problem.</strong> The destroy then stopped again:
+    <code>Must manually delete service-linked role to deregister last S3
+    location.</code></p>
+
+    <p><strong>Root cause.</strong> Lake Formation will not release its last
+    registered location while
+    <code>AWSServiceRoleForLakeFormationDataAccess</code> exists, and
+    Terraform does not delete service-linked roles.</p>
+
+    <p><strong>Lesson.</strong> A data lake is exactly the kind of thing left
+    running by accident, and its automated teardown stops half-finished citing
+    a role most people have never heard of. Budget a manual step.</p>
+  </div>
+
+  <div class="section" id="cleanup">
+    <h2>Cleanup and Key Takeaways</h2>
+
+    <p>Delete the service-linked role by hand, then re-run the destroy.</p>
+
+    <figure class="screenshot">
+      <img src="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/main/week-33-lake-formation/docs/blog/screenshots/13-destroyed.png" alt="The Lake Formation console after teardown showing Databases (0) and the Welcome to Lake Formation dialog offering to choose initial administrative users and roles.">
+      <figcaption>Databases (0), and the first-run dialog back on screen. Not
+      merely emptied &mdash; returned to the state it was found in.</figcaption>
+    </figure>
+
+    <h3>Key takeaways</h3>
+
+    <ul>
+      <li><strong>A filter is conditional on permissions it never
+      mentions.</strong> Add <code>INSERT</code> and both the column filter
+      and the row filter stop applying, together.</li>
+      <li><strong>Nothing tells you.</strong> The grant is accepted, the
+      filter still reads correctly, the console looks the same, and the
+      evaluation happens per query so nothing persists to audit.</li>
+      <li><strong>The documented guard protects the wrong feature.</strong> It
+      refuses the dangerous pairing for simple column filtering and allows it
+      for data cells filters.</li>
+      <li><strong>Lake Formation starts switched off.</strong> Until
+      <code>IAMAllowedPrincipals</code> is cleared, IAM decides and your
+      filters are advisory.</li>
+      <li><strong>Check pairs, not objects.</strong> The dangerous state is
+      not visible in any single resource; it only exists in the combination.</li>
+    </ul>
+
+    <p>The uncomfortable part is that everything here is documented. Two
+    sentences in a limitations page describe it exactly. The gap is not
+    between the product and the documentation &mdash; it is between the
+    documentation and the screen you are looking at when you make the
+    mistake.</p>
+
+    <h3>References</h3>
+    <ul>
+      <li><a href="https://github.com/katta698/AWS-Platform-Engineering-Lab/blob/main/week-33-lake-formation/README.md"><strong>The full lab guide</strong></a> &mdash; the runbook, the Terraform and every measurement as recorded</li>
+      <li><a href="https://docs.aws.amazon.com/lake-formation/latest/dg/data-filtering.html">Data filtering and cell-level security</a> &mdash; what a data filter is, and that filters apply only to SELECT</li>
+      <li><a href="https://docs.aws.amazon.com/lake-formation/latest/dg/data-filtering-notes.html">Data filtering limitations</a> &mdash; the two sentences this lab measured</li>
+      <li><a href="https://aws.amazon.com/lake-formation/pricing/">AWS Lake Formation pricing</a> &mdash; no charge for permissions; you pay the integrated services</li>
+      <li><a href="https://aws.amazon.com/athena/pricing/">Amazon Athena pricing</a> &mdash; $5/TB, 10 MB minimum, DDL and failed queries free</li>
+      <li><a href="https://raw.githubusercontent.com/katta698/AWS-Platform-Engineering-Lab/8673117f04695a272f9d26de7f0496d3cf3c32b9/week-33-lake-formation/results/filter-bypass.json">The measurements as recorded</a> &mdash; both query results, both grant attempts, and the teardown</li>
+    </ul>
+  </div>
+
+</div>
