@@ -1700,3 +1700,52 @@
     });
   });
 })();
+
+// A first Play requests a shared recording. Page views never request audio.
+(function () {
+  const header = document.querySelector('article .post-header');
+  const path = location.pathname.match(/^\/blog\/([a-z0-9-]{1,190})\/(?:index\.html)?$/);
+  if (!header || !path || document.getElementById('bella-summary')) return;
+  const title = 'Audio summary · Bella AI voice · elevenlabs.io';
+  const box = document.createElement('div');
+  box.id = 'bella-summary';
+  box.style.cssText = 'margin:1rem 0;display:grid;justify-items:start;gap:.45rem';
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.style.cssText = 'cursor:pointer;font:inherit;font-size:.94rem;color:inherit;background:transparent;border:1px solid currentColor;border-radius:24px;min-height:44px;padding:.5rem 1rem';
+  button.textContent = '▶  Listen to summary';
+  button.title = title;
+  const credit = document.createElement('small');
+  credit.textContent = 'Bella AI voice · elevenlabs.io';
+  const status = document.createElement('small');
+  status.setAttribute('role', 'status');
+  box.append(button, credit, status);
+  header.append(box);
+  button.addEventListener('click', async function (event) {
+    if (!event.isTrusted || button.disabled) return;
+    button.disabled = true;
+    status.textContent = 'Preparing audio…';
+    try {
+      const response = await fetch('https://jayanth-audio.katta-jayant.workers.dev/bella/' + path[1], {
+        method: 'POST', headers: {'X-Listen': '1'}, credentials: 'omit', referrerPolicy: 'no-referrer'
+      });
+      if (response.status !== 200 || !response.headers.get('Content-Type')?.startsWith('audio/')) {
+        status.textContent = [202,409,429].includes(response.status) ? await response.text() : 'Audio is temporarily unavailable.';
+        button.disabled = false;
+        return;
+      }
+      const player = document.createElement('audio');
+      player.controls = true;
+      player.title = title;
+      player.setAttribute('aria-label', title);
+      player.style.cssText = 'width:100%;max-width:24rem';
+      player.src = URL.createObjectURL(await response.blob());
+      button.replaceWith(player);
+      status.textContent = '';
+      try { await player.play(); } catch { status.textContent = 'Tap Play to listen.'; }
+    } catch {
+      status.textContent = 'Audio is temporarily unavailable.';
+      button.disabled = false;
+    }
+  });
+})();
