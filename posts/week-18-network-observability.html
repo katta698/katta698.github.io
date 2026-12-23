@@ -1,0 +1,400 @@
+---
+title: 'Terraform can switch VPC Flow Logs on. It cannot switch them off.'
+slug: week-18-network-observability
+draft: true
+date: '2026-12-23T12:00:00'
+verified: '2026-12-23'
+verified_claims:
+  - claim: "VPC Flow Logs is disabled by default on a new subnet, and the Compute Engine subnet field and the Network Management API are two separate ways to configure it."
+    source: https://docs.cloud.google.com/vpc/docs/using-flow-logs
+  - claim: "Dropped-traffic records carry disposition=DROPPED and a drop_reason such as FIREWALL_DENY, and are generated separately from standard records."
+    source: https://docs.cloud.google.com/vpc/docs/about-flow-logs-records
+  - claim: "Network Telemetry is billed at $0.25 per GiB in the first tier with no free tier."
+    source: https://cloud.google.com/vpc/pricing
+labels: [GCP, Terraform, GCP Weekly Lab]
+---
+<style>.wk18 .table-scroll{overflow:auto}
+.wk18 .toc,.wk18 .toc li,.wk18 .toc a{overflow-wrap:anywhere;white-space:normal}
+@media(max-width:650px){.wk18 .toc ol{columns:1!important}.wk18 .toc{max-width:100%;overflow:auto}.wk18 .section{min-width:0;overflow-wrap:anywhere}}
+.wk18 figure.screenshot figcaption ol.keys{display:flex;flex-wrap:wrap;gap:6px 16px;list-style:none;counter-reset:badge;margin:8px 0 0;padding:0}
+.wk18 figure.screenshot figcaption ol.keys li{list-style:none;counter-increment:badge;margin:0;padding:0;font:normal 14px/1.55 system-ui}
+.wk18 ol.keys li:before{content:counter(badge);display:inline-block;text-align:center;background:#ff9900;color:#261800;border-radius:50%;width:20px;line-height:20px;font-size:12px;font-weight:700;margin-right:6px}
+.wk18 .original{display:inline-block;margin:4px 0 0 8px;font-size:12px}
+.wk18 .keys+.original{margin-left:0}
+.wk18 .screenshot img{display:block;margin:auto;max-width:100%;height:auto}
+.wk18 .screenshot{margin:18px auto}
+.wk18 .screenshot figcaption{font-style:normal}
+.wk18 .section h3{line-height:1.35}
+</style>
+<div id="jk-post" class="wk18">
+<div class="post-header">
+<div class="post-eyebrow">GCP Platform Engineering Lab &middot; Week 18 of 58</div>
+<div class="post-title">Terraform can switch VPC Flow Logs on. It cannot switch them off.</div>
+<div class="post-subtitle">And the records that tell you a firewall blocked something come from the one API Terraform cannot point at a subnet.</div>
+</div>
+<div class="toc">
+<h3>&#128203; In This Post</h3>
+<ol>
+<li><a href="#overview">Lab Overview</a></li>
+<li><a href="#services">Cloud Services and Concepts</a></li>
+<li><a href="#architecture">Architecture and Workflow</a></li>
+<li><a href="#prerequisites">Prerequisites</a></li>
+<li><a href="#implementation">Implementation</a></li>
+<li><a href="#validation">Validation and Evidence</a></li>
+<li><a href="#security-cost">Security and Cost</a></li>
+<li><a href="#troubleshooting">Troubleshooting and Lessons</a></li>
+<li><a href="#cleanup">Cleanup and Key Takeaways</a></li>
+</ol>
+</div>
+
+<div class="section" id="overview">
+<h2>Lab Overview</h2>
+
+<p>A connection times out. Somebody asks the obvious question &mdash; was it
+blocked? &mdash; and the answer is supposed to be in the logs.</p>
+
+<p>This week turns on the logging a platform team is told to turn on, and then
+asks what it can actually answer. Two VMs in one VPC, one port permitted and
+one denied, and three separate switches that are all off on a network nobody
+has touched. Everything is built by Terraform through HCP Terraform, in three
+stages, so the before states are real rather than staged.</p>
+
+<p>The headline turned out not to be the one I planned. Flow logs do record a
+firewall denial now &mdash; that reached general availability in August &mdash;
+but only if you configure them through the API that Terraform cannot point at
+a subnet. And once Terraform has switched them on, it cannot switch them off,
+while <code>plan</code> reports that everything matches.</p>
+
+<h3>What this gives app teams</h3>
+<div class="table-scroll">
+<table>
+<thead><tr><th>Capability</th><th>Who consumes it</th><th>What it replaces</th></tr></thead>
+<tbody>
+<tr><td>An answer to "was my connection blocked, and by what?"</td><td>Any team debugging a timeout</td><td>A ticket to the network team, and guesswork</td></tr>
+<tr><td>Evidence that a denial happened at all</td><td>Security, incident review</td><td>"The firewall is configured correctly" offered as proof</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+
+<div class="section" id="services">
+<h2 id="services">Cloud Services and Concepts</h2>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Service</th><th>Purpose here</th><th>What it is</th></tr></thead>
+<tbody>
+<tr><td>VPC Flow Logs</td><td>Records which connections happened</td><td>Sampled records of traffic entering and leaving VM network interfaces, written to Cloud Logging. Off by default on every new subnet.</td></tr>
+<tr><td>Dropped-traffic records</td><td>Records which connections did <em>not</em> happen</td><td>A separate kind of flow record, GA since August 2026, carrying <code>disposition=DROPPED</code> and a <code>drop_reason</code> such as <code>FIREWALL_DENY</code>.</td></tr>
+<tr><td>Firewall Rules Logging</td><td>Records <em>which rule</em> decided</td><td>A per-rule setting, independent of the subnet's. Writes its own log stream, with the rule's name, priority and direction.</td></tr>
+<tr><td>Compute Engine subnet field</td><td>How Terraform configures flow logs</td><td>The original path: a <code>log_config</code> block on the subnet itself.</td></tr>
+<tr><td>Network Management API</td><td>The path Google recommends</td><td>A separate configuration object that can target an organization, a network, a subnet, a VLAN attachment or a VPN tunnel.</td></tr>
+<tr><td>Network Intelligence Center</td><td>The managed views over all of it</td><td>Flow Analyzer queries flow logs without SQL; Network Analyzer volunteers findings about the network nobody asked for.</td></tr>
+<tr><td>Compute Engine</td><td>The two probes</td><td>Two e2-micro VMs on Debian 12 with no external IP. The server listens on both ports, so the firewall is the only difference between a success and a timeout.</td></tr>
+<tr><td>VPC firewall</td><td>The subject</td><td>One allow rule, one deny rule, and an IAP rule so the probes can be reached without public addresses.</td></tr>
+<tr><td>Identity-Aware Proxy</td><td>Shell access without a public address</td><td>Tunnels SSH through Google's infrastructure. Neither probe has an external IP and there is no bastion.</td></tr>
+<tr><td>Terraform</td><td>Builds every stage</td><td>Terraform 1.14.8 with <code>hashicorp/google</code> 6.50.0, applied through HCP Terraform with federated credentials.</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>Three switches, not one</h3>
+
+<p>The thing to hold on to is that "logging" is not a setting. It is three
+independent switches on three different objects, and a new network has all of
+them off.</p>
+
+<p>The <strong>subnet</strong> decides whether flows are recorded at all.
+The <strong>rule</strong> decides whether its own decisions are recorded. And
+the <strong>log bucket</strong> decides whether the managed analysis views work
+over any of it. Turning on the first tells you connections happened. It does
+not tell you which rule stopped the ones that did not, and it does not make
+Flow Analyzer show your traffic.</p>
+
+<h3>Why a sampled log is not an audit trail</h3>
+
+<p>Flow logs are sampled and aggregated. Sampling is a number you can set;
+aggregation is not. Within an aggregation interval &mdash; five seconds by
+default &mdash; flows that look alike are consolidated into one record. So the
+number of records is not the number of connections, and turning sampling up to
+100% does not change that. Figure 11 measures the gap.</p>
+</div>
+
+<div class="section" id="architecture">
+<h2>Architecture and Workflow</h2>
+
+<figure><img src="/blog/assets/diagrams/week-18-network-observability.svg" alt="A client and a server in one VPC, an allow rule and a deny rule between them, and three separate logging switches on the subnet, the rule and the log bucket, each answering a different question about the same denied connection." style="width:100%;height:auto"><figcaption>One denied connection, three logs that could explain it, and three separate switches &mdash; all off on a network nobody has touched.</figcaption></figure>
+<p>One VPC, one subnet, two VMs. The client opens connections to the server on
+two ports: 8080, which an allow rule permits, and 8443, which a deny rule
+refuses. <strong>The server listens on both.</strong> That detail is the
+experiment: if it listened only on the permitted port, a failure on the other
+could be a closed port rather than the firewall, and those are distinguishable
+from the client &mdash; a refusal arrives at once, a firewall drop times out.
+With both bound, the firewall is the only variable.</p>
+
+<ol>
+<li>Terraform creates the VPC, the subnet, both probes and all three firewall rules, with no logging anywhere.</li>
+<li>The client connects to both ports. One succeeds, one times out.</li>
+<li>Logs Explorer is asked what happened. It has nothing.</li>
+<li>A second apply turns on flow logs for the subnet. The same two connections are repeated.</li>
+<li>A third apply turns on logging for the deny rule, and the same two connections are repeated again.</li>
+<li>Everything is destroyed, and the teardown is checked against the service rather than against Terraform's exit code.</li>
+</ol>
+
+<h3>Why three applies</h3>
+
+<p>Because the week's before states have to exist. A single apply would create
+the subnet with logging already on, and there would be no honest way to
+photograph a network that records nothing, or an empty Logs Explorer, or a drop
+record that cannot name the rule. Each stage boundary exists because a figure
+above it needs a state the next apply destroys.</p>
+</div>
+
+<div class="section" id="prerequisites">
+<h2>Prerequisites</h2>
+<ul>
+<li>A lab project with billing enabled &mdash; Network Telemetry has no free tier</li>
+<li>Compute network, instance and security admin, plus <code>roles/logging.viewer</code></li>
+<li>IAP TCP forwarding, because the probes have no external addresses</li>
+<li>Terraform &ge; 1.9 with <code>hashicorp/google</code> ~&gt; 6.50, and an HCP Terraform workspace</li>
+</ul>
+</div>
+
+<div class="section" id="implementation">
+<h2>Implementation</h2>
+
+<h3>How to read the figures that follow</h3>
+
+<p>Terraform builds this; the console explains it. <strong>Nothing here was
+created by clicking.</strong> Every resource was applied from the Terraform in
+the repository, in three stages, so that each state the measurements need could
+be reached and then left behind. The terminal figures are the measurements,
+because a connection succeeding or timing out is a client-side result that no
+console screen shows.</p>
+
+<h3>Step 1 &mdash; Apply one: a network that records nothing</h3>
+
+<p>The first apply creates the VPC, the subnet, both probes and the three
+firewall rules. No logging is configured anywhere, which is not a choice this
+lab made &mdash; it is what a new subnet is.</p>
+
+<figure class="screenshot"><img width="1000" src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/01-no-flow-logs.png" alt="Google Cloud VPC Flow Logs page showing the organization and VPC hierarchy and two empty configuration tables"><figcaption>The VPC Flow Logs page, with the whole hierarchy the feature can attach to and nothing attached to any of it. <ol class="keys"><li>No organization-level configuration. Nothing above this project is logging flows either.</li><li>No project-level configuration. A subnet created a moment ago records nothing, and the console never asked.</li><li>Subnets and Subnets (Compute Engine API) are different tabs. One feature, two configuration paths, filed separately.</li></ol><a class="original" href="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/01-no-flow-logs.png" aria-label="Open full-size figure">Full size</a></figcaption></figure>
+<p>The subnet's own details page is worth a word, because it does not show a flow-logs field at all when logging is off. The setting is absent rather than displayed as <em>Off</em>, so there is no screen anywhere that tells you the answer is no.</p>
+<p>The deny rule has its own switch, on a different object.</p>
+<figure class="screenshot"><img width="1000" src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/02-firewall-logs-off.png" alt="Firewall rule details for wk18-deny showing Logs Off, action Deny, target tag wk18-server and protocol tcp:8443"><figcaption>The rule that refuses port 8443. It is enforcing, and it is recording nothing. <ol class="keys"><li>Logs: Off. A second switch, on a different object from the subnet's, and nothing turns it on for you.</li><li>The rule is enforcing. Deny is what it does; recording that it did is a separate decision.</li><li>Insights: None. The console has nothing to say about a rule it is not watching.</li></ol><a class="original" href="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/02-firewall-logs-off.png" aria-label="Open full-size figure">Full size</a></figcaption></figure>
+<h3>Step 2 &mdash; What the firewall does, and what the logs know about it</h3>
+<p>From the client, one connection to each port.</p>
+<figure class="screenshot"><img width="860" src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/03-traffic-before.png" alt="Terminal output showing port 8080 connecting in 0.00 seconds and port 8443 timing out after 4.00 seconds"><figcaption>8080 connects immediately. 8443 waits out the full timeout, which is what a dropped packet looks like from the client &mdash; a refusal would have come back at once. <a class="original" href="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/03-traffic-before.png" aria-label="Open full-size figure">Full size</a></figcaption></figure>
+<p>Now the same question, asked of Cloud Logging.</p>
+<figure class="screenshot"><img width="1000" src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/04-logs-empty.png" alt="Logs Explorer showing a VPC flow logs query for subnetwork resources with 0 results and No data found"><figcaption>The query is correct, the traffic happened, and there is nothing to find. <ol class="keys"><li>The query, asked of the right log and the right resource type.</li><li>0 results. Not 'no traffic' - the traffic happened, and the figure above shows it.</li><li>No data found. This is what a team sees when the ticket says 'it times out'.</li></ol><a class="original" href="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/04-logs-empty.png" aria-label="Open full-size figure">Full size</a></figcaption></figure>
+<h3>Step 3 &mdash; Apply two, and the run history for all three</h3>
+<figure class="screenshot"><img width="1000" src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/06-hcp-apply.png" alt="HCP Terraform run list for the gcp-week-18 workspace showing seven runs, none errored, and a destroy as the current run"><figcaption>Every run for this workspace. The three staged applies are what make the before states above possible. <ol class="keys"><li>Resources 0, because this was captured after the destroy. The run history outlives the infrastructure it built.</li><li>The current run is that destroy, Applied. Terraform reporting success is a claim about its own state file; the teardown figure asks the service instead.</li><li>Seven runs, none errored. A single apply would have skipped straight past the states this week measures.</li></ol><a class="original" href="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/06-hcp-apply.png" aria-label="Open full-size figure">Full size</a></figcaption></figure>
+<p>The second apply adds a <code>log_config</code> block to the subnet. Four settings, read off the deployment rather than quoted from a page &mdash; the documentation gives two different defaults for the sampling rate on two different pages, and the console no longer offers a subnet form where a default would be visible.</p>
+<figure class="screenshot"><img width="860" src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/07-subnet-logs-on.png" alt="Terminal output of gcloud compute networks subnets describe showing enableFlowLogs true, aggregation interval 5 seconds, flow sampling 1.0, metadata INCLUDE_ALL_METADATA and filterExpr true"><figcaption>The deployed configuration. Note <code>filterExpr</code>, a fourth knob that neither documentation page lists. <a class="original" href="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/07-subnet-logs-on.png" aria-label="Open full-size figure">Full size</a></figcaption></figure>
+<figure class="screenshot"><img width="860" src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/08-traffic-after.png" alt="Terminal output showing the same two connections: port 8080 ok, port 8443 timeout"><figcaption>The same two connections, unchanged. The traffic is the control; only the logging moved. <a class="original" href="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/08-traffic-after.png" aria-label="Open full-size figure">Full size</a></figcaption></figure>
+<p>Now the allowed connection is recorded.</p>
+<figure class="screenshot"><img width="1000" src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/09-flow-record.png" alt="Logs Explorer showing four VPC flow log records for destination port 8080 with the fields pane listing payload fields"><figcaption>Four records for the permitted port, where a moment ago there were none. <ol class="keys"><li>Four records for the allowed port. The connection succeeded, and the flow log says so.</li><li>The summary is the whole record: bytes, connection, instances, VPCs, timestamps. It describes a flow that happened.</li><li>The Fields pane enumerates every field the record carries. Compare it with the denial below.</li></ol><a class="original" href="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/09-flow-record.png" aria-label="Open full-size figure">Full size</a></figcaption></figure>
+<h3>Step 4 &mdash; The denial, and what the record cannot tell you</h3>
+<p>This is the part that is new. A firewall denial now produces its own record.</p>
+<figure class="screenshot"><img width="1000" src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/10-drop-record.png" alt="Logs Explorer showing two VPC flow log records with disposition DROPPED and drop reason FIREWALL_DENY"><figcaption>The same query as the empty one above, after the switch was thrown. <ol class="keys"><li>Two results, for the two denied connections.</li><li>disposition DROPPED and drop_reason FIREWALL_DENY. The denial is in the flow log itself.</li><li>The Fields pane confirms it: one value for disposition, and it is DROPPED.</li></ol><a class="original" href="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/10-drop-record.png" aria-label="Open full-size figure">Full size</a></figcaption></figure>
+<p>So the flow log knows a firewall refused this. Ask it <em>which</em> firewall rule, though, and it has nothing.</p>
+<figure class="screenshot"><img width="1000" src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/11-no-rule-name.png" alt="Logs Explorer fields pane listing every field on a dropped flow record: connection, dest_instance, dest_vpc, disposition and drop_reason, with no rule field"><figcaption>Every field a dropped flow record carries, listed alphabetically. <ol class="keys"><li>disposition is DROPPED, and it is the only value.</li><li>The complete field list: connection, dest_instance, dest_vpc, disposition, drop_reason.</li><li>No rule name, no priority, no reference to wk18-deny anywhere. The record knows a firewall refused this; it does not know which rule did.</li></ol><a class="original" href="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/11-no-rule-name.png" aria-label="Open full-size figure">Full size</a></figcaption></figure>
+<h3>Step 5 &mdash; The third switch</h3>
+<figure class="screenshot"><img width="1000" src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/12-firewall-log-form.png" alt="Firewall rule details for wk18-deny showing Logs On with a Show logs details control"><figcaption>The same rule as figure 2, one switch apart. <ol class="keys"><li>Logs: On. The switch is on the rule, not on the network.</li><li>Nothing else changed. Logging is orthogonal to enforcement, which is why a rule can enforce for weeks while recording nothing.</li><li>Insights is still None. Turning on logging does not turn on analysis.</li></ol><a class="original" href="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/12-firewall-log-form.png" aria-label="Open full-size figure">Full size</a></figcaption></figure>
+<figure class="screenshot"><img width="1000" src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/13-firewall-record.png" alt="Logs Explorer showing a firewall log record filtered by rule_details.reference containing wk18-deny with disposition DENIED"><figcaption>A second log, for the same packet, answering a different question. <ol class="keys"><li>The query asks for the rule by name, and matches. rule_details.reference is a field the flow log does not have.</li><li>One record for the denied connection, disposition DENIED.</li><li>This is what the flow log could not tell you: which rule did it.</li></ol><a class="original" href="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/13-firewall-record.png" aria-label="Open full-size figure">Full size</a></figcaption></figure>
+<h3>Step 6 &mdash; Counting</h3>
+<p>One last measurement, because a log is only an audit trail if it records everything.</p>
+<figure class="screenshot"><img width="860" src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/14-sampling.png" alt="Terminal output showing 20 connection attempts to each port producing 12 allowed records and 9 dropped records"><figcaption>Twenty connections to each port, at <code>flow_sampling = 1.0</code>. Twelve records and nine records. <a class="original" href="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/14-sampling.png" aria-label="Open full-size figure">Full size</a></figcaption></figure>
+<p>Nothing was sampled away &mdash; sampling was at 100%.
+The gap is aggregation. The allowed burst finished in under a second, so twenty
+connections fell inside one five-second window and were consolidated. The
+denied burst took eighty seconds, because each attempt waits out its timeout,
+and it still produced nine records rather than twenty.</p>
+
+<p>A flow log is not a connection log, and turning sampling up does not make it
+one.</p>
+<h3>What Network Intelligence Center made of it</h3>
+<figure class="screenshot"><img width="1000" src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/16-network-analyzer.png" alt="Network Analyzer summary showing two insights, one low priority, about IP address allocation"><figcaption>Network Analyzer volunteers findings without being asked. Here is what it volunteered. <ol class="keys"><li>Two insights across the whole project, both informational.</li><li>One Low, nothing higher.</li><li>What it found: a summary of IP address allocation. Useful, and not this week's question - it had nothing to say about a rule denying traffic, or about logging being off.</li></ol><a class="original" href="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/16-network-analyzer.png" aria-label="Open full-size figure">Full size</a></figcaption></figure>
+<p>Flow Analyzer, the other half, could not be shown at all.
+It renders example data from a GKE demo workload until the project's log bucket
+is upgraded to Observability Analytics &mdash; a fourth opt-in that enabling
+flow logs neither performs nor mentions. The records exist and are queryable in
+Logs Explorer; the managed view over them shows somebody else's traffic.</p>
+</div>
+<div class="section" id="validation">
+<h2>Validation and Evidence</h2>
+
+<p>Every row is the same pair of connections from the same two VMs, changing
+one switch at a time. The traffic never varies, which is what makes the log
+results comparable.</p>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Test</th><th>Expected</th><th>Actual</th><th>Status</th></tr></thead>
+<tbody>
+<tr><td>Allowed port, no logging</td><td>Connects, nothing recorded</td><td>ok in 0.00s; 0 results</td><td>Passed</td></tr>
+<tr><td>Denied port, no logging</td><td>Times out, nothing recorded</td><td>timeout at 4.00s; 0 results</td><td>Passed</td></tr>
+<tr><td>Allowed port, flow logs on</td><td>Flow record appears</td><td>4 records, reporter SRC</td><td>Passed</td></tr>
+<tr><td>Denied port, flow logs on</td><td>Drop record with a reason</td><td><code>DROPPED</code> / <code>FIREWALL_DENY</code>, reporter DEST</td><td>Passed</td></tr>
+<tr><td>Which rule denied it, from the flow log</td><td>Not answerable</td><td>No rule field in the record</td><td>Confirmed</td></tr>
+<tr><td>Which rule denied it, from the firewall log</td><td>Rule named</td><td><code>network:wk18-observed/firewall:wk18-deny</code></td><td>Passed</td></tr>
+<tr><td>20 connections at 100% sampling</td><td>20 records</td><td>12 allowed, 9 dropped</td><td>Measured, not matched</td></tr>
+<tr><td>Disable flow logs from Terraform</td><td>Logging stops</td><td>No changes proposed; logging continued</td><td><strong>Failed</strong></td></tr>
+</tbody>
+</table>
+</div>
+</div>
+
+<div class="section" id="security-cost">
+<h2>Security and Cost</h2>
+<h3>Security</h3>
+
+<p>Neither probe had a public IP or a bastion. Shell access came through
+Identity-Aware Proxy, so the only SSH ingress rule allows Google's IAP range
+rather than any address of mine, and both VMs set <code>enable-oslogin</code>
+with <code>block-project-ssh-keys</code> &mdash; a session is authorised by an
+IAM identity, not by a key pasted into metadata. No service account key exists
+anywhere in this week.</p>
+
+<p>The security-relevant finding is the one in the title. A subnet whose flow
+logs cannot be switched off from Terraform keeps writing records, and those
+records contain source and destination addresses, ports and instance names for
+every flow on that subnet. If you believed you had turned that off, you have an
+ongoing data collection nobody is reviewing and a bill nobody is reading.</p>
+
+<h3>Cost</h3>
+
+<p><strong>Measured: pending.</strong> Network Telemetry is $0.25 per GiB in
+the first tier with <strong>no free tier</strong>, and Cloud Logging bills
+vended logs separately. Across the two deployments this week the running total
+was <strong>$0.00023</strong> &mdash; both e2-micro probes were charged and
+fully free-tier discounted, so the entire bill was a few megabytes of telemetry
+and log storage. The final figure is read from the billing export about a day
+after teardown, with the neighbouring days queried so the Cloud Monitoring
+baseline is subtracted rather than assumed.</p>
+
+<p>Worth saying plainly: at lab volume this is free. At production volume
+$0.25/GiB on a subnet you thought you had switched off is not.</p>
+</div>
+
+<div class="section" id="troubleshooting">
+<h2>Troubleshooting and Lessons</h2>
+
+<h3>Terraform can switch it on and not off</h3>
+
+<p><strong>Problem.</strong> Removing the <code>log_config</code> block from
+the subnet changed nothing, and Terraform said so.</p>
+
+<pre><code>$ terraform plan          # the log_config block is now absent
+No changes. Your infrastructure matches the configuration.
+
+$ gcloud compute networks subnets describe wk18-observed
+enableFlowLogs: true
+logConfig:
+  enable: true</code></pre>
+
+<p><strong>Root cause.</strong> The provider's <code>log_config</code> block
+has no <code>enable</code> attribute &mdash; only
+<code>aggregation_interval</code>, <code>filter_expr</code>,
+<code>flow_sampling</code>, <code>metadata</code> and
+<code>metadata_fields</code>. There is no way to express "off", so an absent
+block means "not managed" rather than "disabled".</p>
+
+<p><strong>Resolution.</strong> One <code>gcloud compute networks subnets
+update --no-enable-flow-logs</code> turns it off immediately.</p>
+
+<p><strong>Lesson.</strong> A green plan is a statement about what Terraform
+intends to change, not about what is running. When a resource has a switch the
+provider can only push one way, drift detection cannot see the difference
+between off and unmanaged &mdash; and the thing that is still running is still
+billing.</p>
+
+<h3>The records only come from one of the two APIs</h3>
+
+<p><strong>Problem.</strong> With flow logs configured the documented way for
+Terraform, no drop record ever appeared. Allowed flows recorded normally; over
+two and a half hours and eleven denied connections, not one record carried a
+<code>disposition</code> field.</p>
+
+<p><strong>Root cause.</strong> Configuration path. An A/B on the same subnet,
+same VMs, same deny rule, same probe, changing only how flow logs were
+configured:</p>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Configuration path</th><th>Allowed flows</th><th>Dropped records</th></tr></thead>
+<tbody>
+<tr><td>Compute Engine subnet field</td><td>recorded</td><td><strong>none</strong>, 2.5 hours, 11+ attempts</td></tr>
+<tr><td>Network Management API</td><td>recorded</td><td><strong>present within ~35 seconds</strong></td></tr>
+</tbody>
+</table>
+</div>
+
+<p>Not lag: the query used a six-hour lookback and returned only the Arm B
+records. Late-arriving Arm A records would have appeared in the same result,
+and allowed flows recorded throughout Arm A, so logging was demonstrably
+active.</p>
+
+<p><strong>Resolution.</strong> None available in Terraform.
+<code>google_network_management_vpc_flow_logs_config</code> at provider 6.50.0
+accepts only <code>interconnect_attachment</code> and <code>vpn_tunnel</code>.
+<code>gcloud</code> accepts <code>--subnet</code> and <code>--network</code>, so
+this is a provider gap rather than an API gap.</p>
+
+<p><strong>Lesson.</strong> Two ways to configure one feature are not two ways
+to get one feature. A team doing this from Terraform gets a strictly weaker
+version &mdash; the records that answer "was this blocked?" are exactly the ones
+they do not get &mdash; and neither path says so.</p>
+
+<h3>A log that exists is not a log that is populated yet</h3>
+
+<p><strong>Problem.</strong> The first firewall records after enabling logging
+had <code>rule_details: {}</code> &mdash; empty. On that evidence the whole
+point of the third switch collapses.</p>
+
+<p><strong>Root cause.</strong> Those records were generated within seconds of
+the apply. Metadata had not propagated.</p>
+
+<p><strong>Resolution.</strong> Wait, repeat the traffic, measure again. The
+next records carried the rule in full:
+<code>"reference": "network:wk18-observed/firewall:wk18-deny"</code>, with
+action, direction, priority, source range and target tag.</p>
+
+<p><strong>Lesson.</strong> The first measurement after a configuration change
+is measuring the change, not the system. I nearly published the inverse of a
+true finding because the first sample was taken too early.</p>
+</div>
+
+<div class="section" id="cleanup">
+<h2>Cleanup and Key Takeaways</h2>
+<h3>Cleanup</h3>
+
+<p>Everything is destroyed by <code>terraform destroy</code>, and then checked
+against the service rather than against the exit code.</p>
+<figure class="screenshot"><img width="1000" src="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/17-torn-down.png" alt="Google Cloud VPC networks list after teardown showing only the hub network remaining"><figcaption>The VPC list after the destroy. Asked of the service, not inferred from Terraform. <ol class="keys"><li>Only the Week 04 hub remains. wk18-observed is gone.</li><li>The flow log configs column is empty, because the subnet that carried the configuration no longer exists.</li></ol><a class="original" href="https://raw.githubusercontent.com/katta698/GCP-Platform-Engineering-Lab/main/week-18-network-observability/docs/blog/screenshots/17-torn-down.png" aria-label="Open full-size figure">Full size</a></figcaption></figure>
+<p>An org-wide sweep is the second, independent answer: no
+billable asset of sixteen tracked types exists anywhere in the organization.
+One caveat belongs here &mdash; the log records outlive the resources. Several
+figures in this post were captured after the infrastructure was destroyed,
+because Cloud Logging retains what the subnet wrote.</p>
+
+<h3>Key takeaways</h3>
+<ul>
+<li><strong>Logging is three switches on three objects, and a new network has all of them off.</strong> Subnet, rule, and log bucket. Turning on the first answers a different question from the second.</li>
+<li><strong>Terraform can enable subnet flow logs and cannot disable them.</strong> <code>plan</code> reports no changes while the subnet keeps recording and keeps billing.</li>
+<li><strong>Drop records come only from the Network Management API</strong>, which the GA provider cannot target at a subnet. Configure flow logs from Terraform and you cannot see denials in them.</li>
+<li><strong>A flow log is not a connection log.</strong> Twenty connections at 100% sampling produced twelve records. Aggregation, not sampling, and sampling settings do not fix it.</li>
+<li><strong>Ask the service, not the tool.</strong> Every finding this week came from comparing what a tool reported against what the cloud actually had.</li>
+</ul>
+
+<h3>References</h3>
+<ul>
+<li><a href="https://github.com/katta698/GCP-Platform-Engineering-Lab/tree/main/week-18-network-observability">This week's Terraform, scripts, figure plan and evidence</a></li>
+<li><a href="https://docs.cloud.google.com/vpc/docs/using-flow-logs">Configure VPC Flow Logs</a> &mdash; the two configuration paths</li>
+<li><a href="https://docs.cloud.google.com/vpc/docs/about-flow-logs-records">About VPC Flow Logs records</a> &mdash; <code>disposition</code> and <code>drop_reason</code></li>
+<li><a href="https://docs.cloud.google.com/vpc/docs/firewall-rules-logging">Firewall Rules Logging</a></li>
+<li><a href="https://docs.cloud.google.com/vpc/docs/release-notes">VPC release notes</a> &mdash; dropped-traffic records GA 2026-08-27, drop reasons GA 2026-10-19</li>
+<li><a href="https://cloud.google.com/vpc/pricing">VPC pricing</a> &mdash; Network Telemetry, $0.25/GiB, no free tier</li>
+</ul>
+</div>
+</div>
