@@ -1,0 +1,82 @@
+name: Refresh portfolio pricing
+on:
+  schedule:
+    - cron: '17 */4 * * *'
+    - cron: '31 6 1 * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  pricing:
+    if: github.event.schedule != '31 6 1 * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: write
+    concurrency:
+      group: website-maintenance-writes
+      queue: max
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Refresh Spot and daily catalogues
+        run: |
+          if [[ "$(jq -r '.checked[:10]' data/portfolio-prices.json)" != "$(date -u +%F)" ]]; then
+            python3 scripts/portfolio_prices.py --daily
+          else
+            python3 scripts/portfolio_prices.py
+          fi
+          git config user.name github-actions[bot]
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add data/portfolio-prices.json
+          git diff --cached --quiet && exit 0
+          git commit -m "Refresh portfolio AWS rates"
+          git pull --rebase origin main
+          git push origin HEAD:main
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - run: pip install beautifulsoup4
+      - run: python3 scripts/check_widget_totals.py
+      - name: Check public data freshness
+        run: |
+          python3 - <<'PY'
+          import datetime as dt, json, urllib.request
+          def load(path):
+              with urllib.request.urlopen('https://jayanthkatta.com/'+path,timeout=40) as f:
+                  return json.load(f)
+          prices = load('data/portfolio-prices.json')
+          now = dt.datetime.now(dt.timezone.utc)
+          for stamp,limit in [(prices['checked'],36),(prices['SPOT_PRICES']['us-east-1']['t3.micro']['at'],8)]:
+              if now-dt.datetime.fromisoformat(stamp)>dt.timedelta(hours=limit):
+                  raise ValueError('Stale AWS rates '+stamp)
+          stats = load('blog/stats.json')
+          if not all(stats['cloud_services'][c] for c in ('Azure','GCP')) or stats['total_posts'] < json.load(open('blog/stats.json'))['total_posts']:
+              raise ValueError('Check live portfolio coverage')
+          PY
+  tools:
+    if: github.event.schedule == '31 6 1 * *' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - run: |
+          mkdir "$RUNNER_TEMP/check"
+          node scripts/check_portfolio_tools.cjs "$RUNNER_TEMP/check/main.tf"
+          cd "$RUNNER_TEMP/check"
+          terraform init -backend=false -input=false
+          terraform validate
+      - run: |
+          pip install beautifulsoup4
+          python3 scripts/check_iam_guidance.py
