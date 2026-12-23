@@ -1721,9 +1721,78 @@
   status.setAttribute('role', 'status');
   box.append(button, credit, status);
   header.append(box);
+
+  // Keep Bella on the native player even when Web Audio is unavailable.
+  function pianoControl() {
+    const Context = window.AudioContext || window.webkitAudioContext;
+    if (!Context) return;
+    const label = document.createElement('label');
+    label.style.cssText = 'display:flex;align-items:center;gap:.5rem;min-height:44px;cursor:pointer;font-size:.92rem';
+    const toggle = document.createElement('input');
+    toggle.type = 'checkbox';
+    toggle.style.cssText = 'width:18px;height:18px;margin:0;accent-color:currentColor';
+    toggle.checked = true;
+    try { toggle.checked = localStorage.getItem('why-i-pray-piano') !== 'off'; } catch {}
+    label.append(toggle, 'Soft piano');
+    box.insertBefore(label, credit);
+    let context, buffer, source, gain, player, loading;
+
+    function stop() {
+      if (!source) return;
+      gain.gain.setTargetAtTime(0, context.currentTime, .025);
+      source.stop(context.currentTime + .12);
+      source = null;
+    }
+    function volume() {
+      if (source) gain.gain.setTargetAtTime(player.muted ? 0 : player.volume, context.currentTime, .035);
+    }
+    function sync() {
+      stop();
+      if (!toggle.checked || !buffer || !player || player.paused || player.seeking ||
+          player.ended || player.readyState < 3 || player.currentTime >= buffer.duration) return;
+      source = context.createBufferSource();
+      source.buffer = buffer;
+      source.playbackRate.value = player.playbackRate;
+      gain = context.createGain();
+      gain.gain.value = 0;
+      source.connect(gain).connect(context.destination);
+      volume();
+      source.start(0, player.currentTime);
+    }
+    async function prepare() {
+      if (!toggle.checked) return;
+      try {
+        context ||= new Context();
+        await context.resume();
+        loading ||= fetch('/blog/assets/prayer-piano.mp3')
+          .then(r => r.arrayBuffer()).then(bytes => context.decodeAudioData(bytes));
+        buffer = await loading;
+        sync();
+      } catch {
+        stop();
+        label.textContent = 'Piano unavailable · voice only';
+      }
+    }
+    toggle.addEventListener('change', () => {
+      try { localStorage.setItem('why-i-pray-piano', toggle.checked ? 'on' : 'off'); } catch {}
+      if (!toggle.checked) stop();
+      else if (player || button.disabled) prepare();
+    });
+    return {
+      prepare,
+      attach(audio) {
+        player = audio;
+        ['pause','waiting','seeking','ended','error'].forEach(e => player.addEventListener(e, stop));
+        ['playing','seeked','ratechange'].forEach(e => player.addEventListener(e, sync));
+        player.addEventListener('volumechange', volume);
+      }
+    };
+  }
+  const piano = path[1] === 'why-i-pray' && pianoControl();
   button.addEventListener('click', async function (event) {
     if (!event.isTrusted || button.disabled) return;
     button.disabled = true;
+    if (piano) piano.prepare();
     status.textContent = 'Preparing audio…';
     try {
       const response = await fetch('https://jayanth-audio.katta-jayant.workers.dev/bella/' + path[1], {
@@ -1741,6 +1810,7 @@
       player.style.cssText = 'width:100%;max-width:24rem';
       player.src = URL.createObjectURL(await response.blob());
       button.replaceWith(player);
+      if (piano) piano.attach(player);
       status.textContent = '';
       try { await player.play(); } catch { status.textContent = 'Tap Play to listen.'; }
     } catch {
