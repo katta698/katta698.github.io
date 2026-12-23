@@ -1918,31 +1918,42 @@ function blogResume(media) {
   if (!songs.length) return;
   songs.sort((a,b) => Number(b.slug === 'why-i-pray') - Number(a.slug === 'why-i-pray'));
   filters.insertAdjacentHTML('beforebegin', `<style>
-#listen{margin:16px auto;width:min(92%,760px);background:linear-gradient(112deg,#352c24,#232120);color:#fff6ed;border-radius:18px;border:1px solid #695440;padding:12px 16px;scroll-margin-top:110px;font:15px/1.4 system-ui;position:relative;z-index:2}
+#listen{margin:16px auto;width:min(92%,680px);scroll-margin-top:110px;font:15px/1.4 system-ui;position:relative;z-index:2}
+#listen [hidden]{display:none!important}
 #listen button{border:0;background:none;color:inherit;cursor:pointer;padding:0;font:inherit;text-align:left;min-height:44px}
-#listen .lr{display:flex;align-items:center;gap:14px}
-#listen #lplay{border-radius:50%;width:46px;height:46px;background:#e7c09b;color:#282019;text-align:center;font:bold 18px Arial}
-#listen b{font:bold 20px Georgia;display:block}
-#listen small{display:block;font:13px/1.55 system-ui;color:#d1c3b6}
-#listen .gold{color:#e2b88e;font-size:11px;letter-spacing:1.6px;text-transform:uppercase}
-#listen #lbox{border-top:1px solid #ffffff27;margin-top:12px;padding-top:14px}
-#listen #lbox b{font-size:23px;margin:5px 0}
-#listen #lseek{accent-color:#e8bf98;width:100%;margin:14px 0 0}
-#listen #lqueue button{display:flex;align-items:center;gap:13px;width:100%;padding:11px 0;border-top:1px solid #ffffff19}
-#listen #lqueue span{flex:1}#listen #lqueue button[aria-current=true]{color:#efbe8e}
-#listen #lqueue{max-height:350px;overflow:auto}
-#listen [hidden]{display:none}
-#listen #lseek{min-height:32px}
-#listen .lr{gap:9px}
-#listen #lqueue button:hover{color:#efbe8e}
-#listen button:focus-visible{outline:2px solid #efbe8e}
-#listen #lqueue span{min-width:0;overflow-wrap:anywhere}
+#listen .lr{display:flex;align-items:center;gap:6px}
+#listen .lr button{display:grid;place-items:center;min-width:36px}
+#listen #lplay{border-radius:50%;width:40px;height:40px;min-height:40px;background:#d1ad89;color:#241f1b}
+#listen #ltoggle{display:block;flex:1;min-width:0;padding-left:5px}
+#listen b{display:block;font:500 16px system-ui;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#listen small{display:block;font:12px/1.5 system-ui;opacity:.8}
+#listen #lstatus:empty{display:none}
+#listen #lseek{accent-color:#c79d76;width:100%;height:24px;margin:0;cursor:pointer;background:transparent}
+#listen #lqueue{max-height:310px;overflow:auto}
+#listen #lqueue button{display:flex;align-items:center;gap:12px;width:100%;padding:10px 0;border-top:1px solid #998c8040}
+#listen #lqueue span{flex:1;min-width:0;overflow-wrap:anywhere}
+#listen #lqueue [aria-current=true] span{font-weight:650}
+#listen #lqueue [aria-current=true] .gold{border-bottom:2px solid #c79d76}
+#listen button:focus-visible{outline:2px solid #c79d76}
+#listen #lcontrols{display:flex;align-items:center}
+@media(max-width:370px){#listen .lr{gap:1px}#listen b{font-size:14px}}
 </style>
 <div id="listen">
-<div class="lr"><button id="lplay" aria-label="Play"><svg width="15" height="15" viewBox="0 0 16 16"><path fill="currentColor" d="M2 0L16 8L2 16Z"/></svg></button><button id="ltoggle" style="flex:1" aria-expanded="false" aria-controls="lbox"><b>Listen to the blog</b><small></small></button><span id="larr" style="font-size:20px;cursor:pointer">⌄</span></div>
-<div id="lbox" hidden><small class="gold"></small><b id="lname"></b>
-<input type="range" id="lseek" min="0" step="0.1" aria-label="Position" value="0"><div class="lr" style="justify-content:space-between"><small id="ltime"></small><button id="lback">Back</button><button id="lpause">Play</button><button id="lnext">Next</button><small id="lend"></small></div>
-<div id="lqueue"></div></div></div>
+<div class="lr">
+<button id="lplay" aria-label="Play"><svg width="15" height="15" viewBox="0 0 16 16"><path fill="currentColor" d="M2 0L16 8L2 16Z"/></svg></button>
+<button id="ltoggle" aria-expanded="false" aria-controls="lbox">
+<span id="lintro"><b>Listen</b><small></small></span>
+<span id="ltrack" hidden><b id="lname"></b><small><span id="ltime"></span> / <span id="lend"></span></small></span>
+</button>
+<div id="lcontrols" hidden>
+<button id="lback" aria-label="Previous article"><svg width="16" height="16" fill="currentColor"><path d="M15 1L4 8L15 15ZM1 1h2v14H1Z"/></svg></button>
+<button id="lnext" aria-label="Next article"><svg width="16" height="16" fill="currentColor"><path d="M1 1L12 8L1 15ZM13 1h2v14h-2Z"/></svg></button>
+</div>
+<button id="larr" aria-label="Playlist" aria-expanded="false" aria-controls="lbox"><svg width="21" height="20" stroke="currentColor" stroke-width="1.5"><path d="M1 4h19M1 10h19M1 16h11"/></svg></button>
+</div>
+<small id="lstatus" role="status"></small>
+<input hidden type="range" id="lseek" min="0" step="0.1" aria-label="Position" value="0">
+<div id="lbox" hidden><div id="lqueue"></div></div></div>
 `);
   const box = document.getElementById('listen');
   const q = id => box.querySelector('#l' + id);
@@ -1951,8 +1962,9 @@ function blogResume(media) {
   audio.preload = 'none';
   box.append(audio);
   const resume = blogResume(audio);
-  q('next').after(blogSpeedControl(audio));
-  q('next').parentElement.style.cssText = 'justify-content:space-between;gap:4px;flex-wrap:wrap;font-size:14px';
+  const speed = blogSpeedControl(audio);
+  speed.style.cssText += ';width:46px;border:0;min-height:44px';
+  q('controls').prepend(speed);
   const icon = q('play').innerHTML;
   const fmt = n => Math.floor(n/60) + ':' + String(Math.floor(n%60)).padStart(2,'0');
   const total = songs.reduce((n,s) => n+s.seconds,0);
@@ -1974,17 +1986,17 @@ function blogResume(media) {
   function expand(open) {
     q('box').hidden = !open;
     q('toggle').setAttribute('aria-expanded',String(open));
-    q('arr').textContent = open ? '⌃' : '⌄';
+    q('arr').setAttribute('aria-expanded',String(open));
   }
   function state() {
     const label = audio.paused ? 'Play' : 'Pause';
     q('play').setAttribute('aria-label',label);
     q('play').innerHTML = audio.paused ? icon : '<svg width="14" height="16" viewBox="0 0 14 16"><path fill="currentColor" d="M1 0h4v16H1zM9 0h4v16H9z"/></svg>';
-    q('pause').textContent = label;
+
   }
   function play() {
     audio.play().catch(err => {
-      if (err.name === 'NotAllowedError') q('box').firstElementChild.textContent = 'Tap Play to continue';
+      if (err.name === 'NotAllowedError') q('status').textContent = 'Tap Play to continue';
       state();
     });
   }
@@ -1993,7 +2005,10 @@ function blogResume(media) {
     const song = songs[index];
     rows.forEach((r,j) => r.setAttribute('aria-current',String(j===index)));
     q('name').textContent = song.title;
-    q('box').firstElementChild.textContent = song.category;
+    q('status').textContent = '';
+    q('intro').hidden = start;
+    q('track').hidden = q('controls').hidden = q('seek').hidden = !start;
+    if (start) expand(false);
     q('seek').max = song.seconds;
     q('seek').disabled = !start;
     const offset = resume.track(song.kind, song.slug);
@@ -2019,15 +2034,15 @@ function blogResume(media) {
   audio.onerror = () => {
     if (!audio.hasAttribute('src')) return;
     if (++failures < songs.length) select(index+1,true);
-    else { q('box').firstElementChild.textContent = 'Audio temporarily unavailable'; state(); }
+    else { q('status').textContent = 'Audio temporarily unavailable'; state(); }
   };
   q('seek').oninput = () => { audio.currentTime = Number(q('seek').value); };
   q('toggle').onclick = q('arr').onclick = () => expand(q('box').hidden);
   q('back').onclick = () => select(index-1,true);
   q('next').onclick = () => select(index+1,true);
-  q('pause').onclick = q('play').onclick = () => {
+  q('play').onclick = () => {
     if (!audio.paused) return audio.pause();
-    expand(true);
+    q('status').textContent = '';
     if (!audio.hasAttribute('src') || audio.error) { failures=0; select(index,true); }
     else play();
   };
