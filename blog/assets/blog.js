@@ -1701,6 +1701,47 @@
   });
 })();
 
+// One listening preference for the blog queue and individual recordings.
+function blogSpeedControl(media) {
+  const key = 'jk-playback-speed';
+  const speeds = [0.75, 1, 1.25, 1.5, 1.75, 2];
+  const control = document.createElement('select');
+  control.setAttribute('aria-label', 'Playback speed');
+  control.style.cssText = 'appearance:none;cursor:pointer;text-align:center;text-align-last:center;font:600 14px system-ui;color:inherit;background:transparent;border:1px solid currentColor;border-radius:18px;min-height:36px;width:58px;padding:0;flex:none';
+  for (const speed of speeds) {
+    const option = new Option(speed + '×', String(speed));
+    option.style.cssText = 'color:CanvasText;background:Canvas';
+    control.add(option);
+  }
+  function apply(speed) {
+    control.value = String(speed);
+    media.defaultPlaybackRate = speed;
+    media.playbackRate = speed;
+  }
+  function restore() {
+    let speed;
+    try { speed = Number(localStorage.getItem(key)); } catch {}
+    apply(speeds.includes(speed) ? speed : Number(control.value));
+  }
+  control.value = '1';
+  restore();
+  if ('preservesPitch' in media) media.preservesPitch = true;
+  media.addEventListener('loadedmetadata', restore);
+  control.onchange = () => {
+    apply(Number(control.value));
+    try { localStorage.setItem(key, control.value); } catch {}
+  };
+  media.addEventListener('ratechange', () => {
+    if (speeds.includes(media.playbackRate) && media.playbackRate !== Number(control.value)) {
+      control.value = String(media.playbackRate);
+      control.onchange();
+    }
+  });
+  window.addEventListener('pageshow', restore);
+  window.addEventListener('storage', event => { if (event.key === key) restore(); });
+  return control;
+}
+
 // A first Play requests a shared recording by narration type. Page views never request audio.
 (function () {
   const header = document.querySelector('article .post-header');
@@ -1773,7 +1814,11 @@
       indicate(choice, true);
       current = player;
       choices.forEach(el => el.hidden = el === choice);
-      box.prepend(player);
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;width:100%;max-width:29rem;gap:8px;align-items:center';
+      player.style.minWidth = '0';
+      row.append(player, blogSpeedControl(player));
+      box.prepend(row);
       status.textContent = '';
       try { await player.play(); } catch { status.textContent = 'Tap Play to listen.'; }
     } catch {
@@ -1842,6 +1887,8 @@
   audio.crossOrigin = 'anonymous';
   audio.preload = 'none';
   box.append(audio);
+  q('next').after(blogSpeedControl(audio));
+  q('next').parentElement.style.cssText = 'justify-content:space-between;gap:4px;flex-wrap:wrap;font-size:14px';
   const icon = q('play').innerHTML;
   const fmt = n => Math.floor(n/60) + ':' + String(Math.floor(n%60)).padStart(2,'0');
   const total = songs.reduce((n,s) => n+s.seconds,0);
