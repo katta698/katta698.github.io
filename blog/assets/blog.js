@@ -1731,15 +1731,34 @@
     box.insertBefore(saved, status);
     choices.push(saved);
   }
+  function endpoint(choice) {
+    const prefix = choice === button ? kind + '~' : '';
+    return 'https://jayanth-audio.katta-jayant.workers.dev/bella/' + prefix + path[1];
+  }
+  function indicate(choice, saved) {
+    const dot = choice.firstElementChild;
+    dot.style.backgroundColor = saved ? '#29b66c' : '#e99b22';
+    choice.setAttribute('aria-label', choice.textContent + (saved ? ', recorded' : ', creates a recording'));
+  }
+  for (const choice of choices) {
+    const dot = document.createElement('span');
+    dot.setAttribute('aria-hidden', 'true');
+    dot.style.cssText = 'display:inline-block;width:.58em;height:.58em;margin-right:.55em;border-radius:50%;vertical-align:.06em';
+    choice.prepend(dot);
+    fetch(endpoint(choice), {credentials:'omit', cache:'no-store', referrerPolicy:'no-referrer'})
+      .then(r => r.ok ? r.json() : null)
+      .then(data => {
+        if (!choice.hidden && typeof data?.saved === 'boolean') indicate(choice, data.saved);
+      }).catch(() => {}); // Leave the indicator blank if status is unknown.
+  }
   let current;
   for (const choice of choices) choice.addEventListener('click', async function (event) {
     if (!event.isTrusted || choice.disabled) return;
     choices.forEach(el => el.disabled = true);
-    const prefix = choice === button ? kind + '~' : '';
     if (current) current.pause();
     status.textContent = 'Preparing audio…';
     try {
-      const response = await fetch('https://jayanth-audio.katta-jayant.workers.dev/bella/' + prefix + path[1], {
+      const response = await fetch(endpoint(choice), {
         method: 'POST', headers: {'X-Listen': '1'}, credentials: 'omit', referrerPolicy: 'no-referrer'
       });
       if (response.status !== 200 || !response.headers.get('Content-Type')?.startsWith('audio/')) {
@@ -1756,6 +1775,7 @@
         URL.revokeObjectURL(current.src);
         current.remove();
       }
+      indicate(choice, true);
       current = player;
       choices.forEach(el => el.hidden = el === choice);
       box.prepend(player);
