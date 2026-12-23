@@ -1783,3 +1783,140 @@
     }
   });
 })();
+
+// Blog playlist. Only the read-only recording library is reachable here.
+(async function () {
+  const filters = document.querySelector('.filter-stack');
+  if (!filters || !/^\/blog\/(?:index\.html)?$/.test(location.pathname) || document.getElementById('listen')) return;
+  const base = 'https://jayanth-audio.katta-jayant.workers.dev/playlist/';
+  const read = async url => {
+    const response = await fetch(url, {credentials:'omit'});
+    if (!response.ok) throw Error('Library unavailable');
+    return response.json();
+  };
+  const [library, cards] = await Promise.all([read(base + 'index'), read('/blog/cards.json')]);
+  const bySlug = new Map(cards.map(c => [c.slug, c]));
+  const songs = [];
+  const seen = new Set();
+  for (const item of library) {
+    const card = bySlug.get(item.slug);
+    if (!card || seen.has(item.slug) || !/^(full|architecture|short)$/.test(item.kind)) continue;
+    seen.add(item.slug);
+    const title = card.title.replace(/^.*?Architecture Series #\d+ — /, '').replace(/^Why I Pray: .*/, 'Why I Pray');
+    const label = {full:'Full article',architecture:'Briefing',short:'Summary'}[item.kind];
+    songs.push({...item, title:card.title.startsWith('Health: ') ? card.title.slice(8) : title,
+      category:card.tag1.replace(' Architecture Series','') + ' · ' + label});
+  }
+  if (!songs.length) return;
+  songs.sort((a,b) => Number(b.slug === 'why-i-pray') - Number(a.slug === 'why-i-pray'));
+  filters.insertAdjacentHTML('beforebegin', `<style>
+#listen{margin:16px auto;width:min(92%,760px);background:linear-gradient(112deg,#352c24,#232120);color:#fff6ed;border-radius:18px;border:1px solid #695440;padding:12px 16px;scroll-margin-top:110px;font:15px/1.4 system-ui;position:relative;z-index:2}
+#listen button{border:0;background:none;color:inherit;cursor:pointer;padding:0;font:inherit;text-align:left;min-height:44px}
+#listen .lr{display:flex;align-items:center;gap:14px}
+#listen #lplay{border-radius:50%;width:46px;height:46px;background:#e7c09b;color:#282019;text-align:center;font:bold 18px Arial}
+#listen b{font:bold 20px Georgia;display:block}
+#listen small{display:block;font:13px/1.55 system-ui;color:#d1c3b6}
+#listen .gold{color:#e2b88e;font-size:11px;letter-spacing:1.6px;text-transform:uppercase}
+#listen #lbox{border-top:1px solid #ffffff27;margin-top:12px;padding-top:14px}
+#listen #lbox b{font-size:23px;margin:5px 0}
+#listen #lseek{accent-color:#e8bf98;width:100%;margin:14px 0 0}
+#listen #lqueue button{display:flex;align-items:center;gap:13px;width:100%;padding:11px 0;border-top:1px solid #ffffff19}
+#listen #lqueue span{flex:1}#listen #lqueue button[aria-current=true]{color:#efbe8e}
+#listen #lqueue{max-height:350px;overflow:auto}
+#listen [hidden]{display:none}
+#listen #lseek{min-height:32px}
+#listen .lr{gap:9px}
+#listen #lqueue button:hover{color:#efbe8e}
+#listen button:focus-visible{outline:2px solid #efbe8e}
+#listen #lqueue span{min-width:0;overflow-wrap:anywhere}
+</style>
+<div id="listen">
+<div class="lr"><button id="lplay" aria-label="Play"><svg width="15" height="15" viewBox="0 0 16 16"><path fill="currentColor" d="M2 0L16 8L2 16Z"/></svg></button><button id="ltoggle" style="flex:1" aria-expanded="false" aria-controls="lbox"><b>Listen to the blog</b><small></small></button><span id="larr" style="font-size:20px;cursor:pointer">⌄</span></div>
+<div id="lbox" hidden><small class="gold"></small><b id="lname"></b>
+<input type="range" id="lseek" min="0" step="0.1" aria-label="Position" value="0"><div class="lr" style="justify-content:space-between"><small id="ltime"></small><button id="lback">Back</button><button id="lpause">Play</button><button id="lnext">Next</button><small id="lend"></small></div>
+<div id="lqueue"></div></div></div>
+`);
+  const box = document.getElementById('listen');
+  const q = id => box.querySelector('#l' + id);
+  const audio = document.createElement('audio');
+  audio.crossOrigin = 'anonymous';
+  audio.preload = 'none';
+  box.append(audio);
+  const icon = q('play').innerHTML;
+  const fmt = n => Math.floor(n/60) + ':' + String(Math.floor(n%60)).padStart(2,'0');
+  const total = songs.reduce((n,s) => n+s.seconds,0);
+  q('toggle').querySelector('small').textContent = songs.length + (songs.length===1?' article':' articles') + ' · ' + Math.round(total/60) + ' min';
+  let index = 0, failures = 0;
+  const rows = songs.map((song,i) => {
+    const row = document.createElement('button');
+    row.innerHTML = '<small class="gold"></small><span></span><small></small>';
+    row.firstChild.textContent = String(i+1).padStart(2,'0');
+    row.children[1].textContent = song.title;
+    const category = document.createElement('small');
+    category.textContent = song.category;
+    row.children[1].append(category);
+    row.lastChild.textContent = fmt(song.seconds);
+    row.onclick = () => select(i,true);
+    q('queue').append(row);
+    return row;
+  });
+  function expand(open) {
+    q('box').hidden = !open;
+    q('toggle').setAttribute('aria-expanded',String(open));
+    q('arr').textContent = open ? '⌃' : '⌄';
+  }
+  function state() {
+    const label = audio.paused ? 'Play' : 'Pause';
+    q('play').setAttribute('aria-label',label);
+    q('play').innerHTML = audio.paused ? icon : '<svg width="14" height="16" viewBox="0 0 14 16"><path fill="currentColor" d="M1 0h4v16H1zM9 0h4v16H9z"/></svg>';
+    q('pause').textContent = label;
+  }
+  function play() {
+    audio.play().catch(err => {
+      if (err.name === 'NotAllowedError') q('box').firstElementChild.textContent = 'Tap Play to continue';
+      state();
+    });
+  }
+  function select(i,start) {
+    index = (i+songs.length)%songs.length;
+    const song = songs[index];
+    rows.forEach((r,j) => r.setAttribute('aria-current',String(j===index)));
+    q('name').textContent = song.title;
+    q('box').firstElementChild.textContent = song.category;
+    q('seek').max = song.seconds;
+    q('seek').disabled = !start;
+    q('seek').value = 0;
+    q('time').textContent = '0:00';
+    q('end').textContent = fmt(song.seconds);
+    audio.title = song.title + ' · elevenlabs.io';
+    if (!start) { audio.removeAttribute('src'); audio.load(); return; }
+    audio.src = base + song.kind + '~' + song.slug + '.mp3';
+    if (start) play();
+  }
+  audio.onplaying = () => { failures=0; state(); };
+  audio.onpause = state;
+  audio.onloadedmetadata = () => {
+    if (Number.isFinite(audio.duration)) q('seek').max = audio.duration;
+  };
+  audio.ontimeupdate = () => {
+    q('time').textContent = fmt(audio.currentTime);
+    q('seek').value = audio.currentTime;
+  };
+  audio.onended = () => select(index+1,index+1<songs.length);
+  audio.onerror = () => {
+    if (!audio.hasAttribute('src')) return;
+    if (++failures < songs.length) select(index+1,true);
+    else { q('box').firstElementChild.textContent = 'Audio temporarily unavailable'; state(); }
+  };
+  q('seek').oninput = () => { audio.currentTime = Number(q('seek').value); };
+  q('toggle').onclick = q('arr').onclick = () => expand(q('box').hidden);
+  q('back').onclick = () => select(index-1,true);
+  q('next').onclick = () => select(index+1,true);
+  q('pause').onclick = q('play').onclick = () => {
+    if (!audio.paused) return audio.pause();
+    expand(true);
+    if (!audio.hasAttribute('src') || audio.error) { failures=0; select(index,true); }
+    else play();
+  };
+  select(0,false);
+})().catch(() => { /* Reading the blog remains available if the library is offline. */ });
