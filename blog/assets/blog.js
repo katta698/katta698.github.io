@@ -1742,6 +1742,68 @@ function blogSpeedControl(media) {
   return control;
 }
 
+// Store seconds by recording, independent of playback speed and queue order.
+function blogResume(media) {
+  const prefix = 'jk-listen-v1:';
+  const last = prefix + 'last';
+  let key, active = false, dirty = false, savedAt = 0;
+  function read(k) {
+    try { return localStorage.getItem(k); } catch { return null; }
+  }
+  function position() {
+    const t = Number(read(key));
+    return Number.isFinite(t) && t > 0 ? t : 0;
+  }
+  function save() {
+    if (!active || !dirty || media.ended || media.error || !media.readyState) return;
+    try {
+      localStorage.setItem(key, String(media.currentTime));
+      localStorage.setItem(last, key);
+      savedAt = Date.now();
+    } catch {}
+  }
+  function flush() {
+    save();
+    dirty = false;
+  }
+  media.addEventListener('loadedmetadata', () => {
+    const t = position();
+    if (t && t < media.duration) media.currentTime = t;
+    active = true;
+  });
+  media.addEventListener('playing', () => { dirty = true; save(); });
+  media.addEventListener('timeupdate', () => {
+    if (media.paused || !active) return;
+    dirty = true;
+    if (Date.now() - savedAt >= 2000) save();
+  });
+  media.addEventListener('seeked', () => {
+    if (active) { dirty = true; save(); }
+  });
+  media.addEventListener('pause', flush);
+  media.addEventListener('ended', () => {
+    dirty = false;
+    try {
+      localStorage.removeItem(key);
+      if (read(last) === key) localStorage.removeItem(last);
+    } catch {}
+  });
+  window.addEventListener('pagehide', flush);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
+  return {
+    track(kind, slug) {
+      flush();
+      active = false;
+      key = prefix + kind + '~' + slug;
+      return position();
+    },
+    lastIndex(songs) {
+      const previous = read(last);
+      return Math.max(0, songs.findIndex(s => prefix + s.kind + '~' + s.slug === previous));
+    }
+  };
+}
+
 // A first Play requests a shared recording by narration type. Page views never request audio.
 (function () {
   const header = document.querySelector('article .post-header');
@@ -1806,6 +1868,7 @@ function blogSpeedControl(media) {
       player.title = choice.title;
       player.setAttribute('aria-label', choice.title);
       player.style.cssText = 'width:100%;max-width:24rem';
+      blogResume(player).track(kind, path[1]);
       player.src = URL.createObjectURL(await response.blob());
       if (current) {
         URL.revokeObjectURL(current.src);
@@ -1887,6 +1950,7 @@ function blogSpeedControl(media) {
   audio.crossOrigin = 'anonymous';
   audio.preload = 'none';
   box.append(audio);
+  const resume = blogResume(audio);
   q('next').after(blogSpeedControl(audio));
   q('next').parentElement.style.cssText = 'justify-content:space-between;gap:4px;flex-wrap:wrap;font-size:14px';
   const icon = q('play').innerHTML;
@@ -1932,8 +1996,9 @@ function blogSpeedControl(media) {
     q('box').firstElementChild.textContent = song.category;
     q('seek').max = song.seconds;
     q('seek').disabled = !start;
-    q('seek').value = 0;
-    q('time').textContent = '0:00';
+    const offset = resume.track(song.kind, song.slug);
+    q('seek').value = offset;
+    q('time').textContent = fmt(offset);
     q('end').textContent = fmt(song.seconds);
     audio.title = song.title + ' · elevenlabs.io';
     if (!start) { audio.removeAttribute('src'); audio.load(); return; }
@@ -1946,6 +2011,7 @@ function blogSpeedControl(media) {
     if (Number.isFinite(audio.duration)) q('seek').max = audio.duration;
   };
   audio.ontimeupdate = () => {
+    if (!audio.readyState) return;
     q('time').textContent = fmt(audio.currentTime);
     q('seek').value = audio.currentTime;
   };
@@ -1965,5 +2031,5 @@ function blogSpeedControl(media) {
     if (!audio.hasAttribute('src') || audio.error) { failures=0; select(index,true); }
     else play();
   };
-  select(0,false);
+  select(resume.lastIndex(songs),false);
 })().catch(() => { /* Reading the blog remains available if the library is offline. */ });
