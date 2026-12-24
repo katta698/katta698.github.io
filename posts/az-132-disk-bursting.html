@@ -1,0 +1,485 @@
+---
+title: "Azure Architecture Series #132 — Disk Bursting: On-Demand and Credit-Based"
+date: '2026-12-23T09:45:00'
+seo_description: "Two bursting models split at exactly 512 GiB. Below it you get free, best-effort credits that refill fastest on the disks that need them least. Above it you can pay to burst without limit - an hourly fee that bills whether the disk is attached or not, plus every transaction over target."
+slug: azure-architecture-disk-bursting
+labels: [Azure, "Azure Architecture Series"]
+verified: '2026-12-23'
+verified_claims:
+  - claim: "Azure disk bursting temporarily increases a managed disk's IOPS and throughput above its provisioned performance targets"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "Virtual machine bursting is a separate capability from disk bursting, and a burst-capable disk doesn't require a burst-capable VM while a burst-capable VM doesn't require burst-capable disks"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "Currently two managed disk types support bursting, Premium SSD managed disks and Standard SSDs, and other disk types don't support bursting"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "Azure Premium SSD managed disks can use either bursting model, but Standard SSDs currently only offer credit-based bursting"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "The default OS disk for premium enabled VMs is the P4 disk, which is a provisioned performance of up to 120 IOPS and 25 MB/s, and with bursting the P4 can go up to 3,500 IOPS and 170 MB/s so startup accelerates by up to 6x"
+    derive: "170 / 25"
+    expect: "6.8"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "Some application workloads are cyclical in nature, requiring a baseline performance most of the time and higher performance for short periods of time"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "Web servers and their applications can experience traffic surges at any time, and servers backed by VMs or disks that use bursting are better equipped to handle traffic spikes"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "The on-demand bursting model is one where the disk bursts whenever its needs exceed its current capacity, and this model incurs extra charges anytime the disk bursts"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "On-demand bursting is only available for Premium SSD managed disks larger than 512 GiB"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "The credit-based model is one where the disk bursts only if it has burst credits accumulated in its credit bucket, and this model doesn't incur extra charges when the disk bursts"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "Credit-based bursting operates on a best effort basis and isn't guaranteed"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "Credit-based bursting is only available for Premium SSD managed disks 512 GiB and smaller, and Standard SSDs 1,024 GiB and smaller"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "Credit-based bursting is for short-term scaling for 30 minutes or less, while on-demand bursting is for short-term scaling without a fixed duration"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "Credit-based bursting has no additional cost while on-demand bursting has a variable cost, and changing the performance tier has a fixed cost for each tier"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "Credit-based bursting is enabled by default on eligible disks, while on-demand bursting is something you must enable and changing the performance tier is something you must do manually"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "For Premium SSD managed disks credit-based bursting is available for disk sizes P20 and smaller, and for Standard SSDs it is available for disk sizes E30 and smaller"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "For both Standard SSDs and Premium SSD managed disks, credit-based bursting is available in all regions in Azure Public, Government, and China Clouds"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "By default, disk bursting is enabled on all new and existing deployments of supported disk sizes"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "Premium SSD managed disks that use the on-demand bursting model can burst beyond the original provisioned targets as often as their workload needs, up to the maximum burst target"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "On a 1-TiB P30 disk the provisioned IOPS is 5,000 IOPS, and when you enable disk bursting your workloads can send I/O operations to this disk up to the maximum burst performance of 30,000 IOPS and 1,000 MB/s"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "If you expect your workloads to frequently run beyond the provisioned performance target, disk bursting isn't cost-effective, and in that case you should change your disk's performance tier to a higher tier for better baseline performance"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "On-demand bursting cannot be enabled on a Premium SSD that has less than or equal to 512 GiB, and Premium SSDs less than or equal to 512 GiB will always use credit-based bursting"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "On-demand bursting is only supported on Premium SSD managed disks, and if a Premium SSD with on-demand bursting enabled is switched to another disk type then disk bursting is disabled"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "On-demand bursting doesn't automatically disable itself when you change the performance tier, so if you want to change your performance tier but don't want to keep disk bursting you must disable it"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "On-demand bursting can only be enabled when the disk is detached from a VM or when the VM is stopped, and on-demand bursting can be disabled 12 hours after it has been enabled"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "To enable on-demand bursting an existing Premium SSD managed disk must be larger than 512 GiB and either detached from its VM or attached to a stopped VM"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-enable-bursting
+  - claim: "You don't need to follow the enablement steps to use credit-based bursting, because by default credit-based bursting is enabled on all eligible disks"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-enable-bursting
+  - claim: "On-demand bursting cmdlets are available in version 5.5.0 and newer of the Az PowerShell module, and on-demand bursting commands are available in version 2.19.0 and newer of the Azure CLI"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-enable-bursting
+  - claim: "The 2020-09-30 disk API introduced the burstingEnabled property, which is set to false by default"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-enable-bursting
+  - claim: "You enable on-demand bursting in the Azure CLI with az disk update and the --enable-bursting parameter set to true, and disable it by setting the same parameter to false"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-enable-bursting
+  - claim: "On-demand bursting costs for Premium SSD managed disks have two components, the first being an hourly burst enablement flat fee which varies by region and applies regardless of attachment state until you disable bursting"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "The second component of on-demand bursting cost consists of variable pay-as-you-go charges based on the number of uncached read and write I/O transactions that exceed the provisioned IOPS or throughput target"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "On a 1-TiB P30 disk with a provisioned target of 5,000 IOPS, a batch job using 6,000 IOPS for 10 seconds accumulates (6,000 - 5,000) times 10, which is 10,000 burst transactions"
+    derive: "(6000 - 5000) * 10"
+    expect: "10000"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "On the same disk a batch job using 7,000 IOPS for 60 seconds accumulates (7,000 - 5,000) times 60, which is 120,000 burst transactions"
+    derive: "(7000 - 5000) * 60"
+    expect: "120000"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "Two intervals producing 10,000 and 120,000 burst transactions together produce 130,000 burst transactions, which Azure bills as 13 units of 10,000 transactions"
+    derive: "(10000 + 120000) / 10000"
+    expect: "13"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "Azure converts throughput above the provisioned target to transactions by using an I/O size of 256 KB"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "When both IOPS and throughput exceed their targets, Azure uses the larger transaction count"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "For a job using 10,000 IOPS and 300 MB/s for five seconds against targets of 5,000 IOPS and 200 MB/s, the IOPS burst transactions are 25,000 and the throughput burst transactions are (300 - 200) times 1,024 divided by 256 times 5, which is 2,000, so the billable figure is 25,000"
+    derive: "(300 - 200) * 1024 / 256 * 5"
+    expect: "2000"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "For a recovery job using 6,000 IOPS and 600 MB/s for five seconds against the same targets, the IOPS burst transactions are 5,000 and the throughput burst transactions are 8,000, so the billable figure is 8,000"
+    derive: "(600 - 200) * 1024 / 256 * 5"
+    expect: "8000"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "Azure calculates accumulated burst transactions by using the maximum number of transactions from either the IOPS or throughput bursting"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "The hourly burst enablement flat fee applies regardless of the disk's attachment state until you disable on-demand bursting"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "The bursting credit system applies in the same manner at both the VM level and disk level"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "Your resource, either a VM or disk, starts with fully stocked credits in its own burst bucket, and these credits allow you to burst for up to 30 minutes at the maximum burst rate"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "You accumulate credits whenever the resource's IOPS or MB/s are below the resource's performance target"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "If your resource accrues bursting credits and your workload needs extra performance, your resource can use those credits to go above its performance limits on a best-effort basis"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "You can use your 30 minutes of burst credits consecutively or sporadically throughout the day, and when those credits deplete it takes less than a day to restock"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "The burst bucket doesn't need to be full in order for resources to burst"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "Burst accumulation varies depending on each resource, since it's based on unused IOPS and MB/s below their performance targets, and higher baseline performance resources accrue their bursting credits faster than lower baseline performing resources"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "A P1 disk idling accrues 120 IOPS per second, whereas an idling P20 disk accrues 2,300 IOPS per second, so the larger disk refills its bucket roughly nineteen times faster"
+    derive: "2300 / 120"
+    expect: "19.17"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "In the accruing state the resource's I/O traffic uses less than the performance target, and IOPS and MB/s burst credits accumulate separately so a resource can accrue IOPS credits while spending MB/s credits or vice versa"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "In the bursting state the resource's traffic uses more than the performance target, and the burst traffic independently consumes IOPS or throughput credits"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "In the constant state the resource's traffic is exactly at the performance target"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "VM-level bursting only uses the credit-based model for bursting, and it's enabled by default for most VMs that support Premium Storage"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "A Standard_L8s_v2 VM has an uncached throughput of 160 MB/s and a max burst throughput of 1,280 MB/s"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "A P50 disk has a provisioned throughput of 250 MB/s, and a P4 disk has a provisioned throughput of 25 MB/s and a max burst throughput of 170 MB/s"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "When a Standard_L8s_v2 VM with P4 disks starts, it bursts to request its burst limit of 1,280 MB/s from the OS disk and the OS disk responds with its burst performance of 170 MB/s"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "For an application needing 360 MB/s on a Standard_L8s_v2 with P4 disks, the VM bursts to meet the demand, the OS disk supplies 20 MB/s and the two bursting P4 data disks supply the remaining 340 MB/s"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting
+  - claim: "When you set the provisioned size of an Azure Premium SSD managed disk, a performance tier is automatically selected based on the size you set, and the performance tier determines the IOPS and throughput your managed disk has"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-change-performance
+  - claim: "You can change the performance tier when you deploy the disk or afterward without changing the disk size, and most performance tier changes don't require downtime"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-change-performance
+  - claim: "Changing the performance tier lets you meet a temporary period of consistently higher demand without relying on disk bursting, and depending on the duration changing tiers can be more cost-effective than bursting"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-change-performance
+  - claim: "Common scenarios for changing the performance tier include holiday shopping, performance testing, and training environments, and when demand returns to normal you can return the disk to its original tier"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-change-performance
+  - claim: "Changing the performance tier is currently only supported for Premium SSD managed disks"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-change-performance
+  - claim: "Performance tiers of shared disks can't be changed while attached to running VMs, and to change the performance tier of a shared disk you must stop all the VMs the disk is attached to"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-change-performance
+  - claim: "Only disks larger than 4,096 GiB can use the P60, P70, and P80 performance tiers"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-change-performance
+  - claim: "A disk's performance tier can be downgraded only once every 12 hours"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-change-performance
+  - claim: "You can't set a disk's performance tier to a tier below its baseline tier"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-change-performance
+  - claim: "The system doesn't return Performance Tier for disks created before June 2020, and you can take advantage of Performance Tier for an older disk by updating it with the baseline Tier"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-change-performance
+  - claim: "If you use Terraform to change the performance tier while a VM is running, Terraform shuts down your VM and attempts to restart it after the process is completed, and changing the performance tier with other methods avoids this"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-change-performance
+  - claim: "If you provision a P10 disk of 128 GiB your baseline performance tier is set as P10 with 500 IOPS and 100 MBps and the disk is billed at the P10 rate, and you can set the performance tier to P50 with 7,500 IOPS and 250 MBps without increasing the disk size, while billed at the P50 rate"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-change-performance
+  - claim: "A 512 GiB Premium SSD has a baseline performance tier of P20 and can be upgraded to P30, P40 or P50"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-change-performance
+  - claim: "A 4 GiB Premium SSD has a baseline performance tier of P1 and can be upgraded to P2, P3, P4, P6, P10, P15, P20, P30, P40 or P50"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-change-performance
+  - claim: "A 4 TiB Premium SSD has a baseline performance tier of P50 and cannot be upgraded further, and a 32 TiB disk has a baseline tier of P80 which also cannot be upgraded"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-change-performance
+  - claim: "When you first deploy or provision a disk the baseline performance tier for that disk is set based on the provisioned disk size, and you can use a performance tier higher than the original baseline to meet higher demand"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-change-performance
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">Azure Architecture Series &middot; #132 &middot; Storage</div>
+  <h1 class="post-title">Disk Bursting: On-Demand and Credit-Based</h1>
+  <p class="post-subtitle">#131's size tables carried burst columns with asterisks and two different stories behind them. The boundary between those stories is a disk size &mdash; 512 GiB &mdash; and which side you land on decides whether bursting is free and best-effort, or metered and unlimited.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Dec 2026</span>
+    <span>Azure Storage &middot; Cost</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>#131 established that a Premium SSD's performance comes bundled with its size: a P30 is 1 TiB and 5,000 IOPS, and the two move together. That is a problem for a shape of workload that is extremely common and badly served by tiers.</p>
+    <p>The documentation names three of them, and the first is the one every VM on Azure has: "the default OS disk for premium enabled VMs is the P4 disk, which is a provisioned performance of up to 120 IOPS and 25 MB/s." A boot needs far more than that, for about a minute, and then needs almost nothing. Sizing the OS disk for its boot would mean paying for a 1 TiB disk to hold 30 GiB of Windows.</p>
+    <p>The other two are the familiar cyclical ones: "an accounting program that processes daily transactions that require a small amount of disk traffic. At the end of the month, this program completes reconciling reports that need a much higher amount of disk traffic." And traffic spikes, where "web servers and their applications can experience traffic surges at any time."</p>
+    <div class="callout">
+      <p><strong>What bursting is.</strong> It "temporarily increases a managed disk's IOPS and throughput above its provisioned performance targets." On that P4 OS disk, "the P4 can go up to 3,500 IOPS and 170 MB/s, so startup accelerates by up to 6x" &mdash; a throughput multiple of 170 over 25.</p>
+    </div>
+    <p>So far so good: a free performance headroom that makes a cheap disk behave like an expensive one when it matters. The complication is that this is two features wearing one name, you do not choose which one you get, and one of them bills by the transaction.</p>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <figure class="screenshot">
+      <img src="/blog/assets/diagrams/az-132-disk-bursting.svg" alt="Diagram: disk bursting in four bands. The first band shows that which model you get is not a choice. A Premium SSD of 512 GiB or smaller always gets credit-based bursting and only that, and on-demand cannot be enabled on it. A Premium SSD larger than 512 GiB can use on-demand, which you must enable. A Standard SSD of 1,024 GiB or smaller gets credit-based but never on-demand, which is Premium SSD only. Ultra Disk, Premium SSD v2 and Standard HDD get no bursting at all. Credit-based costs nothing while on-demand costs a flat hourly fee plus a charge per transaction. Credit-based is best effort and is not guaranteed, while on-demand bursts as often as the workload needs. The second band covers the credit bucket and who refills it fastest. Every disk and VM starts with a full bucket, enough for 30 minutes at the maximum burst rate, spent all at once or in pieces. In the accruing state the resource is below target and IOPS and MB/s credits accumulate separately. In the bursting state it is above target and each dimension spends its own credits. In the constant state it is exactly at target, neither accruing nor spending. When credits deplete it takes less than a day to restock. The band highlights that credits accrue from unused headroom so the rate is the baseline: an idling P1 accrues 120 IOPS per second while an idling P20 accrues 2,300, meaning the small disk that most needs to borrow performance refills slowest, roughly nineteen times slower. The third band covers what on-demand actually bills. The first component is an hourly flat fee charged regardless of attachment state until you disable bursting. The second is every uncached read and write transaction above the provisioned target. A worked example on a P30 with 5,000 provisioned IOPS gives 6,000 IOPS for ten seconds equals 10,000 transactions and 7,000 IOPS for sixty seconds equals 120,000, billed as 130,000 transactions or 13 units of 10,000 plus the flat fee. Throughput counts too, converted at a 256 KB I/O size, and Azure bills the larger of the two counts: 600 MB/s over a 200 MB/s target is 8,000 transactions while its 6,000 IOPS is only 5,000, so throughput sets the bill rather than IOPS. On-demand can only be enabled while the disk is detached or the VM stopped, can be disabled no sooner than twelve hours later, and is silently turned off by a disk type change. The fourth band covers the third option, which the documentation recommends over both: if you expect your workloads to frequently run beyond the provisioned performance target, disk bursting is not cost-effective. Changing the tier instead keeps the same disk size with higher IOPS and throughput at a fixed price per tier, and most performance tier changes do not require downtime. The asymmetry is that you can move up freely but a tier can be downgraded only once every 12 hours and never below baseline. Terraform shuts the VM down and tries to restart it while other methods do not. And there is a double charge, because changing the tier does not automatically disable on-demand bursting, so you pay the new tier and the flat fee. The diagram closes by noting VM bursting is a separate credit bucket on the same rules, that a burst-capable disk does not require a burst-capable VM and a burst-capable VM does not require burst-capable disks, that both must clear for the application to see the burst which is post 133, and that the cheapest win is the default one, a P4 OS disk booting at 170 MB/s instead of 25, free, on every premium VM already running." />
+      <figcaption>Two models split at 512 GiB &mdash; free credits below, metered bursting above.</figcaption>
+    </figure>
+
+    <h3>Which model you get is decided by the disk, not by you</h3>
+    <p>This is the part that surprises people, because every other performance knob in the last twenty posts has been a choice.</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Disk</th><th>Credit-based</th><th>On-demand</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Premium SSD &le; 512 GiB</td><td><strong>Always</strong> &mdash; and only this</td><td>"Cannot be enabled"</td></tr>
+          <tr><td>Premium SSD &gt; 512 GiB</td><td>&mdash;</td><td>Available, "you must enable it"</td></tr>
+          <tr><td>Standard SSD &le; 1,024 GiB</td><td>Yes</td><td>Never &mdash; "only supported on Premium SSD managed disks"</td></tr>
+          <tr><td>Ultra, Premium SSD v2, Standard HDD</td><td colspan="2">"Other disk types don't support bursting"</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The sentence is categorical: "On-demand bursting cannot be enabled on a Premium SSD that has less than or equal to 512 GiB. Premium SSDs less than or equal to 512 GiB <strong>will always</strong> use credit-based bursting."</p>
+    <p>Note what that means with #131's tier table beside it. 512 GiB is exactly P20. So the dividing line is the same boundary as the burst figures in the size table: P1 through P20 burst to 3,500 IOPS for 30 minutes on credits, P30 and up burst to 30,000 IOPS without a duration limit and with a bill. Same column heading, two different products.</p>
+    <p>And the two fast types from #131 do not burst at all &mdash; which is coherent rather than a gap. Ultra and Premium SSD v2 let you set IOPS directly, so bursting would be a worse version of a dial they already have.</p>
+
+    <h3>The credit bucket</h3>
+    <p>"Your resource, either a VM or disk, starts with fully stocked credits in its own burst bucket. These credits allow you to burst for up to 30 minutes at the maximum burst rate." Spending is unconstrained: "You can use your 30 minutes of burst credits consecutively or sporadically throughout the day."</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>State</th><th>What is happening</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>Accruing</strong></td><td>"The resource's I/O traffic uses less than the performance target." And separately per dimension &mdash; "Your resource can accrue IOPS credits while spending MB/s credits, or vice versa"</td></tr>
+          <tr><td><strong>Bursting</strong></td><td>"The resource's traffic uses more than the performance target. The burst traffic independently consumes IOPS or throughput credits"</td></tr>
+          <tr><td><strong>Constant</strong></td><td>"The resource's traffic is exactly at the performance target"</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Two credit buckets per resource, not one, and they move independently. A disk can be out of throughput credits while still holding a full IOPS allowance, which is worth knowing before concluding from one metric that bursting is exhausted.</p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Is an Architecture Decision and Not a Free Lunch</h2>
+
+    <h3>Because the disks that need credits most earn them slowest</h3>
+    <p>Credits come from headroom: "You accumulate credits whenever the resource's IOPS or MB/s are below the resource's performance target" and "Burst accumulation varies depending on each resource, since it's based on unused IOPS and MB/s below their performance targets."</p>
+    <p>Which has a consequence the documentation states plainly and most people read past:</p>
+    <div class="callout red">
+      <p>"Higher baseline performance resources accrue their bursting credits faster than lower baseline performing resources. For example, a P1 disk idling accrues 120 IOPS per second, whereas an idling P20 disk accrues 2,300 IOPS per second."</p>
+      <p>Roughly nineteen times faster &mdash; and both burst to the same ceiling of 3,500 IOPS.</p>
+    </div>
+    <p>So credit-based bursting is regressive. The 4 GiB P1 that most depends on borrowing performance refills its bucket at 120 IOPS per second; the 512 GiB P20 that barely needs to refills at 2,300. For a small disk under genuinely spiky load, the bucket empties fast and returns slowly, and the only remedy &mdash; "when those credits deplete, it takes less than a day to restock" &mdash; is to wait.</p>
+    <p>That is the argument for not treating a small Premium SSD as a cheap way to get a fast one. It works for a boot, which happens once. It does not work for a disk that spikes hourly.</p>
+
+    <h3>Because "best effort" is in the sentence, and it means what it says</h3>
+    <p>The two models differ in cost, and they also differ in whether they are a promise.</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th></th><th>Credit-based</th><th>On-demand</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Duration</td><td>"Short-term scaling for 30 minutes or less"</td><td>"Short-term scaling without a fixed duration"</td></tr>
+          <tr><td>Cost</td><td>"No additional cost"</td><td>"Variable cost"</td></tr>
+          <tr><td>Enablement</td><td>"Enabled by default on eligible disks"</td><td>"You must enable it"</td></tr>
+          <tr><td>Reliability</td><td>"Operates on a <strong>best effort basis and isn't guaranteed</strong>"</td><td>Bursts "as often as their workload needs, up to the maximum burst target"</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The credit-based row is the one to carry into a design review. Credits in the bucket are a necessary condition for bursting, not a sufficient one &mdash; the resource "can use those credits to go above its performance limits <em>on a best-effort basis</em>." A latency budget that assumes burst performance from a credit-based disk is assuming something Azure has explicitly declined to promise.</p>
+    <p>The practical reading: credit-based bursting is a cushion that usually absorbs a spike, and the right thing to design against is the provisioned target. On-demand bursting is closer to an entitlement, and it is priced like one.</p>
+
+    <h3>Because on-demand bills twice, and one of the components bills while the disk is doing nothing</h3>
+    <p>"On-demand bursting costs for Premium SSD managed disks have two components." The second is intuitive &mdash; you pay for transactions above target. The first is not:</p>
+    <div class="callout red">
+      <p>"The first is an hourly burst enablement flat fee, which varies by region and <strong>applies regardless of attachment state until you disable bursting</strong>."</p>
+    </div>
+    <p>Regardless of attachment state. A detached disk with on-demand bursting enabled is accruing a fee for a capability nothing can use, and it keeps doing so until somebody disables it &mdash; which is the same shape as #131's Ultra Disk reservation charge on a VM with no Ultra Disk attached, and #128's dedicated host billing while empty. Three posts, three ways to pay for capacity you are not consuming.</p>
+    <p>The transaction half is worth working through once, because the arithmetic is published and it is not what most people would guess. On a 1 TiB P30 provisioned at 5,000 IOPS:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Activity</th><th>Burst transactions</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>6,000 IOPS for 10 seconds</td><td><code>(6,000 - 5,000) &times; 10 = 10,000</code></td></tr>
+          <tr><td>7,000 IOPS for 60 seconds</td><td><code>(7,000 - 5,000) &times; 60 = 120,000</code></td></tr>
+          <tr><td><strong>Billed</strong></td><td>130,000 transactions, "which Azure bills as 13 units of 10,000 transactions", plus the flat fee</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Only the excess counts, and only for as long as it lasts. A one-second spike to twice the target costs 5,000 transactions, which is half a billing unit. That is reassuring for genuinely occasional spikes and ruinous for a disk that lives above its target, which is exactly why the documentation says so directly: "If you expect your workloads to frequently run beyond the provisioned performance target, disk bursting isn't cost-effective."</p>
+
+    <h3>Because throughput is converted to transactions, and the larger number wins</h3>
+    <p>This is the detail most likely to make a bill unrecognisable, and it is easy to miss because the IOPS example above does not need it.</p>
+    <p>"Azure converts throughput above the provisioned target to transactions by using an I/O size of 256 KB. When both IOPS and throughput exceed their targets, Azure uses the <strong>larger</strong> transaction count."</p>
+    <p>Not the sum. The maximum. Which means one of the two dimensions sets the bill, and it is not always the one you were watching:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Activity (targets: 5,000 IOPS, 200 MB/s)</th><th>From IOPS</th><th>From throughput</th><th>Billed</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>10,000 IOPS and 300 MB/s for 5s</td>
+            <td><code>(10,000-5,000) &times; 5 = 25,000</code></td>
+            <td><code>(300-200) &times; 1,024 &divide; 256 &times; 5 = 2,000</code></td>
+            <td><strong>25,000</strong></td>
+          </tr>
+          <tr>
+            <td>6,000 IOPS and 600 MB/s for 5s</td>
+            <td><code>(6,000-5,000) &times; 5 = 5,000</code></td>
+            <td><code>(600-200) &times; 1,024 &divide; 256 &times; 5 = 8,000</code></td>
+            <td><strong>8,000</strong></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The second row is the lesson. A recovery job at only 1,000 IOPS over target but 400 MB/s over target bills on the throughput figure &mdash; 8,000 rather than 5,000. Large sequential I/O is cheap in IOPS and expensive in converted transactions, so a restore, a backup or a bulk load can produce a bill that an IOPS-only dashboard gives no warning about.</p>
+
+    <h3>Because enabling it is easy and disabling it is time-locked</h3>
+    <p>The operational rules around on-demand bursting are asymmetric in a way that matters for anyone testing it.</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Operation</th><th>Rule</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Enable</td><td>"Only be enabled when the disk is detached from a VM or when the VM is stopped"</td></tr>
+          <tr><td>Disable</td><td>"Can be disabled <strong>12 hours after it has been enabled</strong>"</td></tr>
+          <tr><td>Change disk type</td><td>"If a Premium SSD with on-demand bursting enabled is switched to another disk type, then disk bursting is disabled"</td></tr>
+          <tr><td>Change performance tier</td><td>"Doesn't automatically disable itself&hellip; you must disable it"</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>So switching it on costs an outage window, and switching it off costs a wait. Turn it on to see whether it helps and you own the flat fee for at least twelve hours whatever you discover. That is a small amount of money and a real constraint on how you evaluate it &mdash; this is not a setting to toggle during an incident.</p>
+    <p>The last two rows are a pair worth reading together, because they behave oppositely. Converting the disk to another type silently disables bursting; raising the performance tier silently keeps it. The second is the expensive one: a disk promoted from P30 to P50 to handle sustained load is now paying the higher tier <em>and</em> the burst enablement fee, for a capability the new tier was bought to make unnecessary.</p>
+
+    <h3>Because the documentation's own recommendation is the third option</h3>
+    <p>The comparison table has three columns, not two, and the third is not bursting at all: "You can also change the performance tier of managed disks, which could be ideal if your workload would otherwise be running in burst."</p>
+    <p>A performance tier is the other way to break #131's size-equals-performance bundle: "You can change the performance tier when you deploy the disk or afterward <strong>without changing the disk size</strong>." A 128 GiB P10 disk at 500 IOPS "can set the disk's performance tier to P50 (7,500 IOPS and 250 MBps) without increasing the disk size," billed at P50 while it is there and back at P10 when returned.</p>
+    <p>The named use cases are seasonal rather than spiky &mdash; "holiday shopping, performance testing, and training environments" &mdash; and "most performance tier changes don't require downtime," which makes it a lighter operation than enabling on-demand bursting.</p>
+    <p>Its constraints are the mirror image of bursting's:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Constraint</th><th>Detail</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Premium SSD only</td><td>"Currently only supported for Premium SSD managed disks"</td></tr>
+          <tr><td>Down once per 12 hours</td><td>"A disk's performance tier can be downgraded only once every 12 hours" &mdash; up is unrestricted</td></tr>
+          <tr><td>Never below baseline</td><td>"You can't set a disk's performance tier to a tier below its baseline tier"</td></tr>
+          <tr><td>Shared disks</td><td>Can't change "while attached to running VMs" &mdash; stop every VM the disk is attached to</td></tr>
+          <tr><td>P60/P70/P80</td><td>"Only disks larger than 4,096 GiB can use the P60, P70, and P80 performance tiers"</td></tr>
+          <tr><td>Pre-June-2020 disks</td><td>The system "doesn't return <code>Performance Tier</code>"; update the disk with the baseline tier to opt in</td></tr>
+          <tr><td>Terraform</td><td>It "shuts down your VM and attempts to restart it after the process is completed. Changing the performance tier with other methods avoids this"</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>That Terraform row deserves naming because it is the kind of thing that turns a no-downtime operation into an outage. The same change is zero-downtime through the portal, CLI or PowerShell and a VM restart through Terraform &mdash; so an infrastructure-as-code estate gets the worse behaviour by default, from the tool chosen for everything else.</p>
+    <p>And the headroom is finite in a way the table makes concrete: a 1 TiB disk baselines at P30 and tops out at P50, while a 4 TiB disk baselines at P50 and "cannot be upgraded further." The bigger the disk, the less tier headroom above it &mdash; because the baseline is already high.</p>
+
+    <h3>Because the VM has its own bucket, and both have to clear</h3>
+    <p>"Virtual machine (VM) bursting is a separate capability. A burst-capable disk doesn't require a burst-capable VM, and a burst-capable VM doesn't require burst-capable disks." VM-level bursting "only uses the credit-based model" and "is enabled by default for most VMs that support Premium Storage."</p>
+    <p>The worked examples show why this composes rather than adds. A <code>Standard_L8s_v2</code> has 160 MB/s uncached and bursts to 1,280. Put three P4 disks under it &mdash; 25 MB/s each, bursting to 170 &mdash; and at startup "it bursts to request its burst limit of 1,280 MB/s from the OS disk, and the OS disk responds with its burst performance of 170 MB/s." The VM asks for its own ceiling; the disk answers with the disk's.</p>
+    <p>Under a 360 MB/s batch job the same stack delivers it: "The OS disk supplies 20 MB/s, and the two bursting P4 data disks supply the remaining 340 MB/s." Three small disks bursting together clear a figure none of them could individually. With non-bursting P50s instead, the VM bursts and the disks simply serve from their 250 MB/s baselines.</p>
+    <p>So the pattern is a chain, and the lower of the two ceilings governs at each moment. That is the whole subject of #133, where the VM's own IOPS limit turns out to cap everything the disks can do.</p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Design Decisions</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Choose</th><th>Because</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>An OS disk on a premium-capable VM</td>
+            <td>Leave bursting alone &mdash; it is already on</td>
+            <td>Credit-based is "enabled by default on eligible disks", and a P4 boots at 170 MB/s instead of 25 for nothing</td>
+          </tr>
+          <tr>
+            <td>A latency or throughput SLO on a small Premium SSD</td>
+            <td>Design against the provisioned target, not the burst</td>
+            <td>Credit-based bursting "operates on a best effort basis and isn't guaranteed"</td>
+          </tr>
+          <tr>
+            <td>A small disk that spikes hourly</td>
+            <td>Size up or change tier &mdash; don't rely on credits</td>
+            <td>A P1 refills at 120 IOPS/s against a P20's 2,300, and depleted credits take "less than a day to restock"</td>
+          </tr>
+          <tr>
+            <td>A workload that runs above target most of the time</td>
+            <td>Change the performance tier</td>
+            <td>Azure's own words: bursting "isn't cost-effective" for that pattern</td>
+          </tr>
+          <tr>
+            <td>Seasonal load &mdash; a sale, a test window, a training environment</td>
+            <td>Raise the tier, then return it</td>
+            <td>The documented scenarios, and "most performance tier changes don't require downtime"</td>
+          </tr>
+          <tr>
+            <td>Planning to lower a tier again</td>
+            <td>Budget 12 hours between downgrades</td>
+            <td>"Downgraded only once every 12 hours", and never below baseline</td>
+          </tr>
+          <tr>
+            <td>Changing a tier from Terraform</td>
+            <td>Use the portal, CLI or PowerShell instead</td>
+            <td>Terraform "shuts down your VM and attempts to restart it"; other methods avoid it</td>
+          </tr>
+          <tr>
+            <td>Evaluating on-demand bursting</td>
+            <td>Expect to own it for 12 hours</td>
+            <td>Enable needs the VM stopped; disable is only possible "12 hours after it has been enabled"</td>
+          </tr>
+          <tr>
+            <td>A detached disk with on-demand bursting on</td>
+            <td>Disable it</td>
+            <td>The flat fee "applies regardless of attachment state until you disable bursting"</td>
+          </tr>
+          <tr>
+            <td>Raising the tier on a disk that already bursts on demand</td>
+            <td>Disable bursting in the same change</td>
+            <td>It "doesn't automatically disable itself" &mdash; otherwise you pay the new tier and the flat fee</td>
+          </tr>
+          <tr>
+            <td>Forecasting an on-demand bill</td>
+            <td>Model throughput as well as IOPS</td>
+            <td>Throughput converts at 256 KB per transaction and Azure bills "the larger transaction count", not the sum</td>
+          </tr>
+          <tr>
+            <td>Backups, restores and bulk loads on a bursting disk</td>
+            <td>Watch the MB/s, not the IOPS</td>
+            <td>400 MB/s over target bills 8,000 transactions where 1,000 IOPS over target bills 5,000</td>
+          </tr>
+          <tr>
+            <td>Expecting on-demand bursting on a 512 GiB disk</td>
+            <td>It is not available &mdash; resize or change tier</td>
+            <td>It "cannot be enabled" at or below 512 GiB; those disks "will always use credit-based bursting"</td>
+          </tr>
+          <tr>
+            <td>Converting a bursting disk to another type</td>
+            <td>Know that bursting switches off</td>
+            <td>Switching type means "disk bursting is disabled"</td>
+          </tr>
+          <tr>
+            <td>Expecting bursting on Ultra or Premium SSD v2</td>
+            <td>Use their IOPS dial instead</td>
+            <td>"Other disk types don't support bursting" &mdash; and those two let you set performance directly</td>
+          </tr>
+          <tr>
+            <td>Reading one burst metric and concluding credits are gone</td>
+            <td>Check both dimensions</td>
+            <td>A resource "can accrue IOPS credits while spending MB/s credits, or vice versa"</td>
+          </tr>
+          <tr>
+            <td>A burst target the application never sees</td>
+            <td>Check the VM's limit too</td>
+            <td>Disk and VM bursting are independent, and the lower ceiling governs</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>Bursting is the mechanism that makes #131's tier model tolerable. Performance comes bundled with capacity, which would mean buying a terabyte to boot a VM quickly &mdash; except that every eligible disk arrives with a full bucket of credits and boots at six times its provisioned throughput, free, with nothing to configure. For the single most common case on Azure, this feature is already working on every machine you run and requires no decision at all.</p>
+    <p>The decisions start where the free version runs out, and the shape of them is consistent. Credits are earned from idleness, so they accumulate fastest on the disks least likely to need them and slowest on the ones most likely to. Credit-based bursting is explicitly best-effort, so it belongs in the cushion and not in the SLO. On-demand bursting removes both limits and replaces them with a meter &mdash; one component charging while the disk sits detached, another converting throughput into transactions at a ratio that can make a sequential job cost more than a random one.</p>
+    <p>Which is why the most useful sentence on the page is the one recommending against the feature it documents: if the workload lives above its target, this is the wrong tool, and a higher tier is cheaper. Bursting is for the spike, the boot and the month-end &mdash; things that are genuinely brief. Reaching for it to fix a disk that is simply too small is paying variable rates for a fixed problem.</p>
+    <div class="callout">
+      <p><strong>The one-line version.</strong> Credit-based bursting is free, on by default, best-effort, and refills proportionally to a baseline you were trying to escape; on-demand bursting is unlimited, Premium-SSD-only above 512 GiB, and bills an hourly fee even while detached plus the larger of your IOPS and throughput overage &mdash; so if the workload bursts continuously, change the tier instead.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official Azure Reference</h2>
+    <ul>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/disk-bursting" target="_blank" rel="noopener">Managed disk bursting &mdash; the definition of disk bursting as a temporary increase in IOPS and throughput above provisioned targets, the separation of VM bursting as its own capability with neither requiring the other, the three benefiting scenarios covering startup times with the P4 example of 120 IOPS and 25 MB/s rising to 3,500 IOPS and 170 MB/s for up to 6x faster startup, cyclical batch jobs with the month-end accounting example, and web server traffic spikes, the statement that only Premium SSD managed disks and Standard SSDs support bursting while other types don't, the two models with on-demand bursting whenever needs exceed capacity at extra charge and available only above 512 GiB, and credit-based bursting from an accumulated credit bucket at no extra charge operating on a best effort basis and not guaranteed, available for Premium SSD at 512 GiB and smaller and Standard SSD at 1,024 GiB and smaller, the statement that Premium SSD can use either model while Standard SSD offers only credit-based, the four-row comparison table covering scenario, cost, availability and enablement across credit-based, on-demand and changing the performance tier, the on-demand section with the P30 example of 5,000 provisioned IOPS bursting to 30,000 IOPS and 1,000 MB/s and the advice that frequent above-target running makes bursting not cost-effective, the four pre-enablement constraints covering the 512 GiB floor, Premium-SSD-only support with disabling on type change, the absence of automatic disabling on a tier change, and the detached-or-stopped enablement rule with the 12-hour disable delay, the two billing components of an hourly regional flat fee applying regardless of attachment state and variable charges on uncached read and write transactions above target, the IOPS-only worked example with its two intervals and 130,000 transactions billed as 13 units of 10,000, the combined example introducing the 256 KB conversion and the use of the larger of the IOPS and throughput transaction counts with both rows of arithmetic, the credit-based section giving P20 and smaller for Premium SSD and E30 and smaller for Standard SSD across Azure Public, Government and China Clouds with bursting enabled by default on supported sizes, the bursting flow covering the full starting bucket allowing 30 minutes at maximum burst rate, accrual from below-target usage, best-effort spending, consecutive or sporadic use, restocking in less than a day, the bucket not needing to be full to burst, and the accrual-rate comparison of an idling P1 at 120 IOPS per second against an idling P20 at 2,300, the three bursting states of accruing, bursting and constant with independent IOPS and MB/s credit tracking, the VM-level bursting statement that it uses only the credit-based model and is enabled by default for most Premium Storage VMs, and the two worked VM-and-disk examples covering a Standard_L8s_v2 at 160 MB/s uncached and 1,280 MB/s burst with nonbursting P50 disks and with bursting P4 disks including the 1,280-request-answered-with-170 startup case and the 360 MB/s batch split of 20 MB/s from the OS disk and 340 MB/s from two data disks</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/disks-change-performance" target="_blank" rel="noopener">Performance tiers for Azure Premium SSD managed disks &mdash; the automatic selection of a performance tier from the provisioned size and its determination of IOPS and throughput, the ability to change the tier at deployment or afterward without changing disk size with most changes requiring no downtime, the framing of tier changes as a way to meet temporary consistently higher demand without relying on disk bursting and potentially more cost-effectively depending on duration, the named scenarios of holiday shopping, performance testing and training environments with a return to the original tier afterward, the restrictions covering Premium-SSD-only support, shared disks being unchangeable while attached to running VMs and requiring all attached VMs to be stopped, the 4,096 GiB floor for the P60, P70 and P80 tiers, the once-per-12-hours downgrade limit, the absence of a returned Performance Tier for disks created before June 2020 with the baseline-tier update remedy, and the prohibition on setting a tier below baseline, the Terraform caution that it shuts down and attempts to restart a running VM while other methods avoid this, the how-it-works explanation of baseline tier assignment at provisioning and temporary elevation above it, the billing impact worked through with a 128 GiB P10 disk at 500 IOPS and 100 MBps elevated to P50 at 7,500 IOPS and 250 MBps and billed accordingly at each tier, and the full baseline-and-upgrade table from 4 GiB at P1 through 32 TiB at P80 including the dead ends at 4 TiB and 32 TiB</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/disks-enable-bursting" target="_blank" rel="noopener">Enable on-demand disk bursting &mdash; the statement that disks using the on-demand model burst beyond provisioned targets as often as the workload needs up to the maximum burst target and incur additional charges, the Important note that credit-based bursting needs no enablement because it is on by default for all eligible disks, the same four pre-enablement constraints restated, the portal requirement that an existing disk be larger than 512 GiB and either detached or attached to a stopped VM, the Az PowerShell 5.5.0 and Azure CLI 2.19.0 minimum versions, the New-AzDiskConfig and New-AzDisk creation path with BurstingEnabled, the New-AzDiskUpdateConfig and Update-AzDisk path for existing disks with the false value for disabling, the az disk create with --enable-bursting and az disk update paths, and the 2020-09-30 disk API introducing the burstingEnabled property defaulting to false with the sample 1-TiB ARM template</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/disks-scalability-targets" target="_blank" rel="noopener">Scalability and performance targets for VM disks &mdash; the per-disk maximum burst targets the two models burst toward (no claims drawn from it)</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance" target="_blank" rel="noopener">Virtual machine and disk performance &mdash; how the VM's own ceiling interacts with the disk's, taken up in #133 (no claims drawn from it)</a></li>
+    </ul>
+  </div>
+
+</div>
