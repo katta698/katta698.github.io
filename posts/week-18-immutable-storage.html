@@ -1,0 +1,417 @@
+---
+title: 'Week 18 — Storage That Survives an Auditor: A Blob the Subscription Owner Cannot Delete'
+date: '2026-12-23T09:00:00'
+labels:
+- Azure
+- Terraform
+- Azure Weekly Lab
+slug: week-18-immutable-storage
+verified: '2026-12-23'
+verified_claims:
+  - claim: "The minimum retention interval for a time-based retention policy is one day and the maximum is 146,000 days"
+    source: "https://learn.microsoft.com/en-us/azure/storage/blobs/immutable-time-based-retention-policy-overview"
+  - claim: "Both locked and unlocked policies protect against deletes and overwrites; an unlocked policy can be shortened, extended or deleted, while a locked policy can be extended but not decreased and cannot be deleted"
+    source: "https://learn.microsoft.com/en-us/azure/storage/blobs/immutable-time-based-retention-policy-overview"
+  - claim: "A legal hold stores immutable data until the legal hold is explicitly cleared, and while it is set objects can be created and read but not modified or deleted"
+    source: "https://learn.microsoft.com/en-us/azure/storage/blobs/immutable-storage-overview"
+  - claim: "Data in the archive tier should be stored for a minimum of 180 days, the cold tier 90 days and the cool tier 30 days, and blobs are subject to an early deletion penalty if deleted or moved before that minimum has transpired"
+    source: "https://learn.microsoft.com/en-us/azure/storage/blobs/access-tiers-overview"
+  - claim: "Hot block blob storage on a general purpose v2 account with locally-redundant storage is priced at 0.0184 per GB per month for the first 50 TB in South Central US"
+    source: "https://prices.azure.com/api/retail/prices"
+---
+
+<div class="meta">
+  <span class="stack-badge">Blob Storage</span>
+  <span class="stack-badge">Immutability</span>
+  <span class="stack-badge">Legal Hold</span>
+  <span class="stack-badge">Lifecycle Management</span>
+  <span class="stack-badge">Terraform</span>
+</div>
+
+<div class="post-eyebrow">Azure Platform Engineering Lab &middot; Week 18 of 53</div>
+
+<h1>Week 18 &mdash; Storage That Survives an Auditor</h1>
+
+<p class="post-subtitle">I locked a blob, then tried to delete it as the
+subscription Owner. Azure said no. Then the control I had written to prove
+that locking was what stopped me failed &mdash; and showed me the week was
+about something else.</p>
+
+<h2>&#128203; In This Post</h2>
+<ul>
+  <li><a href="#overview">Lab Overview</a></li>
+  <li><a href="#services">Cloud Services and Concepts</a></li>
+  <li><a href="#architecture">Architecture and Workflow</a></li>
+  <li><a href="#prerequisites">Prerequisites</a></li>
+  <li><a href="#implementation">Implementation</a></li>
+  <li><a href="#validation">Validation and Evidence</a></li>
+  <li><a href="#security-cost">Security and Cost</a></li>
+  <li><a href="#troubleshooting">Troubleshooting and Lessons</a></li>
+  <li><a href="#cleanup">Cleanup and Key Takeaways</a></li>
+</ul>
+
+<h2 id="overview">Lab Overview</h2>
+
+<p><strong>The problem.</strong> Some data has to be provably untouched. Trade
+records. Audit logs. The evidence in a dispute.</p>
+
+<p>Access control does not give you that. Whoever administers the account can
+remove what the account holds, and a backup only proves what you chose to
+keep &mdash; not that nobody altered the original.</p>
+
+<p><strong>The objective.</strong> Put a blob into a state where the
+subscription Owner cannot delete it, cannot overwrite it, and cannot shorten
+the period it is held for. Then try all three and photograph the refusals.</p>
+
+<p><strong>The outcome.</strong> Nine tests, no failures. The portal says
+<em>Delete failed</em> to the highest role on the subscription. But the
+control I built to prove <em>locking</em> was responsible did not behave as I
+expected, and correcting it changed what this week is about. That is the more
+useful half of the post and it starts in
+<a href="#validation">Validation and Evidence</a>.</p>
+
+<p><strong>How it was built.</strong> Terraform for everything except the one
+irreversible act, which is done by hand in the portal on purpose.</p>
+
+<h2 id="services">Cloud Services and Concepts</h2>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Service</th><th>Purpose here</th><th>What it is</th></tr></thead>
+<tbody>
+<tr><td><strong>Blob Storage</strong></td><td>Holds the evidence</td><td>Azure's object store. A <em>container</em> groups blobs, roughly as a folder groups files.</td></tr>
+<tr><td><strong>Immutable blob storage</strong></td><td>The subject of the week</td><td>A setting on a container that puts its blobs into a WORM state &mdash; write once, read many. Readable, not changeable, not deletable.</td></tr>
+<tr><td><strong>Time-based retention policy</strong></td><td>Protects for a fixed period</td><td>Holds every blob for N days from its creation. One day is the minimum Azure accepts; 146,000 days &mdash; 400 years &mdash; is the maximum.</td></tr>
+<tr><td><strong>Legal hold</strong></td><td>Protects with no end date</td><td>A tag on a container that holds its contents until a person explicitly clears it. No timer.</td></tr>
+<tr><td><strong>Lifecycle management</strong></td><td>The cost half</td><td>A rule that moves blobs between storage tiers as they age, and can delete them.</td></tr>
+</tbody>
+</table>
+</div>
+
+<p><strong>Two words do a lot of work here.</strong> A policy is
+<em>unlocked</em> while you are testing it and <em>locked</em> once you commit.
+Most of this post turns on the difference, and it is not the difference I
+assumed.</p>
+
+<h2 id="architecture">Architecture and Workflow</h2>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-18-immutable-storage/docs/blog/diagrams/week-18-architecture.svg" alt="Architecture diagram. One Azure storage account with blob versioning on and shared access keys off holds three containers, each with an identical one-kilobyte blob. The first has a one-day time-based retention policy that is locked, the second the same policy left unlocked, the third a legal hold with no expiry. A lifecycle rule attached to the account moves blobs to cool after thirty days and archive after ninety and deletes them after a year. A subscription Owner attempts a delete against all three containers and all three are refused." style="width:100%;max-width:900px" />
+  <figcaption><strong>The whole week in one picture.</strong> Three containers
+  holding the same blob, differing only in what protects them &mdash; and one
+  Owner whose deletes are refused by all three. Containers and lifecycle
+  management have no official Azure icon, so they are drawn as named boxes
+  rather than borrowing another product's mark.</figcaption>
+</figure>
+
+<p>One storage account, three containers, one identical blob in each. The
+containers differ only in what protects them.</p>
+
+<ol>
+  <li><strong>Terraform builds the account</strong> with blob versioning on and
+      shared access keys off.</li>
+  <li><strong>It creates three containers</strong> &mdash; <code>locked</code>,
+      <code>unlocked</code>, <code>hold</code> &mdash; and uploads the same
+      1 KB blob to each.</li>
+  <li><strong>It attaches a one-day retention policy</strong> to two of them,
+      <strong>unlocked</strong>.</li>
+  <li><strong>A human locks one of those two in the portal</strong>, which is
+      the only irreversible step and the only one Terraform does not perform.</li>
+  <li><strong>A legal hold goes on the third</strong> from the CLI, because
+      Terraform cannot set one.</li>
+  <li><strong>Every protection is then attacked</strong> as subscription
+      Owner, and the refusals are the evidence.</li>
+</ol>
+
+<p><strong>The design decision worth stating:</strong> the three containers
+exist so there is something to compare against. A blob that will not delete
+could be a permissions problem, a stale portal, a lease. Running the same
+command against containers that differ in exactly one way removes the
+alternatives &mdash; and in this week it also caught my own mistake.</p>
+
+<h2 id="prerequisites">Prerequisites</h2>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Requirement</th><th>Detail</th></tr></thead>
+<tbody>
+<tr><td>Azure subscription</td><td>Owner, <strong>plus</strong> the data-plane role below</td></tr>
+<tr><td><code>Storage Blob Data Contributor</code></td><td>On the storage account. Owner is control-plane and does not include blob write</td></tr>
+<tr><td>Resource provider</td><td><code>Microsoft.Storage</code> registered</td></tr>
+<tr><td>Tooling</td><td>Terraform &ge; 1.10, <code>azurerm</code> ~&gt; 5.2, Azure CLI</td></tr>
+<tr><td>Region</td><td>South Central US. No quota is needed &mdash; there is no compute in this week</td></tr>
+<tr><td>Time</td><td>About an hour, <strong>plus a one-day wait before teardown can finish</strong></td></tr>
+</tbody>
+</table>
+</div>
+
+<p><strong>No licence, no cluster, no quota.</strong> This is one of the
+cheapest weeks in the lab to reproduce.</p>
+
+<h2 id="implementation">Implementation</h2>
+
+<h3>1. Turn versioning on before anything else</h3>
+
+<p><strong>Why.</strong> Immutability protects blob <em>versions</em>. With
+versioning off, an overwrite has no previous version to protect and the
+guarantee is weaker than it reads.</p>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-18-immutable-storage/docs/blog/screenshots/03-versioning-on.png" alt="The storage account's Data protection blade. Callout 1 marks Enable versioning for blobs, which is checked. Callout 2 marks Enable version-level immutability support, which is greyed out and cannot be changed." style="width:100%;max-width:900px" />
+  <figcaption><strong>1</strong> versioning on. <strong>2</strong> version-level
+  immutability is greyed out &mdash; that one can only be switched on when the
+  account is <em>created</em>, which is a decision you cannot revisit
+  later.</figcaption>
+</figure>
+
+<h3>2. Create the policy unlocked</h3>
+
+<p><strong>Why.</strong> An unlocked policy already refuses deletes and
+overwrites. It is the state every reader should create first, because it is
+the only state you can leave.</p>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-18-immutable-storage/docs/blog/screenshots/04-policy-unlocked.png" alt="The container's Access policy blade showing a time-based retention policy. Callout 1 marks the retention interval of 1 day. Callout 2 marks the state, Unlocked." style="width:100%;max-width:900px" />
+  <figcaption><strong>1</strong> one day, Azure's minimum. <strong>2</strong>
+  Unlocked. Note the banner above: shared access keys are off on this account,
+  so every request is authorised by Entra identity.</figcaption>
+</figure>
+
+<p><strong>Terraform creates it unlocked and stops there, deliberately.</strong>
+Locking is irreversible, and automation that performs an irreversible act
+quietly is automation nobody should copy.</p>
+
+<h3>3. Lock it, and read the warning</h3>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-18-immutable-storage/docs/blog/screenshots/05-lock-the-policy.png" alt="The portal's Complete time-based retention policy dialog. Callout 1 marks the warning that completing the process is irreversible and that the container and storage account cannot be deleted until the retention period is over. Callout 2 marks a text box requiring the word yes to be typed." style="width:100%;max-width:900px" />
+  <figcaption><strong>1</strong> Azure's own words: <em>"the container cannot
+  be deleted or edit, and the storage account cannot be deleted until the
+  retention period is over."</em> <strong>2</strong> it makes you type
+  <code>yes</code>.</figcaption>
+</figure>
+
+<p>Read that warning as a teardown plan, because that is what it is. Lock a
+policy with a one-day retention and nothing in that account can be removed for
+a day. Lock one with a seven-year retention and you have made a seven-year
+commitment with two clicks.</p>
+
+<h2 id="validation">Validation and Evidence</h2>
+
+<p>Nine tests, measured 2026-12-23. The interesting one is the third.</p>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Test</th><th>Expected</th><th>Actual</th><th>Status</th></tr></thead>
+<tbody>
+<tr><td>Delete the protected blob as Owner</td><td>refused</td><td>refused, error names immutability</td><td>&#9989;</td></tr>
+<tr><td>Shorten the retention, 1 day to 0</td><td>refused</td><td>refused</td><td>&#9989;</td></tr>
+<tr><td>Delete the blob in the <strong>unlocked</strong> container</td><td><strong>allowed</strong></td><td><strong>refused</strong></td><td>&#10060;</td></tr>
+<tr><td>Remove the unlocked <em>policy</em>, then delete</td><td>&mdash;</td><td>both succeeded</td><td>&#9989;</td></tr>
+<tr><td>Remove the <em>locked</em> policy</td><td>refused</td><td>refused</td><td>&#9989;</td></tr>
+<tr><td>Delete under a legal hold</td><td>refused</td><td>refused, no expiry shown</td><td>&#9989;</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>The delete, refused</h3>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-18-immutable-storage/docs/blog/screenshots/06-delete-refused.png" alt="The blob blade after a delete attempt. Callout 1 marks a red Delete failed banner. Callout 2 marks the blob still listed in the container. Callout 3 marks its size, 43 bytes, unchanged." style="width:100%;max-width:900px" />
+  <figcaption><strong>1</strong> <em>Delete failed</em>, to a request made by
+  the subscription Owner. <strong>2</strong> the blob is still listed.
+  <strong>3</strong> still 43 bytes. Nothing was removed and nothing was
+  soft-deleted.</figcaption>
+</figure>
+
+<p>This is not an RBAC denial. The permission is present; the data path itself
+refuses the operation.</p>
+
+<h3>Shortening, refused</h3>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-18-immutable-storage/docs/blog/screenshots/07-shorten-refused.png" alt="Terminal output. The policy shows state Locked with a one day period. An attempt to set the period to zero returns ContainerImmutabilityPolicyFailure, operation not allowed on immutability policy with current state." style="width:100%;max-width:900px" />
+  <figcaption><strong>The one CLI figure in this week, and it has to be.</strong>
+  The portal offers no shorten control on a locked policy at all &mdash; only
+  Extend &mdash; so there is no console screen on which to be refused.</figcaption>
+</figure>
+
+<h3>The control failed, and that is the finding</h3>
+
+<p><strong>I expected the unlocked container to allow the delete.</strong> That
+was the whole point of having it: same account, same blob, same identity,
+differing only in the lock. If the delete succeeded there, the refusal next
+door could only be the lock's doing.</p>
+
+<p><strong>It refused as well.</strong> And Microsoft's documentation says so
+plainly &mdash; <em>"Both locked and unlocked policies protect against deletes
+and overwrites"</em> &mdash; as did this lab's own figure notes, written
+before deployment. I had the right information twice and designed the control
+against it anyway.</p>
+
+<p>So locking does not change what the policy does. It changes whether you can
+take the policy away:</p>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-18-immutable-storage/docs/blog/screenshots/08-unlocked-control.png" alt="The unlocked container's Access policy with its row menu open. Callout 1 marks the state, Unlocked. Callout 2 marks the Delete option in the menu, which is offered here and not on the locked policy." style="width:100%;max-width:900px" />
+  <figcaption><strong>1</strong> the same policy, one day, Unlocked.
+  <strong>2</strong> <em>Delete</em> is on the menu. That is the entire
+  difference: remove the policy and the protection goes with it.</figcaption>
+</figure>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th></th><th>Unlocked</th><th>Locked</th></tr></thead>
+<tbody>
+<tr><td>Delete a blob</td><td>refused</td><td>refused</td></tr>
+<tr><td>Overwrite a blob</td><td>refused</td><td>refused</td></tr>
+<tr><td>Extend the retention</td><td>allowed</td><td>allowed</td></tr>
+<tr><td>Shorten the retention</td><td>allowed</td><td><strong>refused</strong></td></tr>
+<tr><td><strong>Delete the policy</strong></td><td><strong>allowed</strong></td><td><strong>refused</strong></td></tr>
+</tbody>
+</table>
+</div>
+
+<p><strong>An unlocked policy protects the data but not itself.</strong> Anyone
+who can remove the policy can then remove the data, in two steps instead of
+one, and the audit trail shows a policy deletion rather than a tampered
+record. Locking closes that door and throws away the key.</p>
+
+<h3>A hold with no end date</h3>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-18-immutable-storage/docs/blog/screenshots/09-legal-hold.png" alt="The third container's Access policy blade showing a Legal hold entry. Callout 1 marks the retention interval, which reads Indefinite. Callout 2 marks the state, Enabled." style="width:100%;max-width:900px" />
+  <figcaption><strong>1</strong> the retention interval reads
+  <em>Indefinite</em>. <strong>2</strong> Enabled. A hold ends when a person
+  clears it, which is what litigation actually needs.</figcaption>
+</figure>
+
+<p><strong>Terraform cannot set a legal hold.</strong> There is no azurerm
+resource for it; <code>azurerm_storage_container</code> exposes
+<code>has_legal_hold</code> as read-only. It is set from the CLI or the
+portal, which makes it the one part of this week that cannot be codified
+&mdash; worth knowing before you promise a reviewer that the whole control is
+in source control.</p>
+
+<h2 id="security-cost">Security and Cost</h2>
+
+<p><strong>Shared access keys are disabled on the account.</strong> Every
+request is authorised by Entra identity, which has a consequence that catches
+people: Terraform cannot upload a blob as subscription Owner. Owner is
+control-plane. The apply creates the account and the containers successfully,
+then fails on the first blob until the deploying identity holds
+<code>Storage Blob Data Contributor</code>.</p>
+
+<p><strong>The storage price is not the risk here.</strong> Hot block blob,
+LRS, South Central US is <strong>$0.0184 per GB per month</strong> for the
+first 50 TB, read from the retail price API. This lab stores kilobytes.</p>
+
+<p>Three meters attach to a blob account and bill for it <em>existing</em>.
+None is a disk and none is exotic:</p>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Meter</th><th>Product</th><th>Price</th></tr></thead>
+<tbody>
+<tr><td><code>Account Enabled</code></td><td>General Block Blob v2, Turbo LRS</td><td><strong>$20.00 / month</strong></td></tr>
+<tr><td><code>Public Endpoint Standard Hour Enabled</code></td><td>Blob Features</td><td><strong>$0.084 / hour</strong>, about $61/month</td></tr>
+<tr><td><code>Private Endpoint Premium Hour Enabled</code></td><td>Blob Features</td><td>$0.60 / hour, about $438/month</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>None is reachable in this configuration, and each is written into the
+week's <code>meters.json</code> with the mechanism that makes it unreachable
+rather than an intention. The weakest of those reasons &mdash; an absent
+opt-in rather than a pinned argument &mdash; is recorded as a residual risk
+instead of being dressed up.</p>
+
+<p><strong>The lifecycle rule is the cost half, and it argues with the
+immutability half.</strong></p>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-18-immutable-storage/docs/blog/screenshots/10-lifecycle-rule.png" alt="The lifecycle management rule in Code View as JSON. Callout 1 marks tierToArchive after 90 days. Callout 2 marks delete after 365 days." style="width:100%;max-width:900px" />
+  <figcaption><strong>1</strong> archive after 90 days &mdash; and archive
+  carries a <strong>180-day minimum charge</strong>, so a blob archived and
+  then deleted early still bills for 180 days. <strong>2</strong> delete after
+  365 days, which an immutability policy will refuse <em>silently</em>.</figcaption>
+</figure>
+
+<p>That last point is the trap. A lifecycle rule cannot delete a blob an
+immutability policy protects. The rule still evaluates, the delete is still
+refused, and nothing reports it &mdash; so data keeps billing in a tier you
+believed it had left.</p>
+
+<p><strong>Measured cost: pending.</strong> Read from the bill after every
+calendar day the deployment touched has closed. Week 16 of this lab read its
+cost one day after teardown and published a figure less than half the real
+one, so this section stays honest and empty until the charges settle.</p>
+
+<h2 id="troubleshooting">Troubleshooting and Lessons</h2>
+
+<p><strong>Problem: the apply created the account and the containers, then
+failed on the first blob.</strong><br>
+<strong>Root cause:</strong> shared access keys are disabled, so the provider
+uploads as the signed-in Entra identity. Subscription Owner is a control-plane
+grant and carries no blob write.<br>
+<strong>Resolution:</strong> grant <code>Storage Blob Data Contributor</code>
+on the account and make the blobs depend on it.<br>
+<strong>Lesson:</strong> turning off access keys changes who can deploy, not
+just who can read.</p>
+
+<p><strong>Problem: the control proved nothing.</strong><br>
+<strong>Root cause:</strong> I designed it around an assumption &mdash; that
+only locked policies refuse deletes &mdash; that the vendor documentation and
+my own notes both contradicted.<br>
+<strong>Resolution:</strong> compare what can be done to the <em>policy</em>,
+not to the data.<br>
+<strong>Lesson:</strong> a control that passes tells you very little. This one
+failed and corrected the week, which is the best thing a test can do.</p>
+
+<p><strong>Problem: Terraform could not express the legal hold.</strong><br>
+<strong>Root cause:</strong> no azurerm resource exists;
+<code>has_legal_hold</code> is read-only.<br>
+<strong>Resolution:</strong> set it from the CLI and say so in the lab guide
+rather than pretending the week is fully codified.<br>
+<strong>Lesson:</strong> check the provider schema before designing around a
+resource you assume exists.</p>
+
+<h2 id="cleanup">Cleanup and Key Takeaways</h2>
+
+<p><strong>Cleanup: pending, by design.</strong> A locked policy cannot be
+deleted, so the container cannot, so the storage account cannot, so the
+resource group cannot &mdash; until the retention period expires. With the
+one-day minimum that is a one-day tail, and <code>cleanup.sh</code> is written
+to run twice: once to remove everything it can and name what it cannot, and
+once more the next day. The teardown evidence and the measured cost will be
+added here when they exist.</p>
+
+<p><strong>Takeaways</strong></p>
+
+<ol>
+  <li><strong>An unlocked policy protects the data but not itself.</strong>
+      Both states refuse deletes. Only locking stops someone removing the
+      policy and then the data.</li>
+  <li><strong>Locking is a teardown commitment.</strong> Azure tells you so in
+      the dialog: the storage account cannot be deleted until the retention
+      period is over. Pick the retention from the regulation, not from
+      convenience.</li>
+  <li><strong>Test unlocked first, always.</strong> It behaves identically and
+      it can be undone.</li>
+  <li><strong>A lifecycle rule cannot delete protected data, and will not tell
+      you.</strong> Put a rule and a policy on the same account and the
+      interaction is invisible until the bill arrives.</li>
+  <li><strong>Terraform cannot set a legal hold.</strong> Know which parts of
+      a control live outside source control before you promise otherwise.</li>
+</ol>
+
+<p><strong>References</strong></p>
+<ul>
+  <li><a href="https://learn.microsoft.com/en-us/azure/storage/blobs/immutable-storage-overview">Store business-critical blob data with immutable storage</a></li>
+  <li><a href="https://learn.microsoft.com/en-us/azure/storage/blobs/immutable-time-based-retention-policy-overview">Time-based retention policies for immutable blob data</a></li>
+  <li><a href="https://learn.microsoft.com/en-us/azure/storage/blobs/access-tiers-overview">Access tiers for blob data</a> &mdash; the tier minimums</li>
+  <li><a href="https://prices.azure.com/api/retail/prices">Azure Retail Prices API</a> &mdash; where the per-GB price was read</li>
+  <li><a href="https://github.com/katta698/Azure-Platform-Engineering-Lab/tree/main/week-18-immutable-storage">The full lab: Terraform, scripts and figure plan</a></li>
+</ul>
+
+</div>
