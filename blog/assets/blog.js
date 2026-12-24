@@ -2064,3 +2064,132 @@ function blogResume(media) {
   if (mobile.matches) loadShortcuts();
   else mobile.addEventListener('change',loadShortcuts);
 })();
+
+// Article-only Focus Mode. Keep the original article and media nodes mounted.
+(() => {
+  const article = document.querySelector('main.post-page-layout > article');
+  const body = article?.querySelector(':scope > .post-body');
+  const meta = article?.querySelector(':scope > .post-header > .post-info');
+  if (!body || !meta || document.getElementById('jk-focus-enter')) return;
+  const key = 'jk-reader-focus-v1';
+  const root = document.documentElement;
+  const style = document.createElement('style');
+  style.textContent = `
+#jk-focus-enter, #jk-focus-exit {
+  cursor:pointer; color:inherit; font:500 14px/1.2 system-ui;
+  background:transparent; border:1px solid currentColor;
+  border-radius:2rem; min-height:44px; padding:0 15px;
+}
+.post-info:has(#jk-focus-enter) {flex-wrap:wrap}
+#jk-focus-enter {display:inline-flex;align-items:center;gap:7px}
+#jk-focus-enter::before {content:"";width:11px;height:11px;border:1px solid;border-radius:50%;background:radial-gradient(currentColor 32%,transparent 36%)}
+#jk-reader-strip {display:none}
+@media screen {
+  html.jk-reading {scroll-padding-top:64px;--occasion-banner-h:0px!important;--nav-h:0px!important}
+  html.jk-reading body {
+    --paper:#faf6ed;--ink:#312c26;--faded:#765c45;--stroke:#995830;
+    background:var(--paper)!important;color:var(--ink)!important;
+    padding:0!important;margin:0!important;display:block!important;
+  }
+  html.jk-reading body.dark {
+    --paper:#1d201f;--ink:#eeeae1;--faded:#c2b7aa;--stroke:#ddb68c;
+  }
+  html.jk-reading body > :not(main.post-page-layout,.lightbox-overlay,#jk-reader-strip,script,style,link,template),
+  html.jk-reading main.post-page-layout > :not(article),
+  html.jk-reading main.post-page-layout > article > :not(.post-header,.post-body),
+  html.jk-reading article > .post-header > :not(h1,.post-header-meta,.post-info,#bella-summary),
+  html.jk-reading article > .post-header .post-info > :not(span),
+  html.jk-reading #bella-summary:not(.jk-media-ready),
+  html.jk-reading #section-jumps, html.jk-reading #life-languages,html.jk-reading #jk-focus-enter {display:none!important}
+  html.jk-reading #jk-reader-strip {
+    position:fixed;inset:0 0 auto;z-index:910;display:flex;align-items:center;
+    justify-content:space-between;box-sizing:border-box;
+    padding:calc(4px + env(safe-area-inset-top,0px)) max(12px,calc((100% - 680px)/2)) 4px;
+    background:var(--paper);color:var(--faded);font:italic 15px Georgia,serif;
+  }
+  html.jk-reading #jk-reader-strip > span {padding-left:10px}
+  #jk-reader-strip i {position:absolute;top:0;left:0;width:100%;height:3px;background:var(--stroke);transform-origin:left;transform:scaleX(0)}
+  #jk-focus-exit {width:44px;padding:0;border:0;font:26px/1 system-ui}
+  html.jk-reading main.post-page-layout {
+    box-sizing:border-box;width:100%;max-width:720px;margin:0 auto!important;
+    padding:calc(72px + env(safe-area-inset-top,0px)) clamp(20px,5vw,36px) 12vh!important;
+    background:transparent!important;
+  }
+  html.jk-reading .post-header {margin:0 0 1.3rem;border-bottom:1px solid #97826b55;padding-bottom:1rem}
+  html.jk-reading .post-header h1 {font:600 clamp(30px,6vw,42px)/1.16 Georgia,serif;letter-spacing:-.03em;color:var(--ink);margin:12px 0 16px;overflow-wrap:anywhere}
+  html.jk-reading .post-info {flex-wrap:wrap;color:var(--faded);gap:.7rem}
+  html.jk-reading .post-header-meta .tag-badge {background:none;color:var(--stroke);padding:0;letter-spacing:.12em}
+  html.jk-reading .post-body,html.jk-reading .post-body #jk-post {
+    color:var(--ink)!important;background:transparent!important;
+    font:clamp(18px,2.1vw,20px)/1.78 Georgia,serif!important;overflow-wrap:anywhere;
+  }
+  html.jk-reading .post-body :is(p,li,blockquote) {
+    font-family:Georgia,serif!important;font-size:clamp(18px,2.1vw,20px)!important;line-height:1.78!important;
+  }
+  html.jk-reading .post-body :is(h2,h3,h4) {font-family:Georgia,serif!important;line-height:1.3!important;scroll-margin-top:62px}
+  html.jk-reading .post-body pre {max-width:100%;overflow:auto;white-space:pre}
+  html.jk-reading .post-body img {max-width:100%;height:auto}
+}
+@media print {#jk-reader-strip,#jk-focus-enter {display:none!important}}
+`;
+  document.head.append(style);
+  const enter = document.createElement('button');
+  enter.type = 'button';
+  enter.id = 'jk-focus-enter';
+  enter.textContent = 'Focus';
+  enter.setAttribute('aria-label','Enter Focus Mode');
+  meta.append(enter);
+  const strip = document.createElement('div');
+  strip.id = 'jk-reader-strip';
+  strip.innerHTML = '<i aria-hidden="true"></i><span>Jayanth Katta</span><button type="button" id="jk-focus-exit" aria-label="Exit Focus Mode" title="Exit Focus Mode">×</button>';
+  document.body.append(strip);
+  const exit = strip.querySelector('button');
+  const meter = strip.querySelector('i');
+  const audio = article.querySelector('#bella-summary');
+  if (audio) {
+    const sync = () => audio.classList.toggle('jk-media-ready',
+      !!audio.querySelector('audio,button:disabled') || !!audio.querySelector('[role="status"]')?.textContent);
+    new MutationObserver(sync).observe(audio,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled']});
+    sync();
+  }
+  let active = false, pending = false;
+  function progress() {
+    if (!active || pending) return;
+    pending = true;
+    requestAnimationFrame(() => {
+      pending = false;
+      const bounds = article.getBoundingClientRect();
+      const ratio = (72 - bounds.top) / Math.max(1,bounds.height - innerHeight + 72);
+      meter.style.transform = 'scaleX(' + Math.max(0,Math.min(1,ratio)) + ')';
+    });
+  }
+  function toggle(on, user) {
+    const anchor = user && document.elementFromPoint(innerWidth/2,innerHeight*.36);
+    const keep = anchor && body.contains(anchor) && scrollY > 80;
+    const before = keep && anchor.getBoundingClientRect().top;
+    active = on;
+    root.classList.toggle('jk-reading',on);
+    if (user) {
+      try { localStorage.setItem(key,on?'1':'0'); } catch {}
+      (on ? exit : enter).focus({preventScroll:true});
+      if (keep) window.scrollBy({top:anchor.getBoundingClientRect().top-before,behavior:'instant'});
+      else window.scrollTo({top:0,behavior:'instant'});
+    }
+    progress();
+  }
+  enter.onclick = () => toggle(true,true);
+  exit.onclick = () => toggle(false,true);
+  document.addEventListener('keydown',e => {
+    if (active && e.key==='Escape' && !e.defaultPrevented &&
+        !document.querySelector('.lightbox-overlay.open,dialog[open]') &&
+        !e.target.closest?.('input,textarea,select,[contenteditable]')) toggle(false,true);
+  },true);
+  window.addEventListener('scroll',progress,{passive:true});
+  window.addEventListener('resize',progress);
+  if (window.ResizeObserver) new ResizeObserver(progress).observe(article);
+  function restore() {
+    try { toggle(localStorage.getItem(key)==='1',false); } catch {}
+  }
+  restore();
+  window.addEventListener('pageshow',e=>{if(e.persisted) restore();});
+})();
