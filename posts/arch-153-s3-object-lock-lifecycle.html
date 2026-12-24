@@ -1,0 +1,356 @@
+---
+title: "AWS Architecture Series #153 — The lock that outlives the storage class"
+date: '2026-12-24T15:30:00'
+slug: aws-architecture-s3-object-lock-lifecycle
+labels: [AWS, "AWS Architecture Series"]
+verified: '2026-12-24'
+problem: "S3 Object Lock and S3 Lifecycle are usually configured by different people for different reasons, and they meet on the same object. The documentation is precise about what happens: object lifecycle management configurations continue to function normally on protected objects, including placing delete markers, however a locked version of an object cannot be deleted by a S3 Lifecycle expiration policy, and Object Lock is maintained regardless of which storage class the object resides in and throughout S3 Lifecycle transitions between storage classes. So a cleanup rule keeps working, keeps moving data between classes, keeps adding delete markers that make objects look gone - and keeps paying for every locked version underneath. Compliance mode is the harder edge: a protected object version can't be overwritten or deleted by any user, including the root user in your AWS account, its retention mode can't be changed and its retention period can't be shortened, and the documentation states that the only way to delete an object under the compliance mode before its retention date expires is to delete the associated AWS account."
+builds: "A reading of Object Lock as a per-version property that lifecycle rules cannot override: which lifecycle actions still run against locked objects and which silently stop short, why a bucket can look cleaned up while storing every version it ever held, what compliance mode forecloses and the single documented escape from it, how governance-mode bypass actually works and why the console sends the bypass header by default, and the versioning semantics that make a lock apply to one version rather than to an object."
+verified_claims:
+  - claim: "Object lifecycle management configurations continue to function normally on protected objects, including placing delete markers."
+    source: https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html
+  - claim: "However, a locked version of an object cannot be deleted by a S3 Lifecycle expiration policy."
+    source: https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html
+  - claim: "Object Lock is maintained regardless of which storage class the object resides in and throughout S3 Lifecycle transitions between storage classes."
+    source: https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html
+  - claim: "In compliance mode, a protected object version can't be overwritten or deleted by any user, including the root user in your AWS account."
+    source: https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html
+  - claim: "When an object is locked in compliance mode, its retention mode can't be changed, and its retention period can't be shortened."
+    source: https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html
+  - claim: "The only way to delete an object under the compliance mode before its retention date expires is to delete the associated AWS account."
+    source: https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html
+  - claim: "To override or remove governance-mode retention settings, you must have the s3:BypassGovernanceRetention permission and must explicitly include x-amz-bypass-governance-retention:true as a request header with any request that requires overriding governance mode."
+    source: https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html
+  - claim: "By default, the Amazon S3 console includes the x-amz-bypass-governance-retention:true header."
+    source: https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html
+  - claim: "Object Lock works only in buckets that have S3 Versioning enabled."
+    source: https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html
+  - claim: "Placing a retention period or a legal hold on an object protects only the version that's specified in the request."
+    source: https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html
+  - claim: "Retention periods and legal holds don't prevent new versions of the object from being created, or delete markers to be added on top of the object."
+    source: https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html
+  - claim: "If you issued a simple DELETE request (a request that doesn't specify a version ID), Amazon S3 returns a 200 OK response and inserts a delete marker in the bucket, and that marker becomes the current version of the object with a new ID."
+    source: https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html
+  - claim: "When you PUT an object version that has an explicit individual retention mode and period in a bucket, the object version's individual Object Lock settings override any bucket property retention settings."
+    source: https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html
+  - claim: "Any user with permissions to place an object retention period can extend a retention period for an object version."
+    source: https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html
+  - claim: "Objects protected by Object Lock (both GOVERNANCE and COMPLIANCE modes) do not allow annotation modifications (create, update, or delete). The BypassGovernanceRetention permission does not apply to annotation operations."
+    source: https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html
+  - claim: "A legal hold provides the same protection as a retention period, but it has no expiration date. Instead, a legal hold remains in place until you explicitly remove it."
+    source: https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">AWS Architecture Series &middot; #153 &middot; Storage</div>
+  <h1 class="post-title">The lock that outlives the storage class</h1>
+  <p class="post-subtitle">Object Lock and Lifecycle are configured by different people for different reasons and meet on the same object. The result is a bucket that can look tidied up while still storing &mdash; and billing for &mdash; every version it ever held.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Dec 2026</span>
+    <span>AWS Well-Architected &middot; Security</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      A compliance requirement arrives and someone turns on Object Lock. A cost review arrives and someone
+      writes a lifecycle rule. Neither change mentions the other, both are correct in isolation, and the
+      object they share obeys a documented precedence that nobody in either conversation looked up.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>Lifecycle keeps running, and stops exactly one step short</strong></div>
+      <div class="challenge-body">
+        <p>
+          The rules do not switch off:
+          <em>&ldquo;Object lifecycle management configurations continue to function normally on protected
+          objects, including placing delete markers.&rdquo;</em> What they cannot finish is the deletion:
+          <em>&ldquo;However, a locked version of an object cannot be deleted by a S3 Lifecycle expiration
+          policy.&rdquo;</em> And the lock is not something a transition can shake off:
+          <em>&ldquo;Object Lock is maintained regardless of which storage class the object resides in and
+          throughout S3 Lifecycle transitions between storage classes.&rdquo;</em>
+        </p>
+        <p>
+          Put beside the delete semantics, the shape of the problem appears. A simple delete is not a
+          deletion:
+          <em>&ldquo;If you issued a simple DELETE request (a request that doesn't specify a version ID),
+          Amazon S3 returns a 200 OK response and inserts a delete marker in the bucket, and that marker
+          becomes the current version of the object with a new ID.&rdquo;</em> Locks do not stand in the way of
+          that either:
+          <em>&ldquo;Retention periods and legal holds don't prevent new versions of the object from being
+          created, or delete markers to be added on top of the object.&rdquo;</em>
+        </p>
+        <p>
+          So the reading that follows &mdash; mine, from those four sentences rather than from any single one
+          &mdash; is that a lifecycle rule on a locked bucket produces a convincing illusion of cleanup. The
+          current version gets a delete marker, so listings look empty and the console shows nothing. The
+          locked versions underneath are untouched, still stored, still billed, now in whichever storage class
+          the transitions moved them to. The rule reports success every day. The bill never falls as
+          predicted, and the gap is largest exactly where retention is longest.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>Compliance mode has one documented escape, and it is not an S3 operation</strong></div>
+      <div class="challenge-body">
+        <p>
+          The guarantee is stated without hedging:
+          <em>&ldquo;In compliance mode, a protected object version can't be overwritten or deleted by any
+          user, including the root user in your AWS account.&rdquo;</em> and it is immutable in both
+          directions you might want to move it:
+          <em>&ldquo;When an object is locked in compliance mode, its retention mode can't be changed, and its
+          retention period can't be shortened.&rdquo;</em>
+        </p>
+        <p>
+          Then the sentence worth reading twice before anyone sets a ten-year retention on a petabyte:
+          <em>&ldquo;The only way to delete an object under the compliance mode before its retention date
+          expires is to delete the associated AWS account.&rdquo;</em> That is the documented remedy, and it is
+          an account-level action rather than a storage one &mdash; which makes a mistyped retention period a
+          structural problem rather than an operational one.
+        </p>
+        <p>
+          Governance mode is the rehearsal space, and its bypass is explicit:
+          <em>&ldquo;To override or remove governance-mode retention settings, you must have the
+          s3:BypassGovernanceRetention permission and must explicitly include
+          x-amz-bypass-governance-retention:true as a request header with any request that requires overriding
+          governance mode.&rdquo;</em> With one detail that undermines the word <em>explicitly</em> for anyone
+          working in the browser:
+          <em>&ldquo;By default, the Amazon S3 console includes the x-amz-bypass-governance-retention:true
+          header.&rdquo;</em> A console user holding that permission is bypassing governance retention without
+          choosing to on each request, which makes the permission, not the header, the only real control.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>A lock applies to a version, not to an object &mdash; and only ratchets one way</strong></div>
+      <div class="challenge-body">
+        <p>
+          The unit is the version, which is why Object Lock has a prerequisite:
+          <em>&ldquo;Object Lock works only in buckets that have S3 Versioning enabled.&rdquo;</em> and a
+          scope: <em>&ldquo;Placing a retention period or a legal hold on an object protects only the version
+          that's specified in the request.&rdquo;</em> A new upload under the same key is a new version with
+          its own settings; the old one keeps its own clock.
+        </p>
+        <p>
+          Precedence between individual and bucket-level settings runs the way that surprises people who
+          configured the bucket and assumed it governed:
+          <em>&ldquo;When you PUT an object version that has an explicit individual retention mode and period
+          in a bucket, the object version's individual Object Lock settings override any bucket property
+          retention settings.&rdquo;</em> A default retention on the bucket is a default, not a floor &mdash;
+          unless a bucket policy sets limits separately.
+        </p>
+        <p>
+          Retention is a ratchet, and the permission to turn it is wider than most teams expect:
+          <em>&ldquo;Any user with permissions to place an object retention period can extend a retention
+          period for an object version.&rdquo;</em> Extending is open to anyone with
+          <code>s3:PutObjectRetention</code>; shortening is open to nobody in compliance mode. The asymmetry is
+          the point of the feature and also a denial-of-wallet shape worth noting: a principal with that one
+          permission can extend what you pay to store, and cannot undo it.
+        </p>
+        <p>
+          Two smaller specifics belong in the same mental model. A legal hold has no clock &mdash;
+          <em>&ldquo;A legal hold provides the same protection as a retention period, but it has no expiration
+          date. Instead, a legal hold remains in place until you explicitly remove it.&rdquo;</em> &mdash; so
+          an unremoved hold outlives every retention period and every lifecycle rule. And metadata is locked
+          too, in a way the bypass does not reach:
+          <em>&ldquo;Objects protected by Object Lock (both GOVERNANCE and COMPLIANCE modes) do not allow
+          annotation modifications (create, update, or delete). The BypassGovernanceRetention permission does
+          not apply to annotation operations.&rdquo;</em>
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <img src="/blog/assets/diagrams/arch-153-s3-object-lock-lifecycle.svg" alt="Diagram: how S3 Object Lock and S3 Lifecycle interact on the same object, what compliance mode forecloses, and why a lock applies to one version rather than to an object. On lifecycle, object lifecycle management configurations continue to function normally on protected objects, including placing delete markers, however a locked version of an object cannot be deleted by a S3 Lifecycle expiration policy, and Object Lock is maintained regardless of which storage class the object resides in and throughout S3 Lifecycle transitions between storage classes. On deletes, a simple DELETE request that doesn't specify a version ID returns a 200 OK response and inserts a delete marker in the bucket, and that marker becomes the current version of the object with a new ID, while retention periods and legal holds don't prevent new versions of the object from being created or delete markers from being added on top of the object. The architectural consequence, which is interpretation rather than documentation, is that a lifecycle rule on a locked bucket produces a convincing illusion of cleanup: the current version gets a delete marker so listings look empty, while the locked versions underneath remain stored and billed in whichever storage class the transitions moved them to, and the rule reports success every day. On compliance mode, a protected object version can't be overwritten or deleted by any user including the root user in your AWS account, its retention mode can't be changed and its retention period can't be shortened, and the only way to delete an object under the compliance mode before its retention date expires is to delete the associated AWS account. On governance mode, to override or remove governance-mode retention settings you must have the s3:BypassGovernanceRetention permission and must explicitly include the x-amz-bypass-governance-retention header set to true with any request that requires overriding governance mode, but by default the Amazon S3 console includes that header, so the permission rather than the header is the real control. On versioning semantics, Object Lock works only in buckets that have S3 Versioning enabled, placing a retention period or a legal hold on an object protects only the version specified in the request, and when you PUT an object version that has an explicit individual retention mode and period in a bucket, the object version's individual Object Lock settings override any bucket property retention settings. Retention is a one-way ratchet because any user with permissions to place an object retention period can extend a retention period for an object version, while shortening is impossible in compliance mode. A legal hold provides the same protection as a retention period but has no expiration date and remains in place until you explicitly remove it. Finally, objects protected by Object Lock in both governance and compliance modes do not allow annotation modifications, and the BypassGovernanceRetention permission does not apply to annotation operations.">
+
+    <p>
+      The cost consequence deserves its own sentence, because it is the one that shows up in a budget review
+      rather than an audit. Transitions still apply to locked versions, so a lifecycle policy will happily
+      move protected data into a colder class &mdash; which is usually what you want, and is also why the
+      storage line for a locked bucket drifts downward slowly while the object count never drops. Expiration
+      is the step that stops; transition is the step that keeps going.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+
+    <h3>Letting lifecycle run and blocking only the deletion is the correct precedence</h3>
+    <p>
+      The alternative designs are both worse. If a lock disabled lifecycle rules entirely, locked buckets
+      would lose storage-class optimisation and delete-marker hygiene for the whole retention period. If
+      lifecycle could expire locked versions, Object Lock would not be WORM storage &mdash; a lifecycle rule
+      would be a deletion path around it. Blocking one action and permitting the rest is the only
+      arrangement that keeps the guarantee intact.
+    </p>
+
+    <h3>Compliance mode having no administrative escape is the whole product</h3>
+    <p>
+      A retention mode that a sufficiently privileged user could shorten would not satisfy the regulations
+      Object Lock exists to satisfy. Stating that the only pre-expiry remedy is deleting the account is
+      unusually blunt, and it is more useful than a softer sentence would be: it tells you, before you
+      configure anything, that the mistake is unrecoverable within the service.
+    </p>
+
+    <h3>Per-version locking is what makes retention auditable</h3>
+    <p>
+      Locking an object rather than a version would make the protection ambiguous the moment anyone wrote to
+      the same key. Fixing the lock to the version and letting new versions arrive with their own settings
+      keeps each retained artifact individually accountable, which is exactly what a retention audit asks
+      for.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+
+    <h3>What lifecycle can and cannot do to a locked object</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Lifecycle action</th><th>On a locked version</th><th>Effect</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Transition between storage classes</td>
+            <td>Runs</td>
+            <td>Lock is maintained across the transition</td>
+          </tr>
+          <tr>
+            <td>Expire current version</td>
+            <td>Runs</td>
+            <td>Adds a delete marker; the locked version becomes noncurrent and remains</td>
+          </tr>
+          <tr>
+            <td>Expire noncurrent versions</td>
+            <td>Blocked while locked</td>
+            <td>A locked version cannot be deleted by an expiration policy</td>
+          </tr>
+          <tr>
+            <td>Expire after the retain-until-date</td>
+            <td>Runs</td>
+            <td>Protection has ended, unless a legal hold remains</td>
+          </tr>
+          <tr>
+            <td>Anything, while a legal hold is set</td>
+            <td>Blocked indefinitely</td>
+            <td>A legal hold has no expiration date</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Forecasting storage cost on a locked bucket</td>
+            <td>Model object count as flat for the retention period</td>
+            <td>Expiration cannot remove locked versions; only transitions apply</td>
+          </tr>
+          <tr>
+            <td>Choosing a retention period in compliance mode</td>
+            <td>Treat the number as irreversible</td>
+            <td>It cannot be shortened, and the only documented escape is deleting the account</td>
+          </tr>
+          <tr>
+            <td>Testing a retention design</td>
+            <td>Use governance mode first</td>
+            <td>AWS names it as the way to test before committing to compliance mode</td>
+          </tr>
+          <tr>
+            <td>Granting <code>s3:BypassGovernanceRetention</code></td>
+            <td>Treat it as the control itself</td>
+            <td>The console sends the bypass header by default, so the header is not a second gate</td>
+          </tr>
+          <tr>
+            <td>Setting a default retention on the bucket</td>
+            <td>Do not rely on it as a floor</td>
+            <td>An explicit per-object setting on PUT overrides bucket retention settings</td>
+          </tr>
+          <tr>
+            <td>Granting <code>s3:PutObjectRetention</code></td>
+            <td>Scope it narrowly</td>
+            <td>Any holder can extend retention, and nobody can shorten it in compliance mode</td>
+          </tr>
+          <tr>
+            <td>Needing to change metadata on retained data</td>
+            <td>Write a new version</td>
+            <td>Annotation modifications are blocked in both modes and bypass does not apply</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running</h3>
+    <ul>
+      <li>
+        Every lifecycle rule whose bucket has Object Lock enabled, separating transitions (which work) from
+        expirations (which will not complete while versions are locked).
+      </li>
+      <li>
+        Object counts versus storage cost on locked buckets, which is where the illusion of cleanup shows up
+        as a flat count beside a falling per-GB rate.
+      </li>
+      <li>
+        Legal holds with no owner or review date, since they outlive every retention period and every rule.
+      </li>
+      <li>
+        Who holds <code>s3:BypassGovernanceRetention</code> and <code>s3:PutObjectRetention</code>, which are
+        respectively the only way out of governance mode and the one-way ratchet on cost.
+      </li>
+      <li>
+        Any compliance-mode retention set from a template or a variable, because a wrong value there has no
+        in-service remedy.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Object Lock is one of the few AWS features whose documentation tells you plainly that a mistake cannot
+      be undone. That candour is the feature working as intended: WORM storage that an administrator could
+      talk their way out of would not be WORM storage.
+    </p>
+    <p>
+      What makes the pairing with lifecycle worth a post is that neither side is wrong and the combination
+      still misleads. The lifecycle rule runs, reports success, moves data to a cheaper class and adds delete
+      markers that make the bucket look managed. Underneath, every protected version is exactly where it was.
+      Both systems are behaving as documented; only the operator's mental model is off.
+    </p>
+    <p>
+      The finding I would act on is the cost one, because it arrives quietly and compounds. If you have locked
+      buckets with expiration rules, the rules are not doing what the forecast assumed, and the difference
+      grows with the retention period. Compare object count against the retention schedule rather than
+      against the lifecycle configuration &mdash; the configuration will look right all the way through.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Identity &mdash; IAM Access Analyzer external access findings: what counts as external, why a finding can persist after the policy that caused it is removed, and the zone of trust decision that changes every result.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html" target="_blank" rel="noopener">Locking objects with Object Lock &#8212; that Object Lock requires S3 Versioning, that a lock protects only the version named in the request and does not prevent new versions or delete markers, the compliance-mode guarantees including that neither root nor any user can delete and that the period cannot be shortened, the statement that deleting the associated AWS account is the only pre-expiry escape, the governance bypass permission and header and that the console includes the header by default, the per-object override of bucket retention settings, that any holder of the retention permission can extend a period, the simple-versus-permanent delete behaviour, legal holds having no expiration, and the annotation restriction that bypass does not cover</a></li>
+      <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html" target="_blank" rel="noopener">Object Lock considerations &#8212; that lifecycle configurations continue to function normally on protected objects including placing delete markers, that a locked version cannot be deleted by a lifecycle expiration policy, and that Object Lock is maintained across storage classes and through lifecycle transitions</a></li>
+    </ul>
+  </div>
+
+</div>
