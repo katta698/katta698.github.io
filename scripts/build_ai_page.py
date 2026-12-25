@@ -1202,7 +1202,7 @@ def build():
              'for every vendor at once &mdash; three of them publish no '
              'model API at all.</p>')
     b.append("</section>")
-    b.append('</main><link rel="stylesheet" href="/intelligence/sections.css?v=3"><script defer src="/intelligence/sections.js?v=2"></script>')
+    b.append('</main><link rel="stylesheet" href="/intelligence/sections.css?v=4"><script defer src="/intelligence/sections.js?v=3"></script>')
 
     # The theme is set on the FIRST line of the body, not the last.
     #

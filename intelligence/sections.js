@@ -105,6 +105,15 @@
   });
   reveal();
   let active, frame, landing, transition;
+  function shadeEdges() {
+    const right = bar.scrollWidth - bar.clientWidth - bar.scrollLeft;
+    const fade = n => n <= 1 ? '0px' : Math.min(26,n)+'px';
+    bar.style.setProperty('--fade-start',fade(bar.scrollLeft));
+    bar.style.setProperty('--fade-end',fade(right));
+  }
+  bar.addEventListener('scroll',shadeEdges,{passive:true});
+  if (window.ResizeObserver) new ResizeObserver(shadeEdges).observe(bar);
+  if (document.fonts) document.fonts.ready.then(shadeEdges);
   function mark(next) {
     if (active !== next) {
       if (active) active.removeAttribute('aria-current');
@@ -114,6 +123,7 @@
     if (bar.scrollWidth > bar.clientWidth) {
       bar.scrollLeft = active.offsetLeft - (bar.clientWidth - active.offsetWidth)/2;
     }
+    shadeEdges();
   }
   // Keep the real sections mounted. Native hash scrolling and the global
   // smooth-anchor listener would otherwise race the transition.

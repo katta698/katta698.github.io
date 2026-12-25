@@ -1048,7 +1048,7 @@ a:active,button:active{opacity:.72}
     </dl>
     <p class="note">Choose <b>Customer stories</b> and <b>All time</b> to include undated entries. We group year-only records by year and put unverified dates last.</p>
   </section>
-</main><link rel="stylesheet" href="/intelligence/sections.css?v=3"><script defer src="/intelligence/sections.js?v=2"></script>
+</main><link rel="stylesheet" href="/intelligence/sections.css?v=4"><script defer src="/intelligence/sections.js?v=3"></script>
 
 <script>
 /* The headline number used to count up from 55% of itself over 1.1s on

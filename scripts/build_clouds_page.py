@@ -497,7 +497,10 @@ def alone_section(regions):
 def build():
     from intel_notes import panel
     econ = load(ECON)
-    regions = load(REGIONS)["regions"]
+    directory = load(REGIONS)
+    regions = directory["regions"]
+    checked = esc(directory["updated"][:16].replace("T", " "))
+    stale = directory.get("stale") or []
     import build_events_page as bep
     from asset_version import JS_VERSION
     jsv = JS_VERSION
@@ -554,7 +557,9 @@ def build():
         '<details><summary>Financial sources</summary>', sources_section(econ), '</details>',
 
         '<section class="cl-sec"><h2>Where they are</h2>',
-        '<p class="cl-note">%d of %d regions mapped. %d locations unverified. Region directory checked %s UTC%s. City-level markers are approximate. A listed region may have limited access.</p>' % (plotted,len(regions),len(regions)-plotted,esc(load(REGIONS)['updated'][:16].replace('T',' ')),(' · Older data for '+esc(', '.join(load(REGIONS)['stale']))) if load(REGIONS).get('stale') else ''),
+        '<details class="cl-coverage"><summary><span>%d of %d mapped</span> <time datetime="%s">%s UTC</time></summary><p>%d locations unverified. City-level markers are approximate. Access may be limited.</p><p>Region directory checked %s UTC%s.</p></details>' % (
+            plotted, len(regions), esc(directory["updated"]), checked,
+            len(regions)-plotted, checked, (" · Older data for "+esc(", ".join(stale))) if stale else ""),
         '<p class="cl-legend">%s</p>' % legend,
         globe_html(regions, plotted),
         "</section>",
@@ -585,7 +590,7 @@ def build():
         'Alphabet-including-ads. It moves on holiday retail. It says nothing '
         'about who leads in cloud.</li></ul>',
         "</section>",
-        '</main><link rel="stylesheet" href="/intelligence/sections.css?v=3"><script defer src="/intelligence/sections.js?v=2"></script>',
+        '</main><link rel="stylesheet" href="/intelligence/sections.css?v=4"><script defer src="/intelligence/sections.js?v=3"></script>',
         "<script>%s</script>" % GLOBE_JS,
         bep.tail_html(jsv, "intelligence-clouds"),
     ]
@@ -1105,6 +1110,35 @@ GLOBE_JS = r"""
     return any;
   }
 
+  function spreadDots(dots,radius) {
+    var gap=2.32*radius, limit=2.45*radius;
+    for (var pass=0; pass<3; pass++) {
+      for(var i=0;i<dots.length;i++){
+        var a=dots[i];
+        for(var j=0;j<i;j++){
+          var b=dots[j], dx=a.sx-b.sx;
+          if(Math.abs(dx)>=gap)continue;
+          var dy=a.sy-b.sy, d2=dx*dx+dy*dy;
+          if(d2>=gap*gap)continue;
+          if(d2<.0001){
+            var angle=(i+j)*2.39996;
+            dx=.01*Math.cos(angle);dy=.01*Math.sin(angle);d2=.0001;
+          }
+          var shift=.5*(gap/Math.sqrt(d2)-1);
+          a.sx+=dx*shift; a.sy+=dy*shift;
+          b.sx-=dx*shift; b.sy-=dy*shift;
+        }
+      }
+      for(var n=0;n<dots.length;n++){
+        var mark=dots[n], ox=mark.sx-mark.homeX, oy=mark.sy-mark.homeY;
+        var dist=Math.sqrt(ox*ox+oy*oy);
+        if(dist>limit){
+          mark.sx=mark.homeX+ox*limit/dist;
+          mark.sy=mark.homeY+oy*limit/dist;
+        }
+      }
+    }
+  }
   function draw() {
     setView();
     var a = axis(), ax = a[0], ay = a[1], az = a[2];
@@ -1181,34 +1215,33 @@ GLOBE_JS = r"""
     ctx.lineWidth = Math.max(1, size / 700); ctx.stroke();
     }
 
-    /* Regions last, so a dot is never buried under a coastline. Three
-       clouds share a city often enough that an offset is needed -- the flat
-       map nudges them apart the same way, by a triangle rather than a line,
-       so a stack of three reads as three and not one fat dot.
-       Grouped by cloud so the fill colour is set three times, not 147. */
-    var off = { aws: [-1.6, -1.0], azure: [1.6, -1.0], gcp: [0, 1.7] };
-    /* Just over four CSS pixels of radius. size/155 came out at 2.3 on a
-       phone, which is a four-pixel dot carrying the whole point of the page. */
-    var rad = Math.max(3.6 * pxr, size / 150);
+    // Separate nearby marks in screen space only. The saved geographic
+    // coordinates still drive selection, zoom and the fly-to destination.
+    var rad = Math.max(2.85 * pxr, size / 175) * Math.min(1.25, 1 + .09*(zoom-1));
     var order = ['aws', 'azure', 'gcp'];
+    var visibleDots = [];
+    for (var k = 0; k < regions.length; k++) {
+      var rg = regions[k];
+      var x1 = rg.x * cl - rg.z * sl;
+      var z1 = rg.x * sl + rg.z * cl;
+      var y2 = rg.y * cp - z1 * sp;
+      rg.on = (!onlyCloud || rg.cloud === onlyCloud) && rg.y * sp + z1 * cp >= 0;
+      if (!rg.on) continue;
+      rg.sx = rg.homeX = CX + R * x1;
+      rg.sy = rg.homeY = CY - R * y2;
+      if (rg.sx >= -rad*3 && rg.sy >= -rad*3 && rg.sx <= size+rad*3 && rg.sy <= size+rad*3)
+        visibleDots.push(rg);
+    }
+    spreadDots(visibleDots,rad);
     ctx.globalAlpha = 0.92;
     for (var c = 0; c < order.length; c++) {
-      var key = order[c], o = off[key] || [0, 0], sc = rad * 0.9;
+      var key = order[c];
       ctx.fillStyle = pal[key] || pal.limb;
       ctx.beginPath();
-      for (var k = 0; k < regions.length; k++) {
-        var rg = regions[k];
-        if (rg.cloud !== key) { continue; }
-        if (onlyCloud && rg.cloud !== onlyCloud) { rg.on = false; continue; }
-        var x1 = rg.x * cl - rg.z * sl;
-        var z1 = rg.x * sl + rg.z * cl;
-        var y2 = rg.y * cp - z1 * sp;
-        var z2 = rg.y * sp + z1 * cp;
-        if (z2 < 0) { rg.on = false; continue; }
-        var px = CX + R * x1 + o[0] * sc, py = CY - R * y2 + o[1] * sc;
-        /* Kept for the hit test: the position actually drawn, not one
-           re-projected a frame later while the earth has moved on. */
-        rg.sx = px; rg.sy = py; rg.on = true;
+      for (var k = 0; k < visibleDots.length; k++) {
+        var rg = visibleDots[k];
+        if (rg.cloud !== key) continue;
+        var px = rg.sx, py = rg.sy;
         ctx.moveTo(px + rad, py);
         ctx.arc(px, py, rad, 0, 6.283185);
       }
@@ -1875,6 +1908,39 @@ GLOBE_JS = r"""
     }
   })();
 
+  var checkedTime = document.querySelector('.cl-coverage time');
+  if (checkedTime) {
+    var checkedAt = Date.parse(checkedTime.dateTime);
+    function age() {
+      var minutes = Math.floor((Date.now() - checkedAt)/60000);
+      if (!Number.isFinite(minutes) || minutes < 0) return;
+      var unit = minutes < 60 ? 'minute' : minutes < 1440 ? 'hour' : 'day';
+      var count = Math.floor(minutes/(unit==='day'?1440:unit==='hour'?60:1));
+      checkedTime.textContent = minutes===0 ? 'Just checked' :
+        'Checked '+count+' '+unit+(count===1?'':'s')+' ago';
+    }
+    age();
+    setInterval(age,60000);
+    document.addEventListener('visibilitychange',age);
+  }
+  var compact = matchMedia('(max-width:600px)');
+  function fitProviders() {
+    document.querySelectorAll('.cl-legend .cl-key').forEach(function(b){
+      if (!b.dataset.fullLabel) {
+        b.dataset.fullLabel=b.textContent.trim();
+        b.setAttribute('aria-label',b.dataset.fullLabel);
+      }
+      var full=b.dataset.fullLabel, split=full.lastIndexOf(' ');
+      var label=document.createElement('span'), dot=b.querySelector('.cl-dot');
+      label.className='cl-vendor';
+      if(dot)label.append(dot);
+      label.append(compact.matches && b.dataset.cloud==='gcp'?'GCP':full.slice(0,split));
+      b.replaceChildren(label,document.createTextNode(full.slice(split)));
+    });
+  }
+  fitProviders();
+  if (compact.addEventListener) compact.addEventListener('change',fitProviders);
+  else if (compact.addListener) compact.addListener(fitProviders);
   var directory = new Map();
   fetch('/intelligence/status/regions.json',{cache:'no-cache'}).then(function(res){
     if(!res.ok) throw Error('directory');
@@ -1990,6 +2056,24 @@ body.light .cl-card .cl-growth{color:#605F5B}
    still part of the answer to "how many are there". */
 .cl-legend.cl-filtered .cl-key[aria-pressed="false"]{opacity:.42}
 .cl-key-all{font-variant-numeric:tabular-nums}
+.cl-coverage{margin:0 0 .55rem;color:var(--text-muted);font: .86rem/1.55 var(--sans,system-ui)}
+.cl-coverage summary{display:flex;align-items:center;flex-wrap:wrap;gap:0 .45rem;min-height:44px;cursor:pointer;list-style:none}
+.cl-coverage summary::-webkit-details-marker{display:none}
+.cl-coverage summary span{color:var(--text)}
+.cl-coverage time{margin-left:auto;font-size:.8rem}
+.cl-coverage summary::after{content:'＋';color:var(--text)}
+.cl-coverage[open] summary::after{content:'−'}
+.cl-coverage p{margin:.3rem 0}
+.cl-legend.cl-filtered .cl-key[aria-pressed="false"]{opacity:.78}
+@media(max-width:600px){
+  .cl-legend{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;margin:0}
+  .cl-legend .cl-key{display:flex;flex-direction:column;justify-content:center;align-items:center;
+    gap:2px;padding:4px 1px;min-height:48px;margin:0;line-height:1.15;
+    border-radius:17px;font-size:clamp(.75rem,3.4vw,.9rem);font-variant-numeric:tabular-nums}
+  .cl-legend .cl-key .cl-vendor{display:flex;gap:4px;align-items:center;white-space:nowrap}
+  .cl-legend .cl-dot{width:7px;height:7px}
+}
+
 .cl-dot{display:inline-block;width:10px;height:10px;border-radius:50%;flex:none}
 /* ---- the globe ---------------------------------------------------------
    A square box with its height reserved by aspect-ratio, so the canvas

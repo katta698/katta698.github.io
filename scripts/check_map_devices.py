@@ -119,6 +119,7 @@ def check_region_controls(browser, engine, url, problems):
             problems.append(engine + ": map reset failed")
         for theme in ("light", "dark"):
             pg.emulate_media(color_scheme=theme, reduced_motion="reduce")
+            pg.evaluate("theme => localStorage.setItem('theme',theme)", theme)
             pg.goto(url.replace("/status/", "/clouds/"), wait_until="domcontentloaded")
             tab = pg.locator(".section-strip a").filter(has_text="Regions")
             tab.tap()
@@ -127,6 +128,30 @@ def check_region_controls(browser, engine, url, problems):
             if not tab.evaluate("""a => getComputedStyle(a).outlineStyle === 'none' &&
                     getComputedStyle(a, '::before').borderTopLeftRadius !== '0px'"""):
                 problems.append(engine + ": rectangular touch focus")
+            if pg.evaluate("document.body.classList.contains('light')") != (theme == "light"):
+                problems.append(engine + ": theme not applied: " + theme)
+            pg.wait_for_selector(".cl-coverage time")
+            for width in (320, 390):
+                pg.set_viewport_size({"width": width, "height": 844})
+                if not pg.evaluate("""() => {
+                    const row = document.querySelector('.cl-legend');
+                    const keys = [...row.querySelectorAll('button')];
+                    const strip = document.querySelector('.section-strip');
+                    return keys.length===4 && keys.every(k =>
+                        k.offsetTop===keys[0].offsetTop && k.scrollWidth<=k.clientWidth+1 &&
+                        k.offsetHeight>=44) && row.scrollWidth<=row.clientWidth+1 &&
+                        (strip.scrollWidth<=strip.clientWidth ||
+                        strip.style.getPropertyValue('--fade-start')!=='0px' ||
+                        strip.style.getPropertyValue('--fade-end')!=='0px');
+                }"""):
+                    problems.append("%s %s: filter or stone layout at %d" % (engine, theme, width))
+            summary = pg.locator(".cl-coverage summary")
+            summary.tap()
+            pg.wait_for_selector(".cl-coverage[open] p")
+            summary.tap()
+            pg.locator('.cl-key[data-cloud="gcp"]').tap()
+            pg.wait_for_selector('.cl-key[data-cloud="gcp"][aria-pressed="true"]')
+            pg.locator('.cl-key-all').tap()
             picker = pg.locator('select[aria-label="Fly to a mapped cloud region"]')
             picker.select_option(index=1)
             pg.wait_for_selector("#cl-globe-say .cl-say-name")
