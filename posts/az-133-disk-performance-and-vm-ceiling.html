@@ -1,0 +1,442 @@
+---
+title: "Azure Architecture Series #133 — Disk Performance, and the VM's Own IOPS Ceiling"
+date: '2026-12-24T09:45:00'
+seo_description: "Every disk figure in the last two posts was a ceiling the VM may not let you reach. A VM has two separate storage budgets that add together, three I/O paths that bill against different ones, and only the consumed-percentage metrics can tell you which limit is actually binding."
+slug: azure-architecture-disk-performance-and-vm-ceiling
+labels: [Azure, "Azure Architecture Series"]
+verified: '2026-12-24'
+verified_claims:
+  - claim: "Azure VMs have IOPS and throughput limits based on the VM type and size, and managed OS disks and data disks have their own IOPS and throughput limits"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "Your application's performance gets capped when it requests more IOPS or throughput than what is allotted for the virtual machines or attached disks"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "When capped, the application experiences suboptimal performance, and this condition can lead to negative consequences like increased latency"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "Azure uses a prioritized network channel for disk traffic, and disk traffic takes precedence over low-priority network traffic, which helps disks maintain their expected performance if there's network contention"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "Azure Storage allocates required resources when you create a disk and applies proactive and reactive balancing of resources to handle the traffic level, which further ensures that disks can sustain their expected IOPS and throughput targets"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "Disks attached to an Azure VM use three I/O paths, and Azure allocates bandwidth and IOPS across those paths in real time"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "The first I/O path is the uncached managed disk path, used when you're using a managed disk and you set the host caching to none, and operations on this path run based on disk-level provisioning and then VM network-level provisioning for IOPS and throughput"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "The second I/O path is the cached managed disk path, where cached managed disk I/O uses an SSD that's close to the VM, and this SSD has its own IOPS and throughput provisioned"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "When a cached managed disk initiates a read the request first checks to see if the data is in the server SSD, and if the data isn't present a cached miss occurs and the I/O runs based on SSD-level provisioning, disk-level provisioning, and then VM network-level provisioning"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "When the server SSD initiates reads on cached I/O that are present on the server SSD a cache hit occurs, and the I/O then runs based on the SSD-level provisioning"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "Writes that a cached managed disk initiates always follow the path of a cached miss, going through SSD-level, disk-level, and VM network-level provisioning"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "The third path is for the temporary disk, available only on VMs that support temporary disks, and an I/O operation on this path runs based on SSD-level provisioning for IOPS and throughput"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "The system prevents a Standard_D2s_v3 VM from achieving the 5,000 IOPS potential of a P30 disk, whether it's cached or not, because of limits at the SSD and network levels"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "A Standard_D8s_v3 virtual machine has uncached IOPS of 12,800"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "In the disk-level capping example an application requests 10,000 IOPS, all of which are allowed by the VM because the Standard_D8s_v3 can execute up to 12,800 IOPS"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "In that example the 10,000 IOPS are broken into 1,000 IOPS requested to the operating system disk and 4,500 IOPS requested to each data disk"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "All attached disks in that example are E30 disks that can only handle 500 IOPS each, so they respond with 500 IOPS each and the application can only process 1,500 IOPS"
+    derive: "3 * 500"
+    expect: "1500"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "The application in the disk-level capping example could work at peak performance at 10,000 IOPS if better-performing disks are used, such as Premium SSD P30 disks"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "In the VM-level capping example an application requests 15,000 IOPS but the Standard_D8s_v3 is only provisioned to handle 12,800 IOPS, so the application is capped by the virtual machine limits and must allocate the allotted 12,800 IOPS"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "Those 12,800 IOPS are broken into 4,267 IOPS requested to the operating system disk and 4,266 IOPS requested to each data disk, which is the VM limit divided across three disks"
+    derive: "12800 / 3"
+    expect: "4266.67"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "All attached disks in the VM-level capping example are P30 disks that can handle 5,000 IOPS, so they respond back with their requested amounts"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "Virtual machines that are enabled for both premium storage and premium storage caching have two different storage bandwidth limits"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "The Uncached disk data under Remote Storage are the default storage maximum limits that the virtual machine can handle, and for a Standard_D8s_v3 the uncached limit is 12,800 IOPS with a burst limit of 16,000 IOPS"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "The Cached disk data under the Local Storage tab are separate limits that apply when you enable host caching, and for a Standard_D8s_v3 the cached limit is 16,000 IOPS with 200 GiB of cache storage"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "A virtual machine's cached limits are separate from its uncached limits, which means you can enable host caching on some disks attached to a VM while not enabling host caching on other disks"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "The separation of cached and uncached limits allows your virtual machines to get a total storage I/O of the cached limit plus the uncached limit"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "A Standard_D8s_v3 with 16,000 cached IOPS and 12,800 uncached IOPS has a combined ceiling of 28,800 IOPS, and the documentation states the Standard_D8s_v3 can achieve a total of 28,800 IOPS"
+    derive: "16000 + 12800"
+    expect: "28800"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-metrics
+  - claim: "In the combined cached and uncached limit example an application requests 25,000 IOPS broken down as 5,000 IOPS to each of five attached disks, three using host caching and two not"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "In that example the three disks using host caching are within the cached limits of 16,000 so those requests complete with no storage performance capping, and the two disks not using host caching are within the uncached limits of 12,800 so those requests also complete with no capping"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "The amount of storage available to the VM for host caching is in the documentation, and a Standard_D8s_v3 comes with 200 GiB of cache storage"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "You can enable host caching when you create your virtual machine and attach disks, and you can also turn host caching on and off on your disks on an existing VM"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "By default, cache-capable data disks do not have caching enabled, while cache-capable OS disks have read/write caching enabled"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "Host caching can be set to read-only for workloads that only do read operations, or read/write for workloads that do a balance of read and write operations"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "If your workload doesn't follow the read-only or read/write patterns, Microsoft doesn't recommend that you use host caching"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "With read-only host caching, when a read is performed and the desired data is available on the cache the cache returns the requested data with no need to read from the disk, and this read is counted toward the VM's cached limits"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "With read-only host caching, when a read is performed and the desired data isn't available on the cache the read request is relayed to the disk and the disk surfaces it to both the cache and the VM, and this read is counted toward both the VM's uncached limit and the VM's cached limit"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "With read-only host caching, when a write is performed the write has to be written to both the cache and the disk before it's considered complete, and this write is counted toward the VM's uncached limit and the VM's cached limit"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "With read/write host caching, cache-hit reads count toward the VM's cached limits and cache-miss reads count toward both the VM's cached and uncached limits"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "With read/write host caching a write needs to reach only the host cache to be considered complete, and the write is then lazily written to the disk when the cache is flushed periodically"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "You can force a cache flush by issuing an f/sync or fua command"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "With read/write host caching a write counts toward cached I/O when it's written to the cache and toward uncached I/O when it's lazily written to the disk"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "In the cached-limit example a Standard_D8s_v3 with caching enabled and three attached P30 disks makes a request for 16,000 IOPS, and the requests are completed as soon as they're read or written to the cache with writes then lazily written to the attached disks"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "Most disk metrics are emitted every minute, while Azure emits bursting credit percentage metrics every five minutes and Disk On-demand Burst Operations every hour"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-metrics
+  - claim: "Data Disk IOPS Consumed Percentage is the percentage calculated by dividing the actual data disk IOPS completed by the provisioned data disk IOPS, and if this value reaches 100% your application is I/O capped by your data disk's IOPS limit"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-metrics
+  - claim: "OS Disk IOPS Consumed Percentage is the percentage calculated by dividing the actual OS disk IOPS completed by the provisioned OS disk IOPS, and if this value reaches 100% your application is I/O capped by your OS disk's IOPS limit"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-metrics
+  - claim: "VM Cached IOPS Consumed Percentage is the percentage calculated by dividing the total actual cached IOPS completed by the max cached virtual machine IOPS limit, and if this value reaches 100% your application is I/O capped by your VM's cached IOPS limit"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-metrics
+  - claim: "VM Uncached IOPS Consumed Percentage is the percentage calculated by dividing the total actual uncached IOPS on a virtual machine completed by the max uncached virtual machine IOPS limit, and if this value reaches 100% your application is I/O capped by your VM's uncached IOPS limit"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-metrics
+  - claim: "There are matching Bandwidth Consumed Percentage metrics for the data disk, the OS disk, the VM cached path and the VM uncached path, each indicating capping by the corresponding throughput limit when it reaches 100%"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-metrics
+  - claim: "The storage I/O utilization metrics that help diagnose a bottleneck in your virtual machine and disk combination are only available on VM series that support premium storage"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-metrics
+  - claim: "Disk Read Operations/Sec counts input operations read in a second from all disks attached to a VM, and if read-only or read/write disk caching is enabled this metric includes IOPS read from the cache"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-metrics
+  - claim: "Disk metrics can't log CRUD operations inside managed disks"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-metrics
+  - claim: "OS Disk Latency and Data Disk Latency are only available for disks attached to VMs using the SCSI disk controller and not with disks attached to VMs using the NVMe disk controller, and values are in milliseconds"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-metrics
+  - claim: "Data Disk Target IOPS is the IOPS limit that the data disks can achieve without bursting, while Data Disk Max Burst IOPS is the IOPS limit that the data disks can burst up to"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-metrics
+  - claim: "VM Uncached Used Burst IO Credits Percentage is the accumulated percentage of the VM's uncached IOPS burst used, emitted on a five minute interval"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-metrics
+  - claim: "In the storage I/O metrics example a benchmarking test shows the VM and disk combination can achieve 22,800 IOPS against a Standard_D8s_v3 total of 28,800 IOPS"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-metrics
+  - claim: "In that example the VM Cached IOPS Consumed Percentage shows 61% of the 16,000 IOPS allotted to the cached IOPS on the VM is being used, which means the bottleneck isn't with the disks that are cached because it isn't at 100%"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-metrics
+  - claim: "In that example the VM Uncached IOPS Consumed Percentage is at 100%, telling you that all of the 12,800 IOPS allotted to the uncached IOPS on the VM are being used"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-metrics
+  - claim: "One way to remediate a VM uncached IOPS bottleneck is to change the size of the VM to a larger size that can handle the additional I/O"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-metrics
+  - claim: "In that example the OS Disk IOPS Consumed Percentage shows around 90% of the 5,000 IOPS provisioned for the P30 OS disk is being used, which means there's no bottleneck at the OS disk"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-metrics
+  - claim: "In that example the average Data Disk IOPS Consumed Percentage across all attached disks is around 42%, and that percentage is calculated based on the IOPS used by the disks and not those served from the host cache"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-metrics
+  - claim: "Applying splitting by the LUN value to the Data Disk IOPS Consumed Percentage metric reveals that the data disks attached on LUN 3 and 2 are using around 85% of their provisioned IOPS"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-metrics
+  - claim: "For optimal performance you should limit the number of highly utilized disks attached to the virtual machine to avoid possible throttling, and if all attached disks aren't highly utilized at the same time the virtual machine can support a larger number of disks"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-scalability-targets
+  - claim: "When creating a managed disk from an existing managed disk, only 49 disks can be created concurrently, and more disks can be created after some of the initial 49 are created"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-scalability-targets
+  - claim: "A P30 Premium SSD is 1,024 GiB with 5,000 base provisioned IOPS and 200 MB/s base provisioned throughput"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-scalability-targets
+  - claim: "An E30 Standard SSD is 1,024 GiB with up to 500 base IOPS and up to 100 MB/s base throughput"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-scalability-targets
+  - claim: "The default and maximum limit for Premium SSD managed disks is 50,000 per region per subscription, and the same limit applies to Standard and Standard SSD managed disks"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-scalability-targets
+  - claim: "An individual disk can have 500 incremental snapshots"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-scalability-targets
+  - claim: "A premium storage account has a maximum total throughput rate of 50 Gbps, and the total throughput across all of your VM disks shouldn't exceed this limit"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-scalability-targets
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">Azure Architecture Series &middot; #133 &middot; Storage</div>
+  <h1 class="post-title">Disk Performance, and the VM's Own IOPS Ceiling</h1>
+  <p class="post-subtitle">#131 and #132 spent two posts on what a disk can deliver. Every one of those numbers was a ceiling, not a delivery. An I/O clears several limits in series, the VM has two separate storage budgets that add together, and only one set of metrics can tell you which limit is actually binding.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Dec 2026</span>
+    <span>Azure Storage &middot; Performance</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>Two posts of disk figures &mdash; 5,000 IOPS on a P30, 30,000 bursting, 80,000 on a configured Premium SSD v2 &mdash; and not one of them is a number the application will see unless the VM agrees.</p>
+    <p>"Azure VMs have input/output operations per second (IOPS) and throughput limits based on the VM type and size. Managed OS disks and data disks have their own IOPS and throughput limits." Two independent sets of limits, and the consequence when they disagree is blunt: "Your application's performance gets capped when it requests more IOPS or throughput than what is allotted for the virtual machines or attached disks."</p>
+    <div class="callout red">
+      <p><strong>The single sentence that reframes #131 and #132.</strong> "The system prevents a <code>Standard_D2s_v3</code> VM from achieving the 5,000 IOPS potential of a P30 disk, whether it's cached or not, because of limits at the SSD and network levels."</p>
+      <p>A P30 is the disk that #132's whole on-demand bursting discussion was built on. On a small VM it cannot even reach its baseline.</p>
+    </div>
+    <p>What makes this an architecture topic rather than a sizing table is that the interaction is not a single comparison. There are three I/O paths, two VM budgets, and a cache that charges some operations to both budgets at once. The question "how many IOPS does this machine have" has no single answer, and the answer it does have depends on how you configured caching.</p>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <figure class="screenshot">
+      <img src="/blog/assets/diagrams/az-133-disk-performance-and-vm-ceiling.svg" alt="Diagram: disk performance and the VM ceiling in four bands. The first band sets out three I/O paths and what each must clear. The uncached disk path, used when host caching is none, clears disk-level then VM network-level provisioning. A cached read that hits the cache clears SSD-level provisioning only and never touches the disk. A cached read that misses, or any write on a cached disk, clears SSD-level then disk-level then VM network-level provisioning, all three. The temp disk path clears SSD-level provisioning only and exists only where the VM size has a temporary disk. The band notes that a cache miss is therefore charged twice, once to the cached budget and once to the uncached one, while a cache hit is charged once. The second band shows that a VM has two storage budgets which add together, using the Standard D8s v3 as the example: uncached under Remote Storage is 12,800 IOPS across up to 16 disks, while cached under Local Storage is 16,000 IOPS with a 200 GiB cache, giving a combined ceiling of 28,800 IOPS. It quotes that a virtual machine's cached limits are separate from its uncached limits and that this configuration allows virtual machines to get a total storage I/O of the cached limit plus the uncached limit, noting that mixing cached and uncached disks is how you reach the total. The third band compares two shapes of capping with the same symptom. Capped by the disks: a D8s v3 with 12,800 uncached IOPS and three E30 disks at 500 IOPS each, where the application asks for 10,000 IOPS and gets 1,500, fixed by better disks such as P30s. Capped by the VM: the same D8s v3 with three P30 disks at 5,000 IOPS each, where the application asks for 15,000 IOPS and gets 12,800, fixed by a larger VM size. The band observes that the VM passed the first request without complaint while the disks returned a seventh of it, so the latency symptom is identical and the fix is opposite. The fourth band lists four metrics that name the binding limit, each a percentage of its own provisioned limit, where reaching 100 percent means the application is I/O capped by that limit: VM Cached IOPS Consumed Percentage for the VM's cached budget, VM Uncached IOPS Consumed Percentage for the VM's uncached budget, OS and Data Disk IOPS Consumed Percentage for each disk's own provisioned limit, and a Bandwidth twin of each for throughput, which caps independently of IOPS. The documented diagnosis is highlighted: 22,800 IOPS measured against a 28,800 ceiling, with VM Cached at 61 percent so not the cause, VM Uncached at 100 percent which is the wall, the OS disk at 90 percent so close but not capped, and the data disks averaging 42 percent which hid two disks at 85 percent, meaning you must split by LUN or the average lies to you. The diagram closes by noting these utilization metrics exist only on VM series that support premium storage, that they are emitted every minute, that the disk read counters include cache hits so a cached disk looks busier in the I/O metrics than in its consumed-percentage one, and that whether caching helps or hurts is a separate question taken up in post 134." />
+      <figcaption>Two budgets, three paths &mdash; and the lowest ceiling on the path is the one you get.</figcaption>
+    </figure>
+
+    <h3>Three paths, and what each one has to clear</h3>
+    <p>"Disks attached to an Azure VM use three I/O paths," and Azure "allocates bandwidth and input/output operations per second (IOPS) across those paths in real time." What differs between them is how many limits an operation must satisfy before it completes.</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Path</th><th>Clears, in order</th><th>When</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Uncached managed disk</td>
+            <td>"Disk-level provisioning and then VM network-level provisioning"</td>
+            <td>Host caching set to <code>none</code></td>
+          </tr>
+          <tr>
+            <td>Cached &mdash; cache hit</td>
+            <td>"SSD-level provisioning" only</td>
+            <td>Read, data already on the server SSD</td>
+          </tr>
+          <tr>
+            <td>Cached &mdash; miss, or any write</td>
+            <td>"SSD-level provisioning, disk-level provisioning, and then VM network-level provisioning"</td>
+            <td>Read that misses; "writes&hellip; always follow the path of a cached miss"</td>
+          </tr>
+          <tr>
+            <td>Temporary disk</td>
+            <td>"SSD-level provisioning" only</td>
+            <td>"Available only on VMs that support temporary disks"</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The third row is the one that matters for capacity planning, and the phrase to notice is "always follow the path of a cached miss." Enabling host caching does not take writes off the disk path. It adds a hop in front of them.</p>
+
+    <h3>A VM has two storage budgets, and they add</h3>
+    <p>This is the most useful structural fact in the post, and it is easy to miss because the two numbers live on different tabs of the same size page.</p>
+    <p>"Virtual machines that are enabled for both premium storage and premium storage caching have two different storage bandwidth limits." For a <code>Standard_D8s_v3</code>:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Budget</th><th>Where documented</th><th>Figures</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>Uncached</strong></td><td>"Remote Storage" &mdash; "the default storage maximum limits that the virtual machine can handle"</td><td>16 disks, <strong>12,800 IOPS</strong>, bursting to 16,000 IOPS</td></tr>
+          <tr><td><strong>Cached</strong></td><td>"Local Storage" &mdash; "separate limits when you enable host caching"</td><td>A 200-GiB cache, <strong>16,000 IOPS</strong></td></tr>
+          <tr><td><strong>Combined</strong></td><td>&mdash;</td><td><strong>28,800 IOPS</strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout">
+      <p>"A virtual machine's cached limits are separate from its uncached limits. This separation means you can enable host caching on some disks attached to a VM while not enabling host caching on other disks. This configuration allows your virtual machines to get <strong>a total storage I/O of the cached limit plus the uncached limit</strong>."</p>
+    </div>
+    <p>So the way to reach a <code>Standard_D8s_v3</code>'s real ceiling is not to pick the better of two numbers &mdash; it is to run some disks cached and some uncached, so both budgets are in use at once. The documentation's worked case does exactly that: 25,000 IOPS requested across five P30s, three cached and two not, "those requests are successfully completed. No storage performance capping occurs," because 15,000 fits inside 16,000 and 10,000 fits inside 12,800.</p>
+    <p>Put all five on the cached path and the same 25,000 would be capped at 16,000. The configuration, not the hardware, decides.</p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Is an Architecture Decision and Not a Sizing Table</h2>
+
+    <h3>Because the same symptom has two opposite causes</h3>
+    <p>Capping produces latency. Latency does not tell you which limit produced it, and the two worked examples in the documentation use the same VM to make exactly that point.</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th></th><th>Capped by the disks</th><th>Capped by the VM</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>VM</td><td colspan="2"><code>Standard_D8s_v3</code>, 12,800 uncached IOPS</td></tr>
+          <tr><td>Disks</td><td>3 &times; E30 at 500 IOPS</td><td>3 &times; P30 at 5,000 IOPS</td></tr>
+          <tr><td>Application requests</td><td>10,000 IOPS</td><td>15,000 IOPS</td></tr>
+          <tr><td>Gets</td><td><strong>1,500 IOPS</strong></td><td><strong>12,800 IOPS</strong></td></tr>
+          <tr><td>Documented fix</td><td>"Better-performing disks&hellip; such as Premium SSD P30 disks"</td><td>"Change the size of our VM to a larger size"</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The first case is the instructive one. "All of which are allowed by the VM because the <code>Standard_D8s_v3</code> virtual machine can execute up to 12,800 IOPS" &mdash; the VM waves the request straight through, splits it three ways, and the disks return 500 each. The application asked for 10,000 and got 1,500: three E30s at 500 apiece. Nothing in the VM's own metrics is anywhere near a limit.</p>
+    <p>The second splits evenly the other way: 12,800 across three disks is "4,267 IOPS&hellip; to the operating system disk" and "4,266 IOPS&hellip; to each data disk," all of which the P30s satisfy comfortably. The disks are fine. The VM is the wall.</p>
+    <p>Two systems, identical observable symptom, and the remedies are not merely different &mdash; buying better disks for the second case or a bigger VM for the first would cost money and change nothing.</p>
+
+    <h3>Because the cache charges a miss to both budgets</h3>
+    <p>Host caching is #134's subject, but its effect on the <em>limits</em> belongs here, because it decides which budget an operation spends from &mdash; and sometimes the answer is both.</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Operation</th><th>Read-only caching</th><th>Read/write caching</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Read, cache hit</td><td>"Counted toward the VM's cached limits"</td><td>"Cache-hit reads count toward the VM's cached limits"</td></tr>
+          <tr><td>Read, cache miss</td><td>"Counted toward <strong>both</strong> the VM's uncached limit and the VM's cached limit"</td><td>"Cache-miss reads count toward both the VM's cached and uncached limits"</td></tr>
+          <tr><td>Write</td><td>Must reach "both the cache and the disk before it's considered complete" &mdash; counts toward both</td><td>"Needs to reach only the host cache to be considered complete", then "lazily written to the disk"; counts "toward cached I/O when it's written to the cache and toward uncached I/O when it's lazily written"</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>A cache miss therefore consumes two budgets for one operation. A workload with a poor hit rate on a cached disk is spending from the uncached budget anyway <em>and</em> taking cached budget with it &mdash; which is a mechanical reason, independent of latency, why caching a badly-suited workload makes things worse rather than merely not better.</p>
+    <p>The read/write write row is worth reading twice. The write completes at the cache and the disk I/O happens later, so the uncached charge arrives detached in time from the operation that caused it. A write burst at 10:00 can show up in the uncached budget at 10:02, when the cache flushes &mdash; and you can "force a flush by issuing an <code>f/sync</code> or <code>fua</code> command," which is also how an application can pull that cost back into its own timeline.</p>
+    <p>Two defaults worth knowing before reading any of this off a running VM: "cache-capable data disks do not have caching enabled" while "cache-capable OS disks have read/write caching enabled." So unless somebody changed it, your OS disk is on the cached path and your data disks are not.</p>
+
+    <h3>Because four metrics name the binding limit, and only they can</h3>
+    <p>Everything above is unobservable from inside the guest. Azure publishes a metric per limit, each defined the same way and each with the same explicit threshold.</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Metric</th><th>At 100% you are capped by&hellip;</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>VM Cached IOPS Consumed Percentage</code></td><td>"Your VM's cached IOPS limit"</td></tr>
+          <tr><td><code>VM Uncached IOPS Consumed Percentage</code></td><td>"Your VM's uncached IOPS limit"</td></tr>
+          <tr><td><code>OS Disk IOPS Consumed Percentage</code></td><td>"Your OS disk's IOPS limit"</td></tr>
+          <tr><td><code>Data Disk IOPS Consumed Percentage</code></td><td>"Your data disk's IOPS limit"</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Each has a bandwidth twin &mdash; <code>VM Uncached Bandwidth Consumed Percentage</code> and the rest &mdash; because throughput caps independently of IOPS, exactly as #132's billing did. One caveat on availability: these "are only available on VM series that support premium storage."</p>
+    <p>The documentation then works a real diagnosis, and it is worth following because the conclusion is not the first thing you would suspect. A benchmark on a <code>Standard_D8s_v3</code> with five P30s "can achieve 22,800 IOPS" against a theoretical 28,800:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Metric</th><th>Reading</th><th>Verdict</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>VM Cached IOPS Consumed</td><td>61% of 16,000</td><td>"The storage I/O bottleneck isn't with the disks that are cached because it isn't at 100%"</td></tr>
+          <tr><td>VM Uncached IOPS Consumed</td><td><strong>100%</strong> of 12,800</td><td>"All of the 12,800 IOPS allotted to the uncached IOPS on the VM are being used"</td></tr>
+          <tr><td>OS Disk IOPS Consumed</td><td>~90% of 5,000</td><td>"There's no bottleneck at the OS disk"</td></tr>
+          <tr><td>Data Disk IOPS Consumed (averaged)</td><td>~42%</td><td>Looks idle</td></tr>
+          <tr><td>Data Disk IOPS Consumed (split by LUN)</td><td>LUN 3 and 2 at ~85%</td><td>Two disks are nearly saturated</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The last two rows are the lesson. The averaged data-disk metric reads 42% and suggests there is nothing to see; splitting it by LUN shows two disks at around 85% and two at nothing. Averaging across attached disks hides the hot ones, and the average is what the portal shows first. "Let's drill deeper into this metric by applying <em>splitting</em> on these metrics and splitting by the LUN value" is not an optimisation of the workflow &mdash; it is the step without which the data lies.</p>
+    <p>One more reading trap, from the metric definitions themselves: <code>Disk Read Operations/Sec</code> and its siblings state that "if Read-only or Readwrite disk caching is enabled, this metric includes IOPS read from the cache." The raw I/O counters include cache hits; the data-disk consumed percentage "is calculated based on the IOPS that are used by the disks, and aren't being served from the host cache." So a cached disk looks busy in one metric and idle in the other, and both are correct.</p>
+
+    <h3>Because the number of disks is itself a limit</h3>
+    <p>Spreading load across more disks is the standard answer to disk-level capping &mdash; it is what the E30 example implies and what striping has always been for. It has a documented ceiling of its own, and it is phrased as advice rather than a number:</p>
+    <div class="callout">
+      <p>"For optimal performance, limit the number of highly utilized disks attached to the virtual machine to avoid possible throttling. If all attached disks aren't highly utilized at the same time, the virtual machine can support a larger number of disks."</p>
+    </div>
+    <p>Which is a statement about concurrency rather than count. Sixteen disks on a <code>Standard_D8s_v3</code> is fine if they are not all hot; the same sixteen under a parallel job is a way to reach the VM's uncached ceiling faster, not a way past it. The VM budget is shared across every disk on that path &mdash; 12,800 split three ways in Microsoft's own example &mdash; so adding disks redistributes it rather than raising it.</p>
+    <p>And one operational limit worth knowing before a mass deployment: "when creating a managed disk from an existing managed disk, only 49 disks can be created concurrently. More disks can be created after some of the initial 49 are created."</p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Design Decisions</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Choose</th><th>Because</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Sizing a VM for a disk you already chose</td>
+            <td>Check the VM's uncached IOPS before trusting the disk figure</td>
+            <td>A <code>Standard_D2s_v3</code> cannot reach a P30's 5,000 IOPS "whether it's cached or not"</td>
+          </tr>
+          <tr>
+            <td>Quoting "how many IOPS this VM has"</td>
+            <td>Give both numbers, and the sum</td>
+            <td>Cached and uncached are separate budgets; the total is "the cached limit plus the uncached limit"</td>
+          </tr>
+          <tr>
+            <td>Wanting a VM's full storage ceiling</td>
+            <td>Run some disks cached and some uncached</td>
+            <td>Only a mixed configuration puts both budgets to work at once</td>
+          </tr>
+          <tr>
+            <td>Diagnosing latency under load</td>
+            <td>Read the four Consumed Percentage metrics before changing anything</td>
+            <td>Disk capping and VM capping look identical from the application and have opposite fixes</td>
+          </tr>
+          <tr>
+            <td>Reading the data disk metric</td>
+            <td>Split by LUN</td>
+            <td>An average of 42% concealed two disks at ~85% in Microsoft's own example</td>
+          </tr>
+          <tr>
+            <td>A disk that looks busy in I/O counters but idle in consumed percentage</td>
+            <td>Both are right &mdash; it is cache hits</td>
+            <td>The I/O counters "include IOPS read from the cache"; the consumed percentage excludes them</td>
+          </tr>
+          <tr>
+            <td>Caching a workload with a poor hit rate</td>
+            <td>Reconsider</td>
+            <td>A miss "counted toward both the VM's uncached limit and the VM's cached limit" &mdash; one operation, two budgets</td>
+          </tr>
+          <tr>
+            <td>Expecting caching to take writes off the disk</td>
+            <td>It doesn't</td>
+            <td>Writes "always follow the path of a cached miss" and clear all three provisioning layers</td>
+          </tr>
+          <tr>
+            <td>Tracing a write burst that appears late in the uncached budget</td>
+            <td>Look for the cache flush</td>
+            <td>Read/write caching writes are "lazily written to the disk", so the uncached charge lags the operation</td>
+          </tr>
+          <tr>
+            <td>Auditing caching on an existing VM</td>
+            <td>Assume OS cached, data disks not</td>
+            <td>"Cache-capable data disks do not have caching enabled"; OS disks "have read/write caching enabled"</td>
+          </tr>
+          <tr>
+            <td>A workload that is neither read-heavy nor balanced</td>
+            <td>Leave host caching off</td>
+            <td>Microsoft "doesn't recommend that you use host caching" outside those two patterns</td>
+          </tr>
+          <tr>
+            <td>Adding disks to get past VM-level capping</td>
+            <td>It won't work</td>
+            <td>The VM budget is shared across every disk on that path &mdash; more disks redistribute it, not raise it</td>
+          </tr>
+          <tr>
+            <td>Attaching many disks to one VM</td>
+            <td>Count the hot ones, not the total</td>
+            <td>"Limit the number of highly utilized disks&hellip; if all attached disks aren't highly utilized at the same time, the virtual machine can support a larger number"</td>
+          </tr>
+          <tr>
+            <td>Alerting on storage performance</td>
+            <td>Alert on the percentage metrics, not raw IOPS</td>
+            <td>Only the percentages carry the limit in the denominator, and 100% is the documented capped threshold</td>
+          </tr>
+          <tr>
+            <td>Expecting these metrics on any VM</td>
+            <td>Check the series first</td>
+            <td>They are "only available on VM series that support premium storage"</td>
+          </tr>
+          <tr>
+            <td>Latency metrics on a modern VM</td>
+            <td>Expect them to be absent on NVMe</td>
+            <td>OS and Data Disk Latency are "only available for disks attached to VMs using the SCSI disk controller"</td>
+          </tr>
+          <tr>
+            <td>Creating many disks from an image or snapshot</td>
+            <td>Expect to batch</td>
+            <td>"Only 49 disks can be created concurrently"</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>The storage chapter of this series has run backwards from the way the problem actually presents. #131 picked a disk type, #132 gave it a way to exceed itself briefly, and only now does the thing that governs both come into view: a VM-side budget that neither post mentioned, in two halves, which an I/O spends from differently depending on a caching setting that defaults differently for OS disks than for data disks.</p>
+    <p>None of that is hidden &mdash; it is one documentation page with two worked examples and a third on the metrics page. But it is arranged in a way that rewards reading the whole thing and punishes looking up a single number, because the useful figure is never on one page. A P30 delivers 5,000 IOPS. A <code>Standard_D8s_v3</code> delivers 12,800 uncached and 16,000 cached. What the application gets is a function of those three numbers, the caching mode, the hit rate, and how many disks are hot at once.</p>
+    <p>Which is why the metrics are the real content of this post rather than an appendix to it. Four percentages, each with its limit in the denominator and 100% defined as capped, are the way to answer a question the architecture diagram cannot: not what the ceiling is, but which ceiling you are standing on. And the example Microsoft chose to publish is one where the obvious suspect &mdash; the disks &mdash; was at 42% on average and innocent, while the VM's uncached budget sat at 100% and the real story was two saturated LUNs hidden inside an average.</p>
+    <div class="callout">
+      <p><strong>The one-line version.</strong> A VM has two storage budgets that add, a cache miss spends from both, and disk-level and VM-level capping are indistinguishable from the application &mdash; so read the four Consumed Percentage metrics, split the data disk one by LUN, and size the VM and the disks together rather than in sequence.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official Azure Reference</h2>
+    <ul>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance" target="_blank" rel="noopener">Virtual machine and disk performance &mdash; the statement that VMs have IOPS and throughput limits by type and size while managed OS and data disks have their own, the three I/O paths with the uncached path running through disk-level then VM network-level provisioning, the cached path using a nearby SSD with its own provisioning, the cache-miss sequence through SSD, disk and VM network levels, the cache-hit case running on SSD-level provisioning alone, the rule that writes on a cached disk always follow the cached-miss path, and the temporary disk path on SSD-level provisioning where the size supports one, the Standard_D2s_v3 example showing a VM preventing a P30 from reaching 5,000 IOPS whether cached or not because of SSD and network level limits, the prioritized network channel giving disk traffic precedence over low-priority network traffic, Azure Storage's proactive and reactive resource balancing to sustain expected targets and the pointer to VM-level and disk-level metrics for tracking and alerts, the definition of I/O capping and its latency consequence, the disk-level capping example with a Standard_D8s_v3 at 12,800 uncached IOPS, a 10,000 IOPS request split as 1,000 to the OS disk and 4,500 to each data disk, three E30 disks each returning 500 IOPS for a capped total of 1,500, and the remedy of better-performing disks such as P30s, the VM-level capping example with a 15,000 IOPS request capped to 12,800 and split as 4,267 to the OS disk and 4,266 to each data disk with the P30s satisfying their shares, the two separate storage bandwidth limits for premium-storage-and-caching VMs with the Standard_D8s_v3 uncached figures of 16 disks, 12,800 IOPS and 192 MBps bursting to 16,000 IOPS and 400 MBps under Remote Storage and the cached figures of one 64-GiB temporary disk, 200-GiB cache, 16,000 IOPS and 128 MBps under Local Storage, the host caching configuration section covering the 200 GiB of cache storage, enablement at VM creation or on an existing VM, the defaults of no caching on cache-capable data disks and read/write caching on cache-capable OS disks, the read-only and read/write modes with the recommendation against host caching for workloads matching neither pattern, the read-only accounting of cache hits against cached limits, cache misses against both limits, and writes against both limits because they must reach cache and disk before completing, the read/write accounting of cache hits against cached limits, misses against both, and writes completing at the cache then lazily written to disk with the f/sync and fua force-flush note and the split charging to cached on write and uncached on flush, the cached-limit example completing a 16,000 IOPS request at the cache with lazy writes to three P30s, and the combined limits section stating that cached and uncached limits are separate, that caching can be mixed across attached disks, that this yields a total of the cached plus uncached limit, and the 25,000 IOPS worked example across five P30s where 15,000 cached fits inside 16,000 and 10,000 uncached fits inside 12,800 with no capping</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/disks-metrics" target="_blank" rel="noopener">Disk metrics &mdash; the three metric families covering I/O, throughput, queue depth and latency, bursting observability, and storage I/O utilization, the emission intervals of one minute for most metrics, five minutes for bursting credit percentages and one hour for Disk On-demand Burst Operations, the OS, data and temp disk latency, queue depth, read and write byte and operation metrics with the notes that read metrics include bytes and IOPS served from the cache when read-only or read/write caching is enabled, that latency metrics are SCSI-only and unavailable on NVMe, and that disk metrics can't log CRUD operations inside managed disks, the bursting metrics covering max burst and target bandwidth and IOPS for OS and data disks and the used burst credit percentage metrics on five-minute intervals, the VM bursting metrics for cached and uncached IOPS and throughput burst credit percentages, the four disk-side and four VM-side storage I/O utilization metrics each defined as actual over provisioned with the explicit statement that reaching 100% means the application is I/O capped by that specific limit, the note that these utilization metrics are only available on VM series supporting premium storage, and the full worked diagnosis of a Standard_D8s_v3 with one uncached P30 OS disk, two read/write cached P30 data disks and two uncached P30 data disks achieving 22,800 IOPS against a 28,800 total, with VM Cached IOPS Consumed at 61%, VM Uncached IOPS Consumed at 100% identifying the bottleneck, the remediation of resizing the VM, OS Disk IOPS Consumed at around 90% showing no OS disk bottleneck, Data Disk IOPS Consumed averaging around 42% calculated on IOPS not served from the host cache, and the LUN-split view revealing LUN 3 and LUN 2 at around 85% of provisioned IOPS</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/disks-scalability-targets" target="_blank" rel="noopener">Scalability and performance targets for VM disks &mdash; the guidance to limit the number of highly utilized disks attached to a VM to avoid possible throttling with the note that a VM can support more disks when they aren't all highly utilized simultaneously, the 49-disk concurrency limit when creating managed disks from an existing managed disk, the per-region per-subscription limits of 50,000 for Standard, Standard SSD and Premium SSD managed disks, the 500-incremental-snapshot limit per individual disk, the 50 Gbps maximum total throughput rate for a premium storage account with the instruction that total throughput across VM disks shouldn't exceed it, and the per-disk limit tables for Standard HDD, Standard SSD and Premium SSD including the P30 at 1,024 GiB with 5,000 base IOPS and 200 MB/s and the E30 at 1,024 GiB with up to 500 IOPS and up to 100 MB/s</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/disks-benchmarks" target="_blank" rel="noopener">Benchmark your application on Azure Disk Storage &mdash; the benchmarking method behind the measured 22,800 IOPS figure (no claims drawn from it)</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance" target="_blank" rel="noopener">Premium Storage performance and disk caching settings &mdash; the caching settings the metric definitions refer to, taken up in #134 (no claims drawn from it)</a></li>
+    </ul>
+  </div>
+
+</div>
