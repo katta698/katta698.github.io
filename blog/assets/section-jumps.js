@@ -44,18 +44,51 @@
     controls.push({el,source});
     dock.append(el);
   }
+  // Wait for native dialog focus restoration before measuring the heading.
+  // Recheck briefly for sticky header transitions and late image layout.
+  let pending;
+  function alignHeading(heading) {
+    const controller = pending = new AbortController();
+    const stop = () => controller.abort();
+    for (const type of ['pointerdown','touchstart','wheel','keydown','pagehide']) {
+      window.addEventListener(type,stop,{capture:true,passive:true,signal:controller.signal});
+    }
+    function align() {
+      if (controller.signal.aborted) return;
+      if (!heading.isConnected || !heading.getClientRects().length ||
+          document.documentElement.classList.contains('jk-reading')) return stop();
+      const bottom = selector => find(selector)?.getBoundingClientRect().bottom || 0;
+      const inset = Math.max(0,bottom('body > nav'),bottom('#occasion-banner')) + 16;
+      const delta = heading.getBoundingClientRect().top - inset;
+      if (Math.abs(delta) > 1) window.scrollBy({top:delta,behavior:'instant'});
+    }
+    requestAnimationFrame(() => {
+      if (controller.signal.aborted) return;
+      if (!heading.hasAttribute('tabindex')) heading.tabIndex = -1;
+      heading.focus({preventScroll:true});
+      align();
+      for (const ms of [80,240,500,1000,1800]) setTimeout(align,ms);
+      setTimeout(stop,1850);
+    });
+  }
   function contents() {
+    pending?.abort();
+    let selected;
     const dialog = document.createElement('dialog');
     dialog.id = 'jump-contents';
+    dialog.style.overscrollBehavior = 'contain';
     dialog.setAttribute('aria-label','Article contents');
     dialog.append(button('Close ×',()=>dialog.close()));
     for (const h of headings) {
       if (h.getClientRects().length) dialog.append(button(h.textContent.trim(),()=>{
+        selected = h;
         dialog.close();
-        jump(h);
       }));
     }
-    dialog.onclose = () => dialog.remove();
+    dialog.onclose = () => {
+      dialog.remove();
+      if (selected) alignHeading(selected);
+    };
     document.body.append(dialog);
     dialog.showModal();
   }
