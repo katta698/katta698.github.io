@@ -131,6 +131,8 @@ def check_region_controls(browser, engine, url, problems):
             picker.select_option(index=1)
             pg.wait_for_selector("#cl-globe-say .cl-say-name")
             pg.wait_for_selector("#cl-globe-reset:visible")
+            if not pg.locator("#cl-globe-say .cl-say-name").inner_text().strip():
+                problems.append(engine + ": no region details after fly-to")
             pg.locator("#cl-globe-reset").tap()
             pg.wait_for_selector("#cl-globe-reset", state="hidden")
         print(engine + " phone: touch navigation, fly-to, map zoom and reset passed")

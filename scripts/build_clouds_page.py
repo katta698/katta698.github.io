@@ -2019,6 +2019,7 @@ body.light .cl-card .cl-growth{color:#605F5B}
 .cl-globe{position:relative;z-index:1;
   width:100%;height:100%;display:block;border-radius:50%;
   touch-action:pan-y;cursor:grab}
+.cl-globe-reset[hidden],.cl-globe-mode[hidden]{display:none!important}
 .cl-globe-reset{display:inline-block;margin-left:.5rem;padding:.12rem .5rem;
   font:inherit;font-size:.72rem;color:var(--text-muted);background:none;
   border:1px solid var(--border, rgba(255,255,255,.16));border-radius:999px;
