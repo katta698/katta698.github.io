@@ -120,6 +120,27 @@ def check_region_controls(browser, engine, url, problems):
         for theme in ("light", "dark"):
             pg.emulate_media(color_scheme=theme, reduced_motion="reduce")
             pg.evaluate("theme => localStorage.setItem('theme',theme)", theme)
+            pg.goto(url, wait_until="domcontentloaded")
+            pg.wait_for_selector(".om-checked")
+            for width in (320, 390):
+                pg.set_viewport_size({"width": width, "height": 844})
+                if not pg.evaluate("""() => {
+                    const row=document.getElementById('om-clouds');
+                    const buttons=[...row.querySelectorAll('button')];
+                    const dots=[...document.querySelectorAll('.om-dot')];
+                    return buttons.length===4 && buttons.every(b =>
+                        b.offsetTop===buttons[0].offsetTop && b.offsetHeight>=44 &&
+                        b.scrollWidth<=b.clientWidth+1 && b.querySelector('.om-total')) &&
+                        dots.length>0 && dots.every(d=>Math.hypot(+d.dataset.dx,+d.dataset.dy)<=2.401) &&
+                        document.body.classList.contains('light') === (localStorage.theme==='light') &&
+                        document.querySelector('.om-checked').textContent.length>0;
+                }"""):
+                    problems.append("%s %s: status layout or positions at %d" % (engine, theme, width))
+            pg.locator('#om-clouds [data-cl="gcp"]').tap()
+            pg.wait_for_selector('#om-clouds [data-cl="gcp"][aria-pressed="true"]')
+            pg.locator('.om-overview summary').tap()
+            pg.wait_for_selector('.om-overview[open] .om-key')
+            pg.locator('#om-clouds [data-cl="all"]').tap()
             pg.goto(url.replace("/status/", "/clouds/"), wait_until="domcontentloaded")
             tab = pg.locator(".section-strip a").filter(has_text="Regions")
             tab.tap()

@@ -755,6 +755,56 @@
      */
     // ViewBox navigation keeps the original projected marks, incident links
     // and keyboard focus intact. Never capture page swipes at the home scale.
+    var incidentChecked = '';
+    function mapClock() {
+      var el = mapHost.querySelector('.om-checked');
+      if (!el) return;
+      var minutes = Math.floor((Date.now()-Date.parse(el.dateTime))/60000);
+      if (!Number.isFinite(minutes) || minutes<0) return;
+      var unit = minutes<60?'minute':minutes<1440?'hour':'day';
+      var n = Math.floor(minutes/(unit==='minute'?1:unit==='hour'?60:1440));
+      el.textContent=n ? 'Checked '+n+' '+unit+(n===1?'':'s')+' ago' : 'Just checked';
+    }
+    setInterval(mapClock,60000);
+    document.addEventListener('visibilitychange',mapClock);
+
+    function mapFilters() {
+      var buttons=document.querySelectorAll('#om-clouds .pm-cl');
+      var names={all:'All clouds',aws:'AWS',azure:'Azure',gcp:'Google Cloud'};
+      buttons.forEach(function(b){
+        var key=b.dataset.cl;
+        var n=mapFoot.filter(function(r){return key==='all'||r.cloud===key;}).length;
+        b.setAttribute('aria-pressed',String(key===(mapCloud||'all')));
+        b.setAttribute('aria-label',names[key]+(mapFoot.length?' · '+n+' regions':''));
+        b.textContent=key==='all'?'All':key==='gcp'?'GCP':names[key];
+        if(mapFoot.length){
+          var count=document.createElement('span');
+          count.className='om-total';
+          count.textContent=n;
+          b.appendChild(count);
+        }
+      });
+    }
+    // Preserve geographic centres. Separate crowded rings only in the
+    // projected view, then taper the adjustment as the map zooms in.
+    function spaceMarks(marks) {
+      marks.forEach(function(m){m.cx=m.x;m.cy=m.y;});
+      for(var pass=0;pass<4;pass++){
+        marks.forEach(function(a,i){
+          for(var j=0;j<i;j++){
+            var b=marks[j],dx=a.x-b.x,dy=a.y-b.y;
+            var gap=a.r+b.r+1.6,dist=Math.hypot(dx,dy);
+            if(dist>=gap || !dist)continue;
+            var shift=(gap-dist)*.5/dist;
+            a.x+=dx*shift;a.y+=dy*shift;b.x-=dx*shift;b.y-=dy*shift;
+          }
+        });
+        marks.forEach(function(m){
+          var dx=m.x-m.cx,dy=m.y-m.cy,scale=2.4/Math.max(2.4,Math.hypot(dx,dy));
+          m.x=m.cx+dx*scale;m.y=m.cy+dy*scale;
+        });
+      }
+    }
     var camera = {x:0,y:0,z:1}, mapFrame = 0;
     function mapControls(svg) {
       if (!svg) return;
@@ -771,12 +821,26 @@
         b.onclick=act;row.appendChild(b);return b;
       }
       var clamp=function(v,a,b){return Math.min(b,Math.max(a,v));};
+      var positions=Array.from(svg.querySelectorAll('.om-dot')).map(function(dot){
+        var halo=dot.querySelector('.om-halo');
+        return {dot:dot,x:+halo.getAttribute('cx'),y:+halo.getAttribute('cy'),
+                dx:+dot.dataset.dx,dy:+dot.dataset.dy};
+      });
+      var priorScale;
       var counts=Array.from(svg.querySelectorAll('.om-count'));
       var labelsVisible;
       function paint(x,y,z) {
         if (labelsVisible !== (z>=2)) {
           labelsVisible=z>=2;
           counts.forEach(function(label){label.style.display=labelsVisible?'':'none';});
+        }
+        if (priorScale!==z) {
+          priorScale=z;
+          var factor=Math.pow(z,-.45), back=1-1/z;
+          positions.forEach(function(m){
+            var tx=m.x*(1-factor)+back*m.dx,ty=m.y*(1-factor)+back*m.dy;
+            m.dot.setAttribute('transform','translate('+tx+' '+ty+') scale('+factor+')');
+          });
         }
         var w=W/z,h=H/z;
         camera={x:clamp(x,0,W-w),y:clamp(y,0,H-h),z:z};
@@ -1026,6 +1090,7 @@
                        Math.min(a.want, room / 2 - 0.4));
       });
 
+      spaceMarks(taken);
       // Move a country label clear of the lights rather than dropping it.
       //
       // Hiding on collision cost the United States its name -- the Iowa
@@ -1064,7 +1129,7 @@
           : r.regions;
       });
       var dots = placed.map(function (r, i) {
-        var xy = proj(r.p[0], r.p[1]);
+        var xy = [taken[i].x,taken[i].y];
         var rad = taken[i].r;
         var day = isDay(r.p[0], r.p[1], s);
         /* What colour a light is allowed to be.
@@ -1177,6 +1242,7 @@
         }
         return '<g class="om-dot ' + (r.n ? esc(cloud) : 'om-quiet') +
                (r.live_now.length ? ' is-live' : '') +
+               '" data-dx="'+(taken[i].cx-xy[0])+'" data-dy="'+(taken[i].cy-xy[1])+
                '" data-region="' + esc(keys.join('|')) +
                // One place name per code, in the same order as data-region.
                // A dot can cover two cities -- Mumbai and Pune merge into a
@@ -1205,7 +1271,7 @@
                // the difference a reader scans for first.
                (r.n
                  ? '<circle class="om-hit" cx="' + xy[0].toFixed(1) + '" cy="' +
-                   xy[1].toFixed(1) + '" r="' + (rad + 2.2).toFixed(1) + '"/>'
+                   xy[1].toFixed(1) + '" r="' + (rad + 1.15).toFixed(1) + '"/>'
                  : '') +
                '<circle class="om-halo" cx="' + xy[0].toFixed(1) + '" cy="' + xy[1].toFixed(1) +
                '" r="' + (rad + 4).toFixed(1) + '"><title>' + esc(name) + '\n' +
@@ -1311,24 +1377,17 @@
          * needs to decode it fit in two sentences; the reasoning behind them
          * is worth keeping and is not worth the space, so it opens on demand.
          */
+        '<details class="om-overview"><summary><span>' +
+        (footMeta ? (sites-mapUnplaced.length)+' of '+sites+' mapped' : 'Region list unavailable') +
+        '</span>' + (incidentChecked ? '<time class="om-checked" datetime="'+esc(incidentChecked)+'"></time>' :
+          '<span>Check time unavailable</span>') + '</summary>' +
         '<p class="note-sm om-legend">' +
-        '<b>' + sites + ' regions</b>' + (only ? ' of ' + CLOUD[only] : '') +
-        ', from the vendors’ own live lists. Each dot is split into a wedge ' +
-        'per cloud running a region there, so three wedges means all three are ' +
-        'in that city. Size is incidents in the last 90 days and a ring means ' +
-        'it broke in that window — ' + quiet + ' places had none. ' +
-        (liveCount
-          ? '<b class="om-k-live">' + liveCount + ' pulsing red</b> ' +
-            (liveCount === 1 ? 'is' : 'are') + ' broken right now — click to ' +
-            'open the vendor’s record. '
-          : 'Nothing is broken right now. ') +
-        'Hover or click one for what it is, and what time it is there. ' +
-        (footStale
-          ? '<b class="om-k-live">The region list has not refreshed in ' +
-            footAge.replace(' ago', '') + ', so it may be missing a new ' +
-            'region.</b>'
-          : '') +
-        '</p>' +
+        (incidentChecked ? 'Incidents checked '+esc(incidentChecked.slice(0,16).replace('T',' '))+' UTC. ' : '') +
+        (footMeta && footMeta.updated ? 'Region directory checked '+esc(footMeta.updated.slice(0,16).replace('T',' '))+' UTC. ' : '') +
+        (mapUnplaced.length ? mapUnplaced.length+' locations unverified. ' : '') +
+        (incidentChecked && !liveCount && !unplaceable.length ? 'No open incidents reported for this selection. ' : '')+
+        'Tap a marker for region details. Nearby locations share a marker at this scale. '+
+        quiet+' places had no recorded incidents in the last 90 days.</p>' +
         /* A key, drawn in the same ink as the map.
          *
          * The caption says what the encodings mean in words, which works
@@ -1356,7 +1415,7 @@
             '<circle class="om-key-live" cx="9" cy="9" r="8.2" opacity=".35"/>') +
             'broken <b>right now</b> — click it</li>' +
         '</ul>' +
-        '<details class="om-how"><summary>How this map is built</summary>' +
+        '</details><details class="om-how"><summary>How this map is built</summary>' +
         '<p class="note-sm">' +
         (footAge
           ? 'The region list was last read from the three vendors <b>' + footAge +
@@ -1413,12 +1472,16 @@
           : '') +
         '</p></details>';
       mapControls(mapHost.querySelector('.om-svg'));
-      if (footMeta && footMeta.updated) {
-        var stamp=document.createElement('p');
-        stamp.className='note-sm';
-        stamp.textContent='Region directory checked '+footMeta.updated.slice(0,16).replace('T',' ')+' UTC'+
-          ((footMeta.stale||[]).length?' · Older data for '+footMeta.stale.join(', '):'');
-        mapHost.appendChild(stamp);
+      mapFilters();
+      mapClock();
+      var stale = footMeta && footMeta.stale || [];
+      if (footStale || stale.length || !incidentChecked) {
+        var warn=document.createElement('p');
+        warn.className='note-sm om-k-live';
+        warn.textContent=(!incidentChecked?'Incident check unavailable. ':'')+
+          (footStale?'Region directory last checked '+footAge+'. ':'')+
+          (stale.length?'Older region data for '+stale.join(', '):'');
+        mapHost.querySelector('.om-overview').before(warn);
       }
     }
 
@@ -1487,6 +1550,7 @@
       mapFoot.forEach(function (r) { if (r.p) placeOf[r.code] = r.p; });
       mapRegions.forEach(function (r) { if (r.p && !placeOf[r.r]) placeOf[r.r] = r.p; });
       var st = res[3];
+      incidentChecked = st && st.clouds && st.checked || '';
       if (st && st.clouds) {
         Object.keys(st.clouds).forEach(function (c) {
           (st.clouds[c] || []).forEach(function (i) {
