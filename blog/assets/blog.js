@@ -2100,7 +2100,8 @@ function blogResume(media) {
   html.jk-reading article > .post-header > :not(h1,.post-header-meta,.post-info,#bella-summary),
   html.jk-reading article > .post-header .post-info > :not(span),
   html.jk-reading #bella-summary:not(.jk-media-ready),
-  html.jk-reading #section-jumps, html.jk-reading #life-languages,html.jk-reading #jk-focus-enter {display:none!important}
+  html.jk-reading #section-jumps, html.jk-reading #life-languages,html.jk-reading #jk-focus-enter,
+  html.jk-reading #occasion-banner {display:none!important}
   html.jk-reading #jk-reader-strip {
     position:fixed;inset:0 0 auto;z-index:910;display:flex;align-items:center;
     justify-content:space-between;box-sizing:border-box;
