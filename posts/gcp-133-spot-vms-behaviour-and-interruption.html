@@ -1,0 +1,157 @@
+---
+title: "GCP Architecture Series #133 — Spot VMs: Behaviour and Interruption"
+date: '2026-12-24T09:00:00'
+slug: gcp-architecture-spot-vms-behaviour-and-interruption
+labels: [GCP, "GCP Architecture Series"]
+seo_description: "How Spot VMs actually get taken away: the preemption notice in metadata, the 120-second and 0-second notice durations, the ACPI G2 Soft Off signal, the best-effort 30-second shutdown period, and why there is no SLA."
+verified: '2026-12-24'
+verified_claims:
+  - claim: "virtual machine (VM) instances that are excess Compute Engine capacity"
+    source: https://docs.cloud.google.com/compute/docs/instances/spot
+  - claim: "Compute Engine might preemptively stop or delete"
+    source: https://docs.cloud.google.com/compute/docs/instances/spot
+  - claim: "Spot VMs are the latest version of preemptible VMs"
+    source: https://docs.cloud.google.com/compute/docs/instances/spot
+  - claim: "Spot VMs are VMs that use the spot provisioning model"
+    source: https://docs.cloud.google.com/compute/docs/instances/spot
+  - claim: "The spot provisioning model lets you obtain resources at much lower prices compared to standard VMs"
+    source: https://docs.cloud.google.com/compute/docs/instances/spot
+  - claim: "Use Spot VMs to reduce costs for fault-tolerant workloads, such as batch processing jobs or stateless applications"
+    source: https://docs.cloud.google.com/compute/docs/instances/spot
+  - claim: "up to 91% discounts for many machine types, GPUs, TPUs, and Local SSDs"
+    source: https://docs.cloud.google.com/compute/docs/instances/spot
+  - claim: "Compute Engine either stops (default) or deletes your Spot VMs"
+    source: https://docs.cloud.google.com/compute/docs/instances/spot
+  - claim: "Spot VMs are finite Compute Engine resources, so they might not always be available"
+    source: https://docs.cloud.google.com/compute/docs/instances/spot
+  - claim: "Spot VMs are not covered by any Service Level Agreement and are excluded from the Compute Engine SLA"
+    source: https://docs.cloud.google.com/compute/docs/instances/spot
+  - claim: "sends a preemption notice to the VM by updating the preempted value"
+    source: https://docs.cloud.google.com/compute/docs/instances/spot
+  - claim: "The preemption notice duration is the duration between this metadata signal and when Compute Engine sends a ACPI G2 Soft Off signal to begin the shutdown period"
+    source: https://docs.cloud.google.com/compute/docs/instances/spot
+  - claim: "We recommend setting the preemption notice duration to 120 seconds for any workloads that need a dedicated duration or longer than 30 seconds to handle preemption"
+    source: https://docs.cloud.google.com/compute/docs/instances/spot
+  - claim: "then there is no dedicated delay between detecting preemption in metadata and the ACPI G2 Soft Off signal"
+    source: https://docs.cloud.google.com/compute/docs/instances/spot
+  - claim: "When the ACPI G2 Soft Off signal is sent, it triggers any shutdown script that you have configured for the Spot VM"
+    source: https://docs.cloud.google.com/compute/docs/instances/spot
+  - claim: "The shutdown period for Spot VMs is best effort and up to 30 seconds"
+    source: https://docs.cloud.google.com/compute/docs/instances/spot
+---
+<div id="jk-post">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      The previous five posts were about groups that keep a fleet at a target size. This one is about the cheapest way to fill that fleet, and about the condition attached: the capacity can be taken back while you are using it. Spot VMs are <em>virtual machine (VM) instances that are excess Compute Engine capacity</em>, and <em>the spot provisioning model lets you obtain resources at much lower prices compared to standard VMs</em>.
+    </p>
+    <p>
+      The headline is easy to quote and easy to misread. The real design question is not whether the discount is worth it but whether your workload can absorb the specific interruption Compute Engine performs &mdash; which has a defined sequence, a configurable first phase, and a second phase that is explicitly best effort. Get that sequence wrong and the saving is paid back in lost work.
+    </p>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <p>
+      Spot is a provisioning model rather than a machine type: <em>Spot VMs are VMs that use the spot provisioning model</em>, and <em>Spot VMs are the latest version of preemptible VMs</em>. The model changes price and availability, not the shape of the instance.
+    </p>
+    <img src="/blog/assets/diagrams/gcp-133-spot-vms-behaviour-and-interruption.svg" alt="Diagram: the Spot VM preemption sequence from the metadata preemption notice through the configurable notice duration to the ACPI G2 Soft Off signal and the best-effort shutdown period, with the discount, the stop-or-delete outcome and the absent SLA alongside." style="width:100%;max-width:860px;">
+    <p>
+      <strong>The discount, in Google&rsquo;s own framing.</strong> Spot VMs are available at much lower prices &mdash; <em>up to 91% discounts for many machine types, GPUs, TPUs, and Local SSDs</em> &mdash; compared with the on-demand price. "Up to" is doing real work in that sentence, and the per-resource prices vary; the series rule applies here as everywhere, which is to quote the vendor&rsquo;s figure and not to derive one.
+    </p>
+    <p>
+      <strong>What happens at the end is a choice you already made.</strong> At preemption, <em>Compute Engine either stops (default) or deletes your Spot VMs</em>, depending on how the instance was configured. Stopping is the default, which means the boot disk survives and the instance can be started again when capacity returns. That default is the reason a Spot VM is often recoverable rather than merely gone.
+    </p>
+    <p>
+      <strong>The interruption is a defined two-phase sequence.</strong> First, Compute Engine <em>sends a preemption notice to the VM by updating the preempted value</em> in the VM&rsquo;s default metadata to <code>TRUE</code>, which your workload can poll. Then: <em>the preemption notice duration is the duration between this metadata signal and when Compute Engine sends a ACPI G2 Soft Off signal to begin the shutdown period.</em> So there are two clocks, and only the first is yours to set.
+    </p>
+    <p>
+      <strong>The first clock has two settings, and the default is zero.</strong> Set at creation time, the notice duration is either 120 seconds or 0. Google&rsquo;s guidance is explicit: <em>we recommend setting the preemption notice duration to 120 seconds for any workloads that need a dedicated duration or longer than 30 seconds to handle preemption</em>. With the default, <em>then there is no dedicated delay between detecting preemption in metadata and the ACPI G2 Soft Off signal</em> &mdash; the notice and the shutdown signal arrive effectively together, and everything you intend to do must happen inside the second phase.
+    </p>
+    <p>
+      <strong>The second clock is short and is not a guarantee.</strong> <em>When the ACPI G2 Soft Off signal is sent, it triggers any shutdown script that you have configured for the Spot VM</em> and begins the shutdown period. And the critical sentence: <em>the shutdown period for Spot VMs is best effort and up to 30 seconds</em>, shorter than the shutdown period for other VMs. Two qualifiers in one clause &mdash; best effort, and an upper bound rather than an allowance. A shutdown script that reliably needs twenty-nine seconds is not a safe design.
+    </p>
+    <p>
+      <strong>The absences are stated, and they are the reason there is no SLA.</strong> <em>Spot VMs are finite Compute Engine resources, so they might not always be available</em> &mdash; so a Spot request can simply fail to be satisfied, which matters for a MIG trying to reach target size. Spot VMs also cannot live migrate to become standard VMs while running, and cannot be set to automatically restart on a host event. From those limitations the conclusion follows directly: <em>Spot VMs are not covered by any Service Level Agreement and are excluded from the Compute Engine SLA</em>.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+    <p>
+      The mechanism is honest in a way that makes it designable. Preemption is not a mysterious disappearance; it is a metadata flag, then an ACPI signal, then a bounded window. Each of those is observable, and the first is pollable from inside the guest. A workload that checkpoints on the metadata change and exits cleanly is working with the mechanism rather than hoping about it.
+    </p>
+    <p>
+      The two notice durations encode a genuine architectural fork. Zero seconds suits work that is already externally restartable &mdash; a queue consumer that acknowledges only completed items loses nothing when it vanishes, because the queue is the checkpoint. The 120-second setting suits work that must flush something before it goes, and Google&rsquo;s own threshold for choosing it is instructive: workloads needing a dedicated duration, or more than 30 seconds. That is the documentation telling you that the shutdown period alone is not enough for anything substantial.
+    </p>
+    <p>
+      Stop-by-default is the quietly important part. Because the instance stops rather than being destroyed, the boot disk and its contents persist, and the instance can resume when capacity allows. It makes Spot a pause rather than a loss for a great many workloads, and it pairs with the stateful disk preservation from #131 for the cases where a data volume must outlive the instance.
+    </p>
+    <p>
+      Where it does not hold up is capacity itself. The resource is finite and may not be available, and no retry logic changes that. A group of Spot VMs can therefore sit below its target indefinitely, and nothing in the group&rsquo;s own machinery treats that as a fault &mdash; which is precisely why a Spot-only fleet is not a substitute for a standard one and why the recommended use remains fault-tolerant work: <em>use Spot VMs to reduce costs for fault-tolerant workloads, such as batch processing jobs or stateless applications</em>.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+    <div style="overflow-x:auto">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Choice</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Notice duration</td>
+            <td>120 seconds when anything must be flushed; 0 when the work is externally restartable</td>
+            <td>Google recommends 120 seconds for workloads needing a dedicated duration or longer than 30 seconds. At 0 there is no dedicated delay before the shutdown signal.</td>
+          </tr>
+          <tr>
+            <td>Where the checkpoint lives</td>
+            <td>Outside the VM, ideally in the queue or object store</td>
+            <td>The shutdown period is best effort and up to 30 seconds. Anything whose durability depends on finishing inside it is a design with a built-in failure.</td>
+          </tr>
+          <tr>
+            <td>Stop or delete on preemption</td>
+            <td>Leave it at stop unless the instance is genuinely disposable</td>
+            <td>Stopping preserves the boot disk and allows a restart when capacity returns, turning preemption into a pause rather than a loss.</td>
+          </tr>
+          <tr>
+            <td>Detecting preemption</td>
+            <td>Poll the <code>preempted</code> metadata value, do not rely on the shutdown script alone</td>
+            <td>The metadata flag is the first signal and the only one that arrives before the ACPI G2 Soft Off, which is where the short window begins.</td>
+          </tr>
+          <tr>
+            <td>Capacity expectations</td>
+            <td>Never size a service so that Spot capacity is required</td>
+            <td>The resources are finite and might not always be available, and there is no SLA. A mixed fleet with standard VMs carrying the floor is the pattern.</td>
+          </tr>
+          <tr>
+            <td>Host events</td>
+            <td>Do not plan around live migration or automatic restart</td>
+            <td>Neither is available to Spot VMs, and those absences are exactly what the SLA exclusion is derived from.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      The number people remember about Spot is the discount. The number that decides whether it works for them is 30 &mdash; the best-effort upper bound on the shutdown period, and the threshold Google uses to tell you when the default notice duration is insufficient. Read the mechanism as a contract and the design follows: you are told, in metadata, that the VM is going; you may buy a fixed two minutes of warning at creation time; and after the ACPI signal you have at most half a minute, which may be less. Workloads that treat that as the whole budget are the ones that lose work. Workloads that keep their durable state somewhere else treat preemption as what it mostly is on the default setting &mdash; a pause.
+    </p>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official Google Cloud Reference</h2>
+    <ul>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instances/spot" target="_blank" rel="noopener">Spot VMs</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instances/provisioning-models" target="_blank" rel="noopener">VM provisioning models</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instances/create-use-spot" target="_blank" rel="noopener">Create and use Spot VMs</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instances/view-spot-preemption-price" target="_blank" rel="noopener">View Spot VM preemption rates and prices</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instances/preemptible" target="_blank" rel="noopener">Preemptible VM instances</a></li>
+    </ul>
+  </div>
+
+</div>
