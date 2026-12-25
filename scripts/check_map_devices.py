@@ -101,6 +101,45 @@ def _serve(handler, port):
     raise SystemExit("no free port in %d-%d" % (port, port + 40))
 
 
+def check_region_controls(browser, engine, url, problems):
+    """Use real touch events at phone width, without external network access."""
+    pg = browser.new_page(viewport={"width": 390, "height": 844}, has_touch=True,
+                          reduced_motion="reduce")
+    pg.route("**/*", lambda route: route.continue_() if
+             route.request.url.startswith("http://127.0.0.1:") else route.abort())
+    pg.set_default_timeout(10000)
+    try:
+        pg.goto(url, wait_until="domcontentloaded")
+        svg = pg.locator("svg.om-svg")
+        pg.locator('[aria-label="Map view"] button[aria-label="Zoom in"]').tap()
+        if svg.evaluate("s => s.viewBox.baseVal.width") >= 720:
+            problems.append(engine + ": map zoom did not move")
+        pg.locator('[aria-label="Map view"] button[aria-label="Reset map"]').tap()
+        if svg.evaluate("s => s.viewBox.baseVal.width") != 720:
+            problems.append(engine + ": map reset failed")
+        for theme in ("light", "dark"):
+            pg.emulate_media(color_scheme=theme, reduced_motion="reduce")
+            pg.goto(url.replace("/status/", "/clouds/"), wait_until="domcontentloaded")
+            tab = pg.locator(".section-strip a").filter(has_text="Regions")
+            tab.tap()
+            pg.wait_for_function("""() => document.querySelector(
+              '.section-strip a[aria-current]')?.textContent.trim() === 'Regions'""")
+            if not tab.evaluate("""a => getComputedStyle(a).outlineStyle === 'none' &&
+                    getComputedStyle(a, '::before').borderTopLeftRadius !== '0px'"""):
+                problems.append(engine + ": rectangular touch focus")
+            picker = pg.locator('select[aria-label="Fly to a mapped cloud region"]')
+            picker.select_option(index=1)
+            pg.wait_for_selector("#cl-globe-say .cl-say-name")
+            pg.wait_for_selector("#cl-globe-reset:visible")
+            pg.locator("#cl-globe-reset").tap()
+            pg.wait_for_selector("#cl-globe-reset", state="hidden")
+        print(engine + " phone: touch navigation, fly-to, map zoom and reset passed")
+    except Exception as exc:
+        problems.append(engine + ": region controls: " + str(exc)[:360])
+    finally:
+        pg.close()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--shots", action="store_true")
@@ -126,6 +165,7 @@ def main():
             except Exception as exc:                            # noqa: BLE001
                 print("  %-9s unavailable (%s)" % (engine, str(exc)[:50]))
                 continue
+            check_region_controls(browser, engine, URL, problems)
             for name, w, h in DEVICES:
                 pg = browser.new_page(viewport={"width": w, "height": h})
                 errs = []

@@ -753,6 +753,118 @@
      * lights show at night. A place in darkness glows; a place in daylight is
      * a plain point, washed out the way a city is at noon.
      */
+    // ViewBox navigation keeps the original projected marks, incident links
+    // and keyboard focus intact. Never capture page swipes at the home scale.
+    var camera = {x:0,y:0,z:1}, mapFrame = 0;
+    function mapControls(svg) {
+      if (!svg) return;
+      var row = document.createElement('div');
+      row.setAttribute('role','group');
+      row.setAttribute('aria-label','Map view');
+      row.style.cssText='display:flex;justify-content:center;gap:8px;flex-wrap:wrap;margin:8px 0';
+      svg.after(row);
+      var reset;
+      function control(label,title,act) {
+        var b=document.createElement('button');
+        b.type='button'; b.textContent=label; b.setAttribute('aria-label',title);
+        b.style.cssText='font:inherit;min-width:44px;min-height:44px;background:transparent;color:inherit;border:1px solid currentColor;border-radius:22px;padding:0 12px;cursor:pointer';
+        b.onclick=act;row.appendChild(b);return b;
+      }
+      var clamp=function(v,a,b){return Math.min(b,Math.max(a,v));};
+      var counts=Array.from(svg.querySelectorAll('.om-count'));
+      var labelsVisible;
+      function paint(x,y,z) {
+        if (labelsVisible !== (z>=2)) {
+          labelsVisible=z>=2;
+          counts.forEach(function(label){label.style.display=labelsVisible?'':'none';});
+        }
+        var w=W/z,h=H/z;
+        camera={x:clamp(x,0,W-w),y:clamp(y,0,H-h),z:z};
+        svg.setAttribute('viewBox',[camera.x,camera.y,w,h].join(' '));
+        svg.style.touchAction=z>1?'none':'pan-y';
+        svg.style.cursor=z>1?'grab':'';
+        reset.textContent='Reset · '+Number(z.toFixed(1))+'×';
+      }
+      function to(x,y,z) {
+        cancelAnimationFrame(mapFrame);
+        var start=performance.now(), from=camera;
+        if (matchMedia('(prefers-reduced-motion: reduce)').matches) return paint(x,y,z);
+        function step(t) {
+          var f=1-Math.pow(1-clamp((t-start)/210,0,1),3);
+          paint(from.x+(x-from.x)*f,from.y+(y-from.y)*f,from.z+(z-from.z)*f);
+          if (f<1 && svg.isConnected) mapFrame=requestAnimationFrame(step);
+        }
+        mapFrame=requestAnimationFrame(step);
+      }
+      function scaleBy(ratio) {
+        var z=clamp(camera.z*ratio,1,6),d=.5/camera.z-.5/z;
+        to(camera.x+W*d,camera.y+H*d,z);
+      }
+      control('−','Zoom out',function(){scaleBy(1/1.6);});
+      reset=control('Reset','Reset map',function(){to(0,0,1);});
+      control('+','Zoom in',function(){scaleBy(1.6);});
+      svg.setAttribute('tabindex','0');
+      svg.addEventListener('keydown',function(e){
+        if(e.target!==svg)return;
+        var dx=0,dy=0;
+        switch(e.key){
+          case '+':case '=':scaleBy(1.6);break;
+          case '-':scaleBy(1/1.6);break;
+          case '0':to(0,0,1);break;
+          case 'ArrowLeft':dx=-1;break;
+          case 'ArrowRight':dx=1;break;
+          case 'ArrowUp':dy=-1;break;
+          case 'ArrowDown':dy=1;break;
+          default:return;
+        }
+        if(dx||dy){
+          if(camera.z===1)return;
+          to(camera.x+dx*W*.18/camera.z,camera.y+dy*H*.18/camera.z,camera.z);
+        }
+        e.preventDefault();
+      });
+      var fingers=new Map(), origin, moved=false;
+      function gesture(){
+        var a=Array.from(fingers.values()),p=a[0],q=a[1]||p;
+        return {x:(p.x+q.x)/2,y:(p.y+q.y)/2,d:Math.max(1,Math.hypot(q.x-p.x,q.y-p.y))};
+      }
+      function begin(){
+        if(fingers.size)origin={at:gesture(),cam:camera,box:svg.getBoundingClientRect()};
+      }
+      svg.addEventListener('pointerdown',function(e){
+        if(e.button!==0)return;
+        cancelAnimationFrame(mapFrame);
+        if(!fingers.size)moved=false;
+        fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+        begin();
+      });
+      svg.addEventListener('pointermove',function(e){
+        if(!fingers.has(e.pointerId))return;
+        fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+        if(fingers.size===1 && origin.cam.z===1)return;
+        var a=origin.at,b=gesture(),c=origin.cam,r=origin.box;
+        if(!moved && Math.hypot(a.x-b.x,a.y-b.y)+Math.abs(a.d-b.d)<5)return;
+        moved=true;
+        try {svg.setPointerCapture(e.pointerId);}catch(ignore){}
+        var z=clamp(c.z*b.d/a.d,1,6);
+        var k=Math.min(r.width/W,r.height/H);
+        if(!k)return;
+        var left=r.left+(r.width-k*W)/2,top=r.top+(r.height-k*H)/2;
+        paint(c.x+(a.x-left)/(k*c.z)-(b.x-left)/(k*z),
+              c.y+(a.y-top)/(k*c.z)-(b.y-top)/(k*z),z);
+      });
+      function end(e){if(fingers.delete(e.pointerId))begin();}
+      ['pointerup','pointercancel','lostpointercapture'].forEach(function(name){svg.addEventListener(name,end);});
+      svg.addEventListener('click',function(e){
+        if(moved && e.detail){e.preventDefault();e.stopPropagation();}
+      },true);
+      svg.resetView=function(){to(0,0,1);};
+      svg.focusPlace=function(dot){
+        var rect=dot.getBBox(),z=Math.max(2.6,camera.z);
+        to(rect.x+rect.width/2-W/(2*z),rect.y+rect.height/2-H/(2*z),z);
+      };
+      paint(camera.x,camera.y,camera.z);
+    }
     function draw(regions, footprint, only, live) {
       // How old the region list is, in the reader's words rather than an
       // ISO timestamp. A footprint refreshed daily is worth trusting; one
@@ -1097,7 +1209,11 @@
                  : '') +
                '<circle class="om-halo" cx="' + xy[0].toFixed(1) + '" cy="' + xy[1].toFixed(1) +
                '" r="' + (rad + 4).toFixed(1) + '"><title>' + esc(name) + '\n' +
-               esc(label) + '</title></circle></g>';
+               esc(label) + '</title></circle>' +
+               (r.live.length>1 ? '<text class="om-count" pointer-events="none" x="'+
+                 (xy[0]+rad+1).toFixed(1)+'" y="'+(xy[1]-rad).toFixed(1)+
+                 '" style="font:bold 4px system-ui;paint-order:stroke;stroke:var(--bg);stroke-width:1.2px;fill:var(--text)">'+
+                 r.live.length+'</text>' : '') + '</g>';
       }).join('');
 
       // Under a filter this has to be that vendor's count, not the total:
@@ -1291,11 +1407,19 @@
         'offered as a clock reading.' +
         (unplaced.length
           ? ' ' + unplaced.length + ' region' + (unplaced.length === 1 ? '' : 's') +
-            ' publish no location and cannot be drawn, so they are named here ' +
+            ' have no verified map location and are named here ' +
             'rather than quietly left out: ' +
             unplaced.map(function (r) { return esc(r.code); }).join(', ') + '.'
           : '') +
         '</p></details>';
+      mapControls(mapHost.querySelector('.om-svg'));
+      if (footMeta && footMeta.updated) {
+        var stamp=document.createElement('p');
+        stamp.className='note-sm';
+        stamp.textContent='Region directory checked '+footMeta.updated.slice(0,16).replace('T',' ')+' UTC'+
+          ((footMeta.stale||[]).length?' · Older data for '+footMeta.stale.join(', '):'');
+        mapHost.appendChild(stamp);
+      }
     }
 
     function loadMap() {
@@ -1404,6 +1528,7 @@
       omCls.addEventListener('click', function (ev) {
         var b = ev.target.closest ? ev.target.closest('.pm-cl') : null;
         if (!b || !mapRegions) return;
+        camera={x:0,y:0,z:1};
         mapCloud = b.getAttribute('data-cl') === 'all' ? '' : b.getAttribute('data-cl');
         [].forEach.call(omCls.querySelectorAll('.pm-cl'), function (x) {
           x.classList.toggle('is-on', x === b);
@@ -1499,6 +1624,10 @@
         var dots = mapHost.querySelectorAll('.om-dot');
         if (!q) {
           [].forEach.call(dots, function (d) { d.classList.remove('om-dim', 'om-match'); });
+          if (mapHost.classList.contains('om-finding')) {
+            var home=mapHost.querySelector('.om-svg');
+            if (home && home.resetView) home.resetView();
+          }
           mapHost.classList.remove('om-finding');
           if (omFound) omFound.textContent = '';
           return;
@@ -1514,6 +1643,8 @@
           d.classList.toggle('om-dim', !on);
           if (on) hits++;
         });
+        var map=mapHost.querySelector('.om-svg');
+        if (hits===1 && map && map.focusPlace) map.focusPlace(map.querySelector('.om-match'));
         if (omFound) {
           if (hits) {
             omFound.textContent = hits + (hits === 1 ? ' place' : ' places');
@@ -1933,7 +2064,7 @@
                 z = 'has zones';               // Azure says whether, not how many
                 zoneNote = true;
               } else if (r.az === false) {
-                z = 'no zones';
+                z = r.cloud === 'azure' ? 'no zones listed' : 'zone count unknown';
                 zoneNote = true;
               } else {
                 z = '—';                      // AWS publishes nothing readable
@@ -1941,7 +2072,8 @@
               }
               return '<tr><td><span class="chip ' + esc(c) + '">' +
                      esc(CLOUD[c]) + '</span></td><td><code>' + esc(r.code) +
-                     '</code></td><td>' + esc(r.city || '') + '</td>' +
+                     '</code>' + (r.status ? '<br>'+esc(r.status) : '') +
+                     (r.first_seen ? '<br>First seen '+esc(r.first_seen) : '') + '</td><td>' + esc(r.city || '') + '</td>' +
                      '<td class="om-z">' + esc(z) + '</td></tr>';
             }).join('');
           }).join('') + '</tbody></table>' +

@@ -420,8 +420,8 @@ def globe_html(regions, plotted):
         ' to it. Every region is also listed below."'
         ' role="img"></canvas>'
         '</div>'
-        '<figcaption class="cl-globe-cap">%d regions, on their published '
-        'coordinates. Drag to turn, pinch or ctrl+scroll to zoom, '
+        '<figcaption class="cl-globe-cap">%d regions, shown by approximate '
+        'location. Drag to turn, pinch or ctrl+scroll to zoom, '
         'double-tap a dot to go to it. Tap it and it takes the whole '
         'gesture until you tap away. The lit half is the lit half '
         '&mdash; the daylight follows real time.'
@@ -554,7 +554,7 @@ def build():
         '<details><summary>Financial sources</summary>', sources_section(econ), '</details>',
 
         '<section class="cl-sec"><h2>Where they are</h2>',
-        '<p class="cl-note">%d of %d regions mapped. The other %d have no coordinates in this directory. Drag to rotate or select a cloud.</p>' % (plotted,len(regions),len(regions)-plotted),
+        '<p class="cl-note">%d of %d regions mapped. %d locations unverified. Region directory checked %s UTC%s. City-level markers are approximate. A listed region may have limited access.</p>' % (plotted,len(regions),len(regions)-plotted,esc(load(REGIONS)['updated'][:16].replace('T',' ')),(' · Older data for '+esc(', '.join(load(REGIONS)['stale']))) if load(REGIONS).get('stale') else ''),
         '<p class="cl-legend">%s</p>' % legend,
         globe_html(regions, plotted),
         "</section>",
@@ -585,7 +585,7 @@ def build():
         'Alphabet-including-ads. It moves on holiday retail. It says nothing '
         'about who leads in cloud.</li></ul>',
         "</section>",
-        '</main><link rel="stylesheet" href="/intelligence/sections.css?v=1"><script defer src="/intelligence/sections.js?v=1"></script>',
+        '</main><link rel="stylesheet" href="/intelligence/sections.css?v=3"><script defer src="/intelligence/sections.js?v=2"></script>',
         "<script>%s</script>" % GLOBE_JS,
         bep.tail_html(jsv, "intelligence-clouds"),
     ]
@@ -1307,7 +1307,7 @@ GLOBE_JS = r"""
            collided with its own dot and was dropped -- so not one of them
            ever drew, which is the half of "at least we know what it is"
            that matters most. */
-        label(r.code, r.sx + rad * 1.9, r.sy, fs * 0.92, false,
+        label(zoom >= 4 && r.city ? r.city + " · " + r.code : r.code, r.sx + rad * 1.9, r.sy, fs * 0.92, false,
               pal[r.cloud] || pal.lab, pal.codeHalo, boxes);
       }
     }
@@ -1386,6 +1386,8 @@ GLOBE_JS = r"""
     panel.querySelector('.cl-say-meta').textContent =
       (r.code ? r.code + ' \u00b7 ' : '') + (where ? where + ' \u00b7 ' : '')
       + z;
+    var detail=directory && directory.get(r.cloud+':'+r.code);
+    if(detail && detail.status) panel.querySelector('.cl-say-meta').textContent+=' · '+detail.status;
   }
 
   /* The radius is passed in rather than fixed, because 18 canvas pixels is
@@ -1446,7 +1448,26 @@ GLOBE_JS = r"""
     } else { overCount = 0; underCount = 0; }
   }
 
+  var spinX = 0, spinY = 0, sampleTime = 0, visible = true, raf = 0;
+  function stopSpin() { spinX = spinY = sampleTime = 0; }
+  function scheduleGlobe() {
+    if (!raf && visible && !document.hidden) raf = requestAnimationFrame(frame);
+  }
+  function wake() {
+    if (!visible || document.hidden) {
+      cancelAnimationFrame(raf); raf = 0; last = 0; stopSpin();
+    } else scheduleGlobe();
+  }
+  if (window.IntersectionObserver) {
+    new IntersectionObserver(function (entries) {
+      visible = entries[entries.length - 1].isIntersecting;
+      wake();
+    }).observe(cv);
+  }
+  document.addEventListener('visibilitychange', wake);
   function frame(now) {
+    raf = 0;
+    if (!visible || document.hidden) return;
     if (!last) { last = now; }
     var dt = Math.min(now - last, 50) / 1000;
     last = now;
@@ -1461,8 +1482,9 @@ GLOBE_JS = r"""
     if (ease) {
       /* Time-based, so it lands in the same third of a second on a 60Hz
          panel and on a 120Hz one. */
-      var ek = 1 - Math.pow(0.0001, dt);
-      var ed = ((ease.lam - lam + 540) % 360) - 180;   /* the short way round */
+      stopSpin();
+      var ek = still ? 1 : 1 - Math.exp(-10 * dt);
+      var ed = ((ease.lam - lam) % 360 + 540) % 360 - 180;   /* the short way round */
       lam += ed * ek;
       phi += (ease.phi - phi) * ek;
       zoom += (ease.zoom - zoom) * ek;
@@ -1472,10 +1494,17 @@ GLOBE_JS = r"""
         lam = ease.lam; phi = ease.phi; zoom = ease.zoom; ease = null;
       }
     }
-    if (!drag && !ease && now > idleUntil && !still) {
-      lam -= DEG_PER_SEC * dt / Math.sqrt(zoom);
+    if (!drag && !ease && !still && (spinX || spinY)) {
+      var decay = Math.exp(-5.4 * dt), travel = (1 - decay) / 5.4;
+      lam += spinX * travel;
+      phi = Math.max(-90, Math.min(90, phi + spinY * travel));
+      spinX *= decay; spinY *= decay;
+      if (Math.abs(spinX) + Math.abs(spinY) < 0.25) stopSpin();
     }
-    var home = zoom <= ZMIN + 0.01 && Math.abs(phi - 20) < 0.5;
+    if (!drag && !ease && now > idleUntil && !still) {
+      lam -= DEG_PER_SEC * dt * Math.min(1, (now - idleUntil) / 850) / Math.sqrt(zoom);
+    }
+    var home = zoom <= ZMIN + 0.01 && Math.abs(phi - 20) < 0.5 && !engaged;
     if (rst && home !== rstHome) { rstHome = home; rst.hidden = home; }
 
     /* Who gets a vertical swipe, decided by whether the reader has zoomed in.
@@ -1498,7 +1527,7 @@ GLOBE_JS = r"""
        its first second climbing out of a value no frame ever had. */
     budget = budget ? budget * 0.85 + (dt * 1000) * 0.15 : dt * 1000;
     spend(budget);
-    requestAnimationFrame(frame);
+    scheduleGlobe();
   }
 
   /* ---- gestures -----------------------------------------------------
@@ -1552,6 +1581,7 @@ GLOBE_JS = r"""
                    engaged and the page unable to scroll from there again. */
                 wasEngaged: engaged });
     ease = null;
+    stopSpin(); sampleTime = performance.now();
     /* "As soon as I click on the globe" is pointerdown, not pointerup.
        Waiting for the end of the gesture meant the first swipe after
        touching it still belonged to the page. */
@@ -1559,8 +1589,9 @@ GLOBE_JS = r"""
     if (live.length === 1) {
       drag = { x: e.clientX, y: e.clientY, lam: lam, phi: phi };
     } else if (live.length === 2) {
+      stopSpin();
       var m = mid();
-      pinch = { d: gap(), z: zoom, mx: m[0], my: m[1], lam: lam, phi: phi };
+      pinch = { point:anchor(m[0],m[1],zoom,lam,phi), d: Math.max(1,gap()), z: zoom, mx: m[0], my: m[1], lam: lam, phi: phi };
       live[0].gest = true; live[1].gest = true;
     }
   });
@@ -1575,6 +1606,7 @@ GLOBE_JS = r"""
       var m2 = mid(), gz = 0.32 / zoom;
       lam = pinch.lam - (m2[0] - pinch.mx) * gz;
       phi = Math.max(-90, Math.min(90, pinch.phi + (m2[1] - pinch.my) * gz));
+      hold(pinch.point,m2[0],m2[1]);
       return;
     }
     if (!drag) { return; }
@@ -1608,6 +1640,7 @@ GLOBE_JS = r"""
     /* Divided by the zoom, or one pixel of finger sweeps six times as far
        when you are six times closer. */
     var g = 0.32 / zoom;
+    var prevLam = lam, prevPhi = phi;
     lam = drag.lam - dx * g;
     /* +-90, not +-78. The old clamp stopped 12 degrees short of the pole,
        so the Arctic and the Antarctic could not be looked at directly. At
@@ -1617,9 +1650,36 @@ GLOBE_JS = r"""
        point on earth to the centre, but it will not tip past the pole and
        hang upside down, because a map that does that is unreadable. */
     phi = Math.max(-90, Math.min(90, drag.phi + dy * g));
+    var stamp = performance.now(), ms = Math.max(5,stamp - sampleTime);
+    var weight = 1 - Math.exp(-ms / 38);
+    spinX += ((lam - prevLam) * 1000 / ms - spinX) * weight;
+    spinY += ((phi - prevPhi) * 1000 / ms - spinY) * weight;
+    sampleTime = stamp;
     if (Math.abs(dx) + Math.abs(dy) > (p.touch ? 12 : 6)) { p.gest = true; }
   });
 
+  // Keep the same geographic point beneath the pinch midpoint. Invert
+  // the orthographic projection, then solve for the new view centre.
+  function anchor(x,y,z,lon,lat) {
+    var b = cv.getBoundingClientRect(), radius = b.width * .46 * z;
+    var u = (x-b.left-b.width/2)/radius, v = (b.top+b.height/2-y)/radius;
+    var w = Math.sqrt(Math.max(0,1-u*u-v*v)), a = lat*RAD;
+    return {lat: v*Math.cos(a)+w*Math.sin(a),
+            lon: lon+Math.atan2(u,w*Math.cos(a)-v*Math.sin(a))/RAD,
+            valid:u*u+v*v < .98};
+  }
+  function hold(point,x,y) {
+    if (!point.valid) return;
+    var b = cv.getBoundingClientRect(), radius = b.width*.46*zoom;
+    var u=(x-b.left-b.width/2)/radius, v=(b.top+b.height/2-y)/radius;
+    if (u*u+v*v >= .99) return;
+    var w=Math.sqrt(1-u*u-v*v), ratio=point.lat/Math.hypot(v,w);
+    if (Math.abs(ratio)>1) return;
+    var a=Math.asin(ratio)-Math.atan2(v,w);
+    if (Math.abs(a)>Math.PI/2) return;
+    phi=a/RAD;
+    lam=point.lon-Math.atan2(u,w*Math.cos(a)-v*Math.sin(a))/RAD;
+  }
   function toCanvas(cx, cy) {
     var b = cv.getBoundingClientRect(), k = size / b.width;
     return [(cx - b.left) * k, (cy - b.top) * k, k];
@@ -1654,6 +1714,7 @@ GLOBE_JS = r"""
        which place. */
     if (dbl) {
       if (hit) {
+        stopSpin();
         ease = { lam: hit.lon, phi: Math.max(-90, Math.min(90, hit.lat)),
                  zoom: Math.min(ZMAX, Math.max(2.6, zoom * 1.9)) };
       } else if (zoom > ZMIN + 0.01) {
@@ -1671,6 +1732,10 @@ GLOBE_JS = r"""
     if (live.length < 2) { pinch = null; }
 
     if (live.length === 0) {
+      if (!p || cancelled || still || !p.gest || performance.now() - sampleTime > 75) stopSpin();
+      var cap = 200 / zoom;
+      spinX = Math.max(-cap, Math.min(cap, spinX));
+      spinY = Math.max(-cap, Math.min(cap, spinY));
       drag = null;
       idleUntil = performance.now() + 2500;
       if (cancelled && p && !p.wasEngaged) {
@@ -1697,6 +1762,7 @@ GLOBE_JS = r"""
     } else if (live.length === 1) {
       /* A finger lifted off a pinch: carry on turning from where the
          remaining one actually is, not from where the first one landed. */
+      stopSpin(); sampleTime = performance.now();
       drag = { x: live[0].x, y: live[0].y, lam: lam, phi: phi };
     }
   }
@@ -1711,7 +1777,10 @@ GLOBE_JS = r"""
     if (!e.ctrlKey) { return; }
     e.preventDefault();
     ease = null;
+    stopSpin();
+    var point = anchor(e.clientX,e.clientY,zoom,lam,phi);
     zoom = Math.max(ZMIN, Math.min(ZMAX, zoom * Math.exp(-e.deltaY * 0.0022)));
+    hold(point,e.clientX,e.clientY);
     idleUntil = performance.now() + 2500;
   }, { passive: false });
 
@@ -1764,7 +1833,7 @@ GLOBE_JS = r"""
     else if (k === '-' || k === '_') { zoom = Math.max(ZMIN, zoom / 1.3); }
     else if (k === '0') { ease = { lam: lam, phi: 20, zoom: ZMIN }; }
     else { hit = false; }
-    if (hit) { idleUntil = performance.now() + 2500; e.preventDefault(); }
+    if (hit) { stopSpin(); if (k !== '0') ease = null; idleUntil = performance.now() + 2500; e.preventDefault(); }
   });
 
   window.addEventListener('resize', resize);
@@ -1781,6 +1850,7 @@ GLOBE_JS = r"""
 
     function apply(next) {
       onlyCloud = next;
+      if (fly) destinations();
       row.classList.toggle('cl-filtered', !!next);
       for (var i = 0; i < keys.length; i++) {
         var kc = keys[i].getAttribute('data-cloud');
@@ -1805,11 +1875,54 @@ GLOBE_JS = r"""
     }
   })();
 
+  var directory = new Map();
+  fetch('/intelligence/status/regions.json',{cache:'no-cache'}).then(function(res){
+    if(!res.ok) throw Error('directory');
+    return res.json();
+  }).then(function(data){
+    var more=document.createElement('details'), summary=document.createElement('summary');
+    more.className='cl-globe-list';
+    summary.textContent='Availability, zones and unmapped regions';
+    more.appendChild(summary);
+    var note=document.createElement('p');
+    note.textContent='Operational means the provider lists zone support. Listed and unconfirmed entries need further verification. First seen is the detection date.';
+    more.appendChild(note);
+    data.regions.forEach(function(r){
+      directory.set(r.cloud+':'+r.code,r);
+      var line=document.createElement('p');
+      line.className='cl-globe-row';
+      var count=r.az_n || (r.zones||[]).length;
+      line.textContent=[CLOUD_NAME[r.cloud],r.code,r.status||'Unconfirmed',
+        count ? count+' zones' : r.az===true?'Zone support':'',
+        r.p?'':'Location unverified',r.first_seen?'First seen '+r.first_seen:''].filter(Boolean).join(' · ');
+      more.appendChild(line);
+    });
+    cv.closest('figure').after(more);
+    if (picked) say(picked);
+  }).catch(function(){ /* The inline globe and text list remain available offline. */ });
+  var fly = document.createElement('select');
+  fly.setAttribute('aria-label','Fly to a mapped cloud region');
+  fly.style.cssText='display:block;width:100%;max-width:32rem;margin:.75rem auto 0;min-height:44px;border:1px solid var(--border);border-radius:12px;background:var(--bg);color:var(--text);font:inherit;padding:0 10px';
+  function destinations() {
+    fly.replaceChildren(new Option('Fly to a region…',''));
+    regions.forEach(function(r,i){
+      if (!onlyCloud || r.cloud===onlyCloud) fly.add(new Option(CLOUD_NAME[r.cloud]+' · '+(r.city||r.name)+' · '+r.code,i));
+    });
+  }
+  destinations();
+  gbox.after(fly);
+  fly.onchange=function(){
+    if (!fly.value) return;
+    var r=regions[Number(fly.value)];
+    stopSpin(); picked=r; say(r);
+    ease={lam:r.lon,phi:r.lat,zoom:3.6};
+    fly.value='';
+  };
   glInit();
   repalette();
   resize();
   say(null);
-  requestAnimationFrame(frame);
+  scheduleGlobe();
 })();
 """
 

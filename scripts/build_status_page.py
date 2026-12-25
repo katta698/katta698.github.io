@@ -1851,12 +1851,14 @@ def main():
                 % (e(human), name, e(u[:56]), resp,
                    e(since(t(s.get("fetched"))))))
 
+    import hashlib
     cssv = "1"
     p = os.path.join(OUT_DIR, "status.css")
     if os.path.exists(p):
-        import hashlib
         cssv = hashlib.md5(io.open(p, "rb").read()).hexdigest()[:8]
 
+    pm_path = os.path.join(OUT_DIR, "pm.js")
+    pmv = hashlib.sha256(io.open(pm_path, "rb").read()).hexdigest()[:8] if os.path.isfile(pm_path) else cssv
     page = (PAGE.replace("__CSSV__", cssv)
                 .replace("__STALE__", " stale" if stale else "")
                 .replace("__AGE__", e(since(checked)))
@@ -1872,7 +1874,7 @@ def main():
                          github_block(data.get("github"),
                                       (data.get("sources") or {}).get("github")))
                 .replace("__DISCLOSURE__", disclosure())
-                .replace("__POSTMORTEMS__", postmortems(cssv))
+                .replace("__POSTMORTEMS__", postmortems(pmv))
                 .replace("__CADENCE__", cadence())
                 .replace("__STATS__", stats)
                 .replace("__SRC__", src)

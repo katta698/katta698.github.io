@@ -1379,7 +1379,7 @@ def build():
     b.extend(lab_parts)
     b.append('<h2 class="data-part" id="health"><small>06</small> Ecosystem health</h2>')
     b.extend(health)
-    b.append('</main><link rel="stylesheet" href="/intelligence/sections.css?v=1"><script defer src="/intelligence/sections.js?v=1"></script>')
+    b.append('</main><link rel="stylesheet" href="/intelligence/sections.css?v=3"><script defer src="/intelligence/sections.js?v=2"></script>')
 
     doc = (head + "</head>\n<body>\n" + nav + "\n" + "\n".join(b)
            + bep.tail_html(JS_VERSION, page_id="data"))

@@ -284,7 +284,9 @@ def fetch_aws():
         pass
     out = []
     placed = {}
-    for c in codes:
+    if not names:
+        print("::warning::AWS catalogue unavailable. IP scopes alone do not establish availability.")
+    for c in sorted(set(codes) | set(names)):
         label = names.get(c, "")
         city = in_parens(label) or label
         xy = city_coord(city) or region_map.place(c)
@@ -292,6 +294,7 @@ def fetch_aws():
             placed[c] = list(xy)
         out.append({
             "cloud": "aws", "code": c, "name": label or c,
+            "catalogue": bool(label),
             "city": city,
             # AWS states the city in the region's own name and the country
             # nowhere machine-readable, so the country comes from the city.
@@ -324,12 +327,18 @@ def fetch_gcp():
         pass
     zones = gcp_zones()
     out = []
-    for c in codes:
+    if not zones:
+        print("::warning::Google zone catalogue unavailable")
+    for c in sorted(set(codes) | set(zones)):
         label = geo.get(c, "")
+        # Google Compute locations table lists asia-southeast3 in Bangkok.
+        if c == "asia-southeast3" and not label and zones.get(c):
+            label = "Bangkok, Thailand"
         city, country = split_place(label)
         xy = (city_coord(city) if city else None) or region_map.place(c)
         out.append({
             "cloud": "gcp", "code": c, "name": label or c,
+            "catalogue": bool(zones.get(c)),
             "city": city,
             "country": one_country(country or region_map.country_of(c, city)),
             # Google lists its zones by name, so this is a count of named
@@ -371,6 +380,8 @@ def fetch_azure():
     used.
     """
     detail = azure_detail()
+    if not detail:
+        print("::warning::Azure region catalogue unavailable")
 
     out, seen = [], set()
 
@@ -380,8 +391,12 @@ def fetch_azure():
             return
         seen.add(key)
         xy = city_coord((d or {}).get("city") or "") or region_map.place(label)
+        # Representative city centre only, never a facility location.
+        if d and d["city"] == "Senai" and d["country"] == "Malaysia":
+            xy = (1.60, 103.64)
         out.append({
             "cloud": "azure", "code": code, "name": label,
+            "catalogue": bool(d),
             "city": (d or {}).get("city", ""),
             # Azure publishes whether a region has zones, not how many, so
             # this is a flag and never a count.
@@ -448,12 +463,45 @@ def main():
             print("  %-6s FAILED %s" % (name, str(exc)[:60]))
             got = []
         before = was.get(name) or []
-        if len(got) < len(before) * 0.9:
+        if (not got or len(got) < len(before) * 0.9 or
+                len({r["code"] for r in got}) != len(got) or
+                sum(bool(r.get("p")) for r in got) <
+                .9 * sum(bool(r.get("p")) for r in before)):
+            print("::warning::%s region validation failed, retaining prior snapshot" % name)
             print("  %-6s got %d against %d on disk -- keeping the old list"
                   % (name, len(got), len(before)))
             regions += before
             kept.append(name)
             continue
+        old = {r["code"]: r for r in before}
+        missing = set(old) - {r["code"] for r in got}
+        if missing:
+            print("::warning::%s codes no longer listed: %s" % (name, sorted(missing)))
+        for r in got:
+            code = r["code"]
+            prev = old.get(code)
+            if prev and prev.get("first_seen"):
+                r["first_seen"] = prev["first_seen"]
+            if not prev and before:
+                r["first_seen"] = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+                print("::notice::New region code %s / %s" % (name, code))
+            if prev and any(prev.get(k) != r.get(k) for k in ("az", "az_n", "zones")):
+                print("::notice::Zone data changed for %s / %s" % (name, code))
+            if prev and prev.get("p") and not r.get("p"):
+                print("::warning::Lost coordinates for %s / %s" % (name, code))
+            if re.search(r"announced|coming soon|planned", r["name"], re.I):
+                r["status"] = "Announced"
+            elif re.match(r"^(us-gov-|us-dod-|usgov|usdod|eusc-|cn-)", code, re.I):
+                r["status"] = "Restricted"
+            elif r.get("catalogue") and (r.get("az_n") or r.get("zones") or r["az"] is True):
+                r["status"] = "Operational"
+            elif r.get("catalogue"):
+                r["status"] = "Listed"
+            else:
+                r["status"] = "Unconfirmed"
+        if any(not r["p"] for r in got):
+            print("::warning::%s missing map coordinates: %s" %
+                  (name, ", ".join(r["code"] for r in got if not r["p"])))
         placed = sum(1 for r in got if r["p"])
         print("  %-6s %3d regions, %3d placed, %3d without a known location"
               % (name, len(got), placed, len(got) - placed))
