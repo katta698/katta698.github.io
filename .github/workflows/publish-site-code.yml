@@ -1,0 +1,141 @@
+name: Publish site code
+
+# The article route carries posts/ and diagrams. This one carries the site's
+# own CSS, JS and build scripts, which need the same thing afterwards: blog/
+# regenerated so CSS_VERSION and JS_VERSION are restamped across every built
+# page. Without the restamp a returning reader keeps the cached asset and the
+# change never reaches them.
+#
+# Generated files are refused here exactly as in the article route: they are
+# rebuilt from source, and a hand-edited one would be silently overwritten.
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch holding the code change. Empty = regenerate and restamp what is already on main.
+        required: false
+        type: string
+
+concurrency:
+  group: publish-site-code
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - run: pip install --quiet pyyaml markdown beautifulsoup4
+
+      - name: Take only source files from the branch
+        if: inputs.branch != ''
+        env:
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          set -euo pipefail
+          git fetch origin "$BRANCH"
+          git update-ref refs/sitecode-src FETCH_HEAD
+
+          CHANGED=$(git diff --name-only origin/main...FETCH_HEAD)
+          echo "branch touches:"; printf '  %s\n' $CHANGED
+
+          # Generated output is rebuilt below; accepting a hand-edited copy
+          # would overwrite it and hide the edit.
+          BAD=$(printf '%s\n' $CHANGED | grep -E '^(index\.html|sitemap\.xml|robots\.txt|blog/index\.html|blog/cards\.json|blog/posts\.json|blog/rss\.xml|blog/[^/]+/index\.html)$' || true)
+          if [ -n "$BAD" ]; then
+            echo "::error::generated files cannot be contributed:"; printf '  %s\n' $BAD
+            exit 1
+          fi
+
+          FILES=$(printf '%s\n' $CHANGED \
+            | grep -E '^(blog/assets/[^/]+\.(css|js)|scripts/[^/]+\.py)$' || true)
+          if [ -z "$FILES" ]; then
+            echo "::error::$BRANCH changes no site-code file."
+            exit 1
+          fi
+          git checkout FETCH_HEAD -- $FILES
+          echo "SITECODE_FILES=$(echo $FILES | tr '\n' ' ')" >> "$GITHUB_ENV"
+
+      - name: Regenerate, restamp and push
+        run: |
+          set -euo pipefail
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          build() {
+            python scripts/sync_blog.py
+            python scripts/fix_series_nav.py
+            python scripts/build_sitemap.py
+            python scripts/publication_gate.py
+          }
+
+          build
+          python3 -c "import sys;sys.path.insert(0,'scripts');import sync_blog as s;print('JS_VERSION=%s'%s.JS_VERSION);print('CSS_VERSION=%s'%s.CSS_VERSION)" >> "$GITHUB_ENV"
+
+          git add -A
+          if git diff --cached --quiet; then
+            echo "::error::nothing changed -- is this already on main?"
+            exit 1
+          fi
+          git commit -m "Update site code and restamp assets"
+
+          for attempt in 1 2 3 4 5; do
+            if git push origin HEAD:main; then
+              echo "pushed on attempt ${attempt}"
+              exit 0
+            fi
+            echo "origin moved; rebuilding on top of it (attempt ${attempt})"
+            git fetch origin main
+            git reset --hard origin/main
+            if [ -n "${SITECODE_FILES:-}" ]; then
+              git checkout refs/sitecode-src -- $SITECODE_FILES
+            fi
+            build
+            git add -A
+            git diff --cached --quiet && { echo "already applied"; exit 0; }
+            git commit -m "Update site code and restamp assets"
+          done
+          echo "::error::could not push after 5 attempts"
+          exit 1
+
+      - name: Deploy, which this push cannot trigger itself
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run deploy-pages.yml --repo "$GITHUB_REPOSITORY" -f deploy=true \
+            || echo "::warning::could not dispatch deploy-pages.yml; the 4-hourly cron will catch it"
+
+      - name: Remove the branch now its contents are on main
+        if: success() && inputs.branch != ''
+        env:
+          BRANCH: ${{ inputs.branch }}
+        run: git push origin --delete "$BRANCH" || true
+
+      - name: Verify a live post serves the new stamp
+        run: |
+          set -euo pipefail
+          SLUG=$(python3 -c "import json,io;print(json.load(io.open('blog/cards.json',encoding='utf-8'))[0]['slug'])")
+          echo "checking https://jayanthkatta.com/blog/$SLUG/ for js v=$JS_VERSION"
+          for i in $(seq 1 60); do
+            if curl -sf "https://jayanthkatta.com/blog/$SLUG/" | grep -q "blog\.js?v=$JS_VERSION"; then
+              echo "live: blog.js?v=$JS_VERSION"
+              exit 0
+            fi
+            echo "  not yet ($i/60)"
+            sleep 20
+          done
+          echo "::error::$SLUG still does not serve blog.js?v=$JS_VERSION after 20 minutes."
+          exit 1
