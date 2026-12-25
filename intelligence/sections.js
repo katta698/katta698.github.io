@@ -104,19 +104,62 @@
     });
   });
   reveal();
-  let active, frame;
+  let active, frame, landing, transition;
+  function mark(next) {
+    if (active !== next) {
+      if (active) active.removeAttribute('aria-current');
+      active = next;
+      active.setAttribute('aria-current','location');
+    }
+    if (bar.scrollWidth > bar.clientWidth) {
+      bar.scrollLeft = active.offsetLeft - (bar.clientWidth - active.offsetWidth)/2;
+    }
+  }
+  // Keep the real sections mounted. Native hash scrolling and the global
+  // smooth-anchor listener would otherwise race the transition.
+  bar.addEventListener('click', event => {
+    const item = links.find(({link}) => link.contains(event.target));
+    if (!item) return;
+    event.stopPropagation();
+    if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey ||
+        event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    const {link,target} = item;
+    const root = document.documentElement;
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    transition?.skipTransition();
+    const move = () => {
+      const top = parseFloat(getComputedStyle(bar).top) || 0;
+      const y = scrollY + target.getBoundingClientRect().top - top - bar.offsetHeight - 14;
+      if (location.hash !== link.hash) history.pushState(null,'',link.hash);
+      window.scrollTo({top:y,behavior:'instant'});
+      // Short final sections cannot always reach the top of the viewport.
+      landing = {link, y:scrollY};
+      mark(link);
+    };
+    if (!reduced && document.startViewTransition) {
+      root.classList.add('river-change');
+      const current = transition = document.startViewTransition(move);
+      current.finished.finally(() => {
+        if (current === transition) {
+          root.classList.remove('river-change');
+          transition = null;
+        }
+      });
+    } else {
+      move();
+      if (!reduced) target.animate?.([{opacity:.35},{opacity:1}],{duration:200,easing:'ease-out'});
+    }
+  });
   function update() {
     frame = 0;
+    if (landing && Math.abs(scrollY - landing.y) < 2) return;
+    landing = null;
     const edge = bar.getBoundingClientRect().bottom + 32;
     let next = links[0].link;
     for (const {link,target} of links) if (target.getBoundingClientRect().top <= edge) next = link;
     if (next === active) return;
-    if (active) active.removeAttribute('aria-current');
-    active = next;
-    active.setAttribute('aria-current','location');
-    if (bar.scrollWidth > bar.clientWidth) {
-      bar.scrollLeft = active.offsetLeft - (bar.clientWidth - active.offsetWidth)/2;
-    }
+    mark(next);
   }
   window.addEventListener('scroll', () => { if (!frame) frame = requestAnimationFrame(update); }, {passive:true});
   window.addEventListener('resize',update);
