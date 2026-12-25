@@ -1,0 +1,354 @@
+---
+title: "AWS Architecture Series #154 — The finding you resolved and the finding you created"
+date: '2026-12-25T12:00:00'
+slug: aws-architecture-access-analyzer-findings
+labels: [AWS, "AWS Architecture Series"]
+verified: '2026-12-25'
+problem: "IAM Access Analyzer reports external access against a boundary you chose, and the choice decides every result. IAM Access Analyzer generates an external access finding when a policy on a resource within your zone of trust allows access from outside your zone of trust, and you can choose either your organization or your AWS account as your zone of trust - so the same cross-account grant is a finding under one configuration and invisible under the other. The finding count is shaped by configuration too: you must create an external access analyzer in each Region in which you want to monitor access to your resources, and because an IAM role is a global resource, a finding is displayed in each Region in which IAM Access Analyzer is enabled. And the lifecycle has a step that reads as failure: if the changes you made resulted in external or internal access to the resource, but in a different way, such as with a different principal or for a different permission, IAM Access Analyzer will resolve the original finding and generate a new Active finding - so a remediation that partially worked looks exactly like one that did nothing."
+builds: "A reading of Access Analyzer as a configured boundary rather than a scanner: what the zone of trust includes and why the same policy produces different findings under account and organization scope, why a global resource appears once per Region and what that does to counts, the difference between archiving and resolving a finding, why a fixed policy can produce a fresh active finding that looks like the old one, how error findings behave differently from every other kind, and the timing that governs when any of it updates."
+verified_claims:
+  - claim: "IAM Access Analyzer generates an external access finding when a policy on a resource within your zone of trust allows access from outside your zone of trust."
+    source: https://docs.aws.amazon.com/help-panel/IAM/latest/console/hp_external-access-findings.html
+  - claim: "A zone of trust represents the resources that you consider to be within your control and that you trust to have appropriate access controls in place."
+    source: https://docs.aws.amazon.com/help-panel/IAM/latest/console/hp_analyzers-details-external-uiam.html
+  - claim: "You can choose either your organization or your AWS account as your zone of trust."
+    source: https://docs.aws.amazon.com/help-panel/IAM/latest/console/hp_analyzers-details-external-uiam.html
+  - claim: "To enable an external access analyzer in a Region, you must create an analyzer in that Region. You must create an external access analyzer in each Region in which you want to monitor access to your resources."
+    source: https://docs.aws.amazon.com/help-panel/IAM/latest/console/hp_analyzers-details-external-uiam.html
+  - claim: "You must be signed in to the organization management account to configure analyzers for the organization."
+    source: https://docs.aws.amazon.com/help-panel/IAM/latest/console/hp_analyzers-details-external-uiam.html
+  - claim: "Because an IAM role is a global resource, a finding is displayed in each Region in which IAM Access Analyzer is enabled."
+    source: https://docs.aws.amazon.com/help-panel/IAM/latest/console/hp_external-access-findings.html
+  - claim: "If the analyzer you chose is disabled, no new findings are generated until the analyzer becomes active."
+    source: https://docs.aws.amazon.com/help-panel/IAM/latest/console/hp_external-access-findings.html
+  - claim: "If the access identified in the finding is intended, such as for a workflow process, archive the finding to remove it from the active findings list."
+    source: https://docs.aws.amazon.com/help-panel/IAM/latest/console/hp_external-access-findings.html
+  - claim: "After making a change to resolve a resource finding, such as modifying a policy applied to an IAM role, IAM Access Analyzer will scan the resource again."
+    source: https://docs.aws.amazon.com/IAM/latest/UserGuide/access-analyzer-findings-remediate.html
+  - claim: "If the changes you made resulted in external or internal access to the resource, but in a different way, such as with a different principal or for a different permission, IAM Access Analyzer will resolve the original finding and generate a new Active finding."
+    source: https://docs.aws.amazon.com/IAM/latest/UserGuide/access-analyzer-findings-remediate.html
+  - claim: "If the changes you made resulted in internal errors or access denied errors, all active non-error findings linked to the specific access of the resource are resolved and a new error finding is generated."
+    source: https://docs.aws.amazon.com/IAM/latest/UserGuide/access-analyzer-findings-remediate.html
+  - claim: "If you resolve the issue that prevented IAM Access Analyzer from analyzing the resource, the error finding will be removed completely instead of changing to a resolved finding."
+    source: https://docs.aws.amazon.com/IAM/latest/UserGuide/access-analyzer-findings-remediate.html
+  - claim: "For external access analyzers, it may take up to 30 minutes after a policy is modified for IAM Access Analyzer to analyze the resource again and then update the finding."
+    source: https://docs.aws.amazon.com/IAM/latest/UserGuide/access-analyzer-findings-remediate.html
+  - claim: "IAM Access Analyzer automatically rescans all policies every 24 hours."
+    source: https://docs.aws.amazon.com/IAM/latest/UserGuide/access-analyzer-findings-remediate.html
+  - claim: "Resolved findings are deleted 90 days after the last update to the finding status."
+    source: https://docs.aws.amazon.com/IAM/latest/UserGuide/access-analyzer-findings-remediate.html
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">AWS Architecture Series &middot; #154 &middot; Identity</div>
+  <h1 class="post-title">The finding you resolved and the finding you created</h1>
+  <p class="post-subtitle">Access Analyzer does not report external access. It reports access from outside a boundary you chose &mdash; and the same policy produces a finding, or nothing at all, depending on that choice.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Dec 2026</span>
+    <span>AWS Well-Architected &middot; Security</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      "Access Analyzer is clean" gets said in security reviews as though it were a measurement. It is a
+      measurement against a configured boundary, in a configured set of Regions, with a finding lifecycle that
+      makes a partial fix look like no fix. All three are documented, and none of them appear in the number
+      of active findings.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>The zone of trust decides which findings can exist at all</strong></div>
+      <div class="challenge-body">
+        <p>
+          The trigger is relative, not absolute:
+          <em>&ldquo;IAM Access Analyzer generates an external access finding when a policy on a resource
+          within your zone of trust allows access from outside your zone of trust.&rdquo;</em> And the
+          boundary is a declaration about your own estate:
+          <em>&ldquo;A zone of trust represents the resources that you consider to be within your control and
+          that you trust to have appropriate access controls in place.&rdquo;</em>
+        </p>
+        <p>
+          There are two settings, and they are not refinements of each other:
+          <em>&ldquo;You can choose either your organization or your AWS account as your zone of
+          trust.&rdquo;</em> The consequence is the part worth holding, and it follows from those sentences
+          rather than being quoted from one: a grant from account A to account B inside the same organization
+          is an external access finding under an account-scoped analyzer and is not a finding at all under an
+          organization-scoped one. Nothing about the policy changed. The question the tool was asked changed.
+        </p>
+        <p>
+          Which means "no active findings" is only meaningful alongside the scope that produced it. An
+          organization-scoped analyzer is the right default for most estates and it is also the one that
+          silently accepts every cross-account grant inside the organization &mdash; which is the majority of
+          the sharing a reviewer might actually want to see. Organization scope also carries an access
+          requirement that decides who can even set it up:
+          <em>&ldquo;You must be signed in to the organization management account to configure analyzers for
+          the organization.&rdquo;</em>
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>Coverage is per Region, and one global resource is counted in every one of them</strong></div>
+      <div class="challenge-body">
+        <p>
+          There is no account-wide switch:
+          <em>&ldquo;To enable an external access analyzer in a Region, you must create an analyzer in that
+          Region. You must create an external access analyzer in each Region in which you want to monitor
+          access to your resources.&rdquo;</em> A Region with no analyzer is not a Region with no findings; it
+          is a Region nobody asked about.
+        </p>
+        <p>
+          And in the Regions you did enable, one class of resource is reported repeatedly:
+          <em>&ldquo;Because an IAM role is a global resource, a finding is displayed in each Region in which
+          IAM Access Analyzer is enabled.&rdquo;</em> So a single over-shared role in an estate with analyzers
+          in twelve Regions presents as twelve active findings. Remediating the role clears all twelve; a
+          dashboard counting findings reports a twelve-point improvement for one policy edit.
+        </p>
+        <p>
+          Interpretation rather than quotation, but directly implied: any metric built on the count of active
+          findings is weighted by Region coverage and by how many of the findings concern global resources.
+          Two estates with identical policies and different analyzer footprints produce different numbers, and
+          the larger number can belong to the better-covered estate.
+        </p>
+        <p>
+          One more state worth knowing, because it produces a quiet zero rather than an error:
+          <em>&ldquo;If the analyzer you chose is disabled, no new findings are generated until the analyzer
+          becomes active.&rdquo;</em>
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>Archiving, resolving, and the new finding that looks like the old one</strong></div>
+      <div class="challenge-body">
+        <p>
+          The two ways to clear a finding mean opposite things. Intended access is archived:
+          <em>&ldquo;If the access identified in the finding is intended, such as for a workflow process,
+          archive the finding to remove it from the active findings list.&rdquo;</em> Unintended access is
+          removed, and the status follows:
+          <em>&ldquo;After making a change to resolve a resource finding, such as modifying a policy applied to
+          an IAM role, IAM Access Analyzer will scan the resource again.&rdquo;</em>
+        </p>
+        <p>
+          Here is the behaviour that wastes afternoons:
+          <em>&ldquo;If the changes you made resulted in external or internal access to the resource, but in a
+          different way, such as with a different principal or for a different permission, IAM Access Analyzer
+          will resolve the original finding and generate a new Active finding.&rdquo;</em> A reviewer who
+          narrowed a policy from two principals to one sees an active finding on the same resource afterwards
+          and concludes the change did not apply. It did. The old finding was resolved and a new one was
+          created for the access that remains &mdash; the finding ID is the thing to compare, not the
+          resource name.
+        </p>
+        <p>
+          Breaking a policy produces a third outcome rather than silence:
+          <em>&ldquo;If the changes you made resulted in internal errors or access denied errors, all active
+          non-error findings linked to the specific access of the resource are resolved and a new error
+          finding is generated.&rdquo;</em> So a malformed remediation can turn a real finding into a resolved
+          one plus an error, which on an active-findings dashboard reads as progress.
+        </p>
+        <p>
+          Error findings also leave differently from everything else:
+          <em>&ldquo;If you resolve the issue that prevented IAM Access Analyzer from analyzing the resource,
+          the error finding will be removed completely instead of changing to a resolved finding.&rdquo;</em>
+          There is no resolved record of an error finding to audit later.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <img src="/blog/assets/diagrams/arch-154-access-analyzer-findings.svg" alt="Diagram: how IAM Access Analyzer external access findings depend on the zone of trust you chose, the Regions you enabled, and a finding lifecycle in which a partial remediation produces a new finding. IAM Access Analyzer generates an external access finding when a policy on a resource within your zone of trust allows access from outside your zone of trust. A zone of trust represents the resources that you consider to be within your control and that you trust to have appropriate access controls in place, and you can choose either your organization or your AWS account as your zone of trust, which means the same cross-account grant inside one organization is a finding under account scope and not a finding at all under organization scope. You must be signed in to the organization management account to configure analyzers for the organization. On coverage, to enable an external access analyzer in a Region you must create an analyzer in that Region, and you must create an external access analyzer in each Region in which you want to monitor access to your resources, so a Region without an analyzer is simply unexamined. Because an IAM role is a global resource, a finding is displayed in each Region in which IAM Access Analyzer is enabled, so one over-shared role appears once per enabled Region and any metric built on the count of active findings is weighted by Region coverage. If the analyzer you chose is disabled, no new findings are generated until the analyzer becomes active, which produces a quiet zero rather than an error. On the lifecycle, intended access should be archived because if the access identified in the finding is intended, such as for a workflow process, you archive the finding to remove it from the active findings list, while unintended access is removed and after making a change to resolve a resource finding IAM Access Analyzer will scan the resource again. The behaviour that misleads is this: if the changes you made resulted in external or internal access to the resource but in a different way, such as with a different principal or for a different permission, IAM Access Analyzer will resolve the original finding and generate a new Active finding, so a partial remediation looks identical to no remediation unless you compare finding identifiers rather than resource names. If the changes you made resulted in internal errors or access denied errors, all active non-error findings linked to the specific access of the resource are resolved and a new error finding is generated, so a malformed fix can read as progress on an active-findings dashboard. Error findings leave differently, because if you resolve the issue that prevented IAM Access Analyzer from analyzing the resource, the error finding will be removed completely instead of changing to a resolved finding. On timing, for external access analyzers it may take up to 30 minutes after a policy is modified for IAM Access Analyzer to analyze the resource again and then update the finding, IAM Access Analyzer automatically rescans all policies every 24 hours, and resolved findings are deleted 90 days after the last update to the finding status.">
+
+    <p>
+      Timing governs every conclusion above, and it is slower than a remediation session:
+      <em>&ldquo;For external access analyzers, it may take up to 30 minutes after a policy is modified for
+      IAM Access Analyzer to analyze the resource again and then update the finding.&rdquo;</em> with a floor
+      underneath it &mdash;
+      <em>&ldquo;IAM Access Analyzer automatically rescans all policies every 24 hours.&rdquo;</em> Checking
+      the console immediately after a policy change tells you nothing either way.
+    </p>
+    <p>
+      And the audit trail expires:
+      <em>&ldquo;Resolved findings are deleted 90 days after the last update to the finding status.&rdquo;</em>
+      If you need evidence that a particular exposure existed and was closed, 90 days is how long the service
+      keeps it for you.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+
+    <h3>A configured boundary is the only coherent definition of external</h3>
+    <p>
+      "External" has no absolute meaning in a multi-account estate: a sibling account is outside the account
+      and inside the organization, and both readings are legitimate depending on what you are assuring. Making
+      the zone of trust an explicit choice forces the question to be answered once, visibly, rather than
+      assumed differently by every reader of the dashboard.
+    </p>
+
+    <h3>Resolving and re-raising is more honest than mutating a finding</h3>
+    <p>
+      It would be friendlier to update the original finding in place when access narrows. It would also
+      destroy the record: the original exposure and the remaining one are different facts with different
+      scopes, and an auditor needs both. Closing one and opening another keeps each exposure individually
+      dated, at the cost of looking like nothing happened.
+    </p>
+
+    <h3>Deleting error findings outright is the right call for a non-finding</h3>
+    <p>
+      An error finding says the analyzer could not evaluate a resource &mdash; it is an absence of
+      information, not a discovered exposure. Keeping a resolved record of one would imply something was found
+      and fixed. Removing it entirely is consistent, and worth knowing before you build a report that expects
+      every finding to end in a resolved state.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+
+    <h3>What each configuration choice changes</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Choice</th><th>Effect on findings</th><th>What it hides</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Zone of trust: account</td>
+            <td>Cross-account grants inside the organization are findings</td>
+            <td>Nothing within the account</td>
+          </tr>
+          <tr>
+            <td>Zone of trust: organization</td>
+            <td>Only access from outside the organization is a finding</td>
+            <td>Every cross-account grant between member accounts</td>
+          </tr>
+          <tr>
+            <td>Analyzer in some Regions only</td>
+            <td>Findings exist only where an analyzer does</td>
+            <td>Resource policies in every other Region</td>
+          </tr>
+          <tr>
+            <td>Analyzer disabled</td>
+            <td>No new findings until it is active again</td>
+            <td>Everything that changed meanwhile, with no error</td>
+          </tr>
+          <tr>
+            <td>Archiving a finding</td>
+            <td>Removed from active, access unchanged</td>
+            <td>The access itself, which still exists</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Reporting "no active findings"</td>
+            <td>Report the zone of trust and Region coverage with it</td>
+            <td>The number is meaningless without the boundary that produced it</td>
+          </tr>
+          <tr>
+            <td>Tracking remediation progress by finding count</td>
+            <td>Compare finding IDs, not counts</td>
+            <td>One role clears once per Region; a partial fix opens a new finding</td>
+          </tr>
+          <tr>
+            <td>Verifying a policy change worked</td>
+            <td>Wait, then check whether the ID changed</td>
+            <td>Up to 30 minutes for external analyzers; a new ID means partial success</td>
+          </tr>
+          <tr>
+            <td>Seeing an active finding after remediating</td>
+            <td>Check whether it is a new finding for remaining access</td>
+            <td>The original is resolved and a new active finding is generated</td>
+          </tr>
+          <tr>
+            <td>Seeing findings drop with an error appearing</td>
+            <td>Treat it as a regression, not progress</td>
+            <td>Errors resolve the non-error findings for that access</td>
+          </tr>
+          <tr>
+            <td>Needing evidence of past exposures</td>
+            <td>Export before 90 days</td>
+            <td>Resolved findings are deleted 90 days after their last status update</td>
+          </tr>
+          <tr>
+            <td>Wanting intra-organization sharing visibility</td>
+            <td>Use an account-scoped analyzer as well</td>
+            <td>An organization zone of trust will never report it</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running</h3>
+    <ul>
+      <li>
+        Which Regions have an external access analyzer, against which Regions actually hold resources &mdash;
+        the gap is unexamined, not clean.
+      </li>
+      <li>
+        The zone of trust on every analyzer, recorded next to any report that quotes a finding count.
+      </li>
+      <li>
+        Archived findings with no stated justification, since archiving removes the alert and not the access.
+      </li>
+      <li>
+        Any analyzer in a disabled state, which stops new findings without raising one.
+      </li>
+      <li>
+        Resolved findings approaching 90 days, if you need the record for an audit cycle longer than that.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Access Analyzer is a good tool with an easily misread output. Everything in this post is in the
+      documentation, stated plainly, and almost none of it is visible on the screen where the findings are
+      counted: not the zone of trust that defined "external", not the Region coverage that bounded the search,
+      and not the distinction between a finding that was archived and one that was fixed.
+    </p>
+    <p>
+      The pattern is the same one this series keeps finding. A capability states its scope precisely in
+      documentation and presents a scope-free number in the console, and the number is what ends up in the
+      report.
+    </p>
+    <p>
+      The finding I would act on is the resolve-and-recreate behaviour, because it is the one that causes
+      people to undo good work. If an active finding appears on a resource you just remediated, the default
+      assumption should be that your change landed and narrowed the exposure &mdash; not that it failed.
+      Compare the finding ID before touching the policy again.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Data &mdash; DynamoDB conditional writes and transactions: what a condition expression costs when it fails, why a transaction can be rejected for a conflict you cannot see, and the idempotency guarantee that applies to the request rather than to the write.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/access-analyzer-findings-remediate.html" target="_blank" rel="noopener">Resolve IAM Access Analyzer findings &#8212; that a finding is generated when a policy inside the zone of trust allows access from outside it, that the resource is rescanned after a change, the resolve-and-recreate behaviour when access remains in a different form, the error-finding outcome when a change causes internal or access denied errors, that error findings are removed rather than resolved, the up-to-30-minute external analyzer delay, the 24-hour automatic rescan, and the 90-day deletion of resolved findings</a></li>
+      <li><a href="https://docs.aws.amazon.com/help-panel/IAM/latest/console/hp_analyzers-details-external-uiam.html" target="_blank" rel="noopener">Analyzer details &#8212; the definition of a zone of trust, the choice between your organization and your AWS account, the requirement to create an analyzer in each Region you want monitored, and that organization analyzers must be configured from the management account</a></li>
+      <li><a href="https://docs.aws.amazon.com/help-panel/IAM/latest/console/hp_external-access-findings.html" target="_blank" rel="noopener">External access findings &#8212; that an IAM role is a global resource so its finding appears in every Region where IAM Access Analyzer is enabled, that a disabled analyzer generates no new findings until it is active, and the guidance to archive intended access and remove unintended access</a></li>
+    </ul>
+  </div>
+
+</div>
