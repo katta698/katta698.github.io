@@ -96,6 +96,7 @@
       hero.append(canvas,video);
       hero.style.setProperty('background-image','none','important');
     }
+    document.documentElement.classList.remove("scene-loading");
     sync();
   }
   function tick() {
@@ -123,7 +124,7 @@
   document.addEventListener('visibilitychange',sync);
   window.addEventListener('pageshow',sync);
   motion.addEventListener('change',sync);
-  const render=()=>drawCard().catch(()=>{}); // Leave the original art when offline.
+  const render=()=>drawCard().catch(()=>document.documentElement.classList.remove("scene-loading")); // Leave the original art when offline.
   new MutationObserver(render).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
   render();
 })();
