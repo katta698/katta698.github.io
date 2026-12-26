@@ -65,7 +65,9 @@
     const data=layer.data;
     for(let i=0;i<data.length;i+=4){
       const x=(i/4)%420, y=Math.floor(i/1680);
-      const paper=(y<234 && x<267 && !(x>251 && y<153)) ||
+      // Include the narrow gaps beneath the beard and the laptop hinge.
+      const paper=(y>=153 && y<201 && x<280) || (y>=232 && y<251 && x<178) ||
+        (y<234 && x<267 && !(x>251 && y<153)) ||
         (x<149 && y>230) || (x>341 && y<204) || (x>383 && y<246);
       let alpha=1;
       if(paper || y<120 || (x>300 && y<205)){
