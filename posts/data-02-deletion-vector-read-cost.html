@@ -1,0 +1,376 @@
+---
+title: 'Cheap Writes, Billed Later: What Deletion Vectors Cost a Reader'
+date: '2026-12-25T14:00:00'
+labels:
+- Databricks
+- Delta Lake
+- Databases & Ops
+slug: data-02-deletion-vector-read-cost
+verified: '2026-12-25'
+verified_claims:
+verified_claims:
+  - claim: "Deletion vectors record which row positions in a data file are no longer part of the table."
+    source: https://docs.databricks.com/aws/en/delta/deletion-vectors
+  - claim: "REORG TABLE ... APPLY (PURGE) rewrites files without their soft-deleted rows."
+    source: https://docs.databricks.com/aws/en/sql/language-manual/delta-reorg-table
+  - claim: "DESCRIBE HISTORY reports operationMetrics per table version."
+    source: https://docs.databricks.com/aws/en/delta/history
+  - claim: "A full-scan read of the table with one live deletion vector reported read_bytes 20062665 over 4615120 rows from 2 files."
+    observation: "Observed 2026-12-24: system.query.history, run tag f1d6df68, mean of three measured reads."
+    source: https://raw.githubusercontent.com/katta698/DataPlatform/480282bfe2623574b6e489cd16bd997f64c02ddb/labs/02-deletion-vector-reads/results/read-metrics.json
+  - claim: "The same read after REORG APPLY (PURGE) reported read_bytes 19150620 over the same 4615120 rows from 2 files."
+    observation: "Observed 2026-12-24: system.query.history, same run, same query."
+    source: https://raw.githubusercontent.com/katta698/DataPlatform/480282bfe2623574b6e489cd16bd997f64c02ddb/labs/02-deletion-vector-reads/results/read-metrics.json
+  - claim: "execution_duration_ms was 284, 257 and 266 with deletion vectors live, and 262, 260 and 253 after purge."
+    observation: "Observed 2026-12-24: execution_duration_ms from system.query.history."
+    source: https://raw.githubusercontent.com/katta698/DataPlatform/480282bfe2623574b6e489cd16bd997f64c02ddb/labs/02-deletion-vector-reads/results/read-metrics.json
+---
+
+<div id="jk-post">
+
+<div class="post-header">
+  <div class="post-eyebrow">Databases &amp; Ops &middot; Databricks</div>
+  <div class="post-title">Cheap Writes, Billed Later: What Deletion Vectors Cost a Reader</div>
+  <div class="post-subtitle">Lab 01 made a correction job 70 times cheaper to write. This one measures who pays for that, and finds the bill is 4.8%.</div>
+  <div class="post-meta">
+    <span>2026-12-25T14:00:00</span>
+    <span>Databricks Free Edition &middot; Delta Lake &middot; Unity Catalog</span>
+    <span>4.8% more bytes read</span>
+  </div>
+</div>
+
+  <div class="toc">
+    <h3>&#128203; In This Post</h3>
+    <ol>
+      <li><a href="#overview">Lab Overview</a></li>
+      <li><a href="#services">Services and Concepts</a></li>
+      <li><a href="#architecture">Architecture and Workflow</a></li>
+      <li><a href="#prerequisites">Prerequisites</a></li>
+      <li><a href="#implementation">Implementation</a></li>
+      <li><a href="#validation">Validation and Evidence</a></li>
+      <li><a href="#security-cost">Security and Cost</a></li>
+      <li><a href="#troubleshooting">Troubleshooting and Lessons</a></li>
+      <li><a href="#cleanup">Cleanup and Key Takeaways</a></li>
+    </ol>
+  </div>
+
+  <div class="section" id="lab-facts">
+    <table><tbody>
+      <tr><td><strong>Difficulty</strong></td><td>Intermediate</td></tr>
+      <tr><td><strong>Time</strong></td><td>About 2 hours including teardown</td></tr>
+      <tr><td><strong>Measured cost</strong></td><td>$0.00 &mdash; Free Edition has no billing; this is not an estimate of a paid workspace</td></tr>
+      <tr><td><strong>Deployment</strong></td><td>Versioned SQL via the Databricks Statement Execution API</td></tr>
+      <tr><td><strong>Full lab guide</strong></td><td><a href="https://github.com/katta698/DataPlatform/tree/480282bfe2623574b6e489cd16bd997f64c02ddb/labs/02-deletion-vector-reads">GitHub &mdash; prerequisites, SQL, validation, cleanup</a></td></tr>
+    </tbody></table>
+  </div>
+
+  <div class="section" id="overview">
+    <h2>Lab Overview</h2>
+<p>The previous lab ended with an unpaid debt. Turning on deletion vectors made a
+nightly correction job write 0.8 MB instead of 57 MB, because Delta stopped
+rewriting whole files to change a few rows. It marked the old rows dead in a
+bitmap and appended the new ones.</p>
+<p>The dead rows do not leave. They sit in the data file until something compacts
+them, and until then every single query reads them and throws them away. That
+is the other half of the trade, and lab 01 said in as many words that it had
+not measured it.</p>
+<p><strong>The question here is narrow: does a table carrying live deletion vectors
+cost more to query, and by how much?</strong> Not an opinion about the trade-off — a
+number, from the same engine, on the same data, with everything else held
+still.</p>
+<p>The answer turned out to be small. Getting an answer I could trust took three
+attempts, and the two failures are more instructive than the result.</p>
+  </div>
+
+  <div class="section" id="services">
+    <h2>Services and Concepts</h2>
+<table>
+<thead>
+<tr>
+<th>Service</th>
+<th>Purpose here</th>
+<th>What it is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Delta Lake</td>
+<td>The table under test, and the log that says what each write did</td>
+<td>An open table format: Parquet data files plus a transaction log that makes them behave like a database table</td>
+</tr>
+<tr>
+<td>Deletion vectors</td>
+<td>The property being measured</td>
+<td>A bitmap stored beside a data file listing which row positions are dead, so a change does not require rewriting the file</td>
+</tr>
+<tr>
+<td><code>REORG ... APPLY (PURGE)</code></td>
+<td>Forces the cleanup this lab needs</td>
+<td>Rewrites files without their dead rows and drops the bitmaps</td>
+</tr>
+<tr>
+<td>Predictive optimization</td>
+<td>Ran the cleanup unprompted, twice</td>
+<td>Databricks deciding on its own schedule that a table needs compacting</td>
+</tr>
+<tr>
+<td><code>system.query.history</code></td>
+<td>Where every number here comes from</td>
+<td>A system table recording bytes read, files read and execution time per statement</td>
+</tr>
+<tr>
+<td>Serverless SQL Warehouse</td>
+<td>Ran all of it</td>
+<td>Managed compute that starts on demand and stops itself</td>
+</tr>
+</tbody>
+</table>
+<p>A deletion vector is not an annotation on a row and it does not hold new
+values. It is a list of positions: <em>in this file, rows 12, 4,981 and 220,840
+are no longer part of the table</em>. An update is therefore a delete plus an
+insert — the bitmap marks the old version dead, and a small new file carries
+the new version.</p>
+<p>That makes the write cheap and gives the reader two jobs instead of one: read
+the original file, skip the dead positions, then read the new file as well.
+The cost of those extra jobs is what this lab measures.</p>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture and Workflow</h2>
+<ol>
+<li><strong>Build a clean table</strong> — 5,000,000 orders from the bronze table, deletion
+   vectors enabled. Lab 01's tables cannot be reused; Databricks had already
+   compacted theirs.</li>
+<li><strong>Read it three times</strong> and record what each read did.</li>
+<li><strong>Apply one nightly correction batch</strong> with <code>MERGE</code>. This creates the
+   deletion vector.</li>
+<li><strong>Read it three more times, immediately.</strong> This is the state that stops
+   existing if you wait.</li>
+<li><strong>Force the cleanup</strong> with <code>REORG ... APPLY (PURGE)</code>, confirm no deletion
+   vectors remain, and read three more times.</li>
+</ol>
+<p>Each state runs a warm-up read that is discarded. Without it the first read of
+a state pays compile and cold-cache costs that have nothing to do with
+deletion vectors — enough, in the first attempt, to make the baseline look
+slower than the state it was the baseline for.</p>
+  </div>
+
+  <div class="section" id="prerequisites">
+    <h2>Prerequisites</h2>
+<ul>
+<li><strong>Databricks Free Edition</strong>, a serverless SQL warehouse, and the
+  <code>workspace.lab</code> schema built in lab 01.</li>
+<li><strong><code>bronze_orders</code> and <code>bronze_changes</code></strong> from lab 01, still loaded.</li>
+<li><strong>Python 3.11</strong> and a personal access token in the environment.</li>
+<li><strong>A real Chrome with a debugging port</strong> for the screenshot, because Free
+  Edition signs in through Google and Google refuses an automated browser.</li>
+</ul>
+  </div>
+
+  <div class="section" id="implementation">
+    <h2>Implementation</h2>
+<p>The whole experiment is one harness that runs the three states back to back,
+because waiting between them loses the middle one.</p>
+<pre><code class="language-python">measure(wid, &quot;s1&quot;)                      # baseline
+dbx.execute(MERGE, wid)                 # creates the deletion vector
+measure(wid, &quot;s2&quot;)                      # live, measured immediately
+dbx.execute(&quot;REORG TABLE %s APPLY (PURGE)&quot; % TABLE, wid)
+measure(wid, &quot;s3&quot;)                      # after cleanup
+</code></pre>
+<p>The read itself is deliberately dull — a full aggregate that has to touch
+every surviving row:</p>
+<pre><code class="language-sql">SELECT COUNT(*) AS orders, ROUND(SUM(amount), 2) AS revenue
+FROM workspace.lab.dvread_orders
+WHERE status &lt;&gt; 'CANCELLED' AND order_id &gt; -17
+</code></pre>
+<p>That trailing predicate is the interesting part. It is always true and it
+exists only to defeat the result cache. Two earlier versions did not work, and
+why they failed is in Troubleshooting.</p>
+<p>Metrics come from the platform, not from timing the client:</p>
+<pre><code class="language-sql">SELECT read_files, read_bytes, read_rows, execution_duration_ms
+FROM system.query.history
+WHERE statement_text LIKE '%dvread-f1d6df68%'
+</code></pre>
+  </div>
+
+  <div class="section" id="validation">
+    <h2>Validation and Evidence</h2>
+<figure><img src="https://raw.githubusercontent.com/katta698/DataPlatform/main/labs/02-deletion-vector-reads/docs/blog/diagrams/01-read-cost.svg" alt="Bytes and execution time for the same read with deletion vectors live and after purge" loading="lazy"><figcaption>The two states compared. The pre-correction read is a footnote rather than a column, because the MERGE added rows and it is no longer the same question.</figcaption></figure>
+<table>
+<thead>
+<tr>
+<th>Test</th>
+<th>Expected</th>
+<th>Actual</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>T1 — Table built with deletion vectors on</td>
+<td>property set, 5,000,000 rows</td>
+<td>5,000,000 rows, <code>delta.enableDeletionVectors = true</code></td>
+<td>Pass</td>
+</tr>
+<tr>
+<td>T2 — MERGE creates a deletion vector</td>
+<td>at least one live</td>
+<td>1 live after the merge</td>
+<td>Pass</td>
+</tr>
+<tr>
+<td>T3 — Bytes read, deletion vectors live</td>
+<td>more than after cleanup</td>
+<td>20,062,665</td>
+<td>Pass</td>
+</tr>
+<tr>
+<td>T4 — Bytes read, after purge</td>
+<td>lower</td>
+<td>19,150,620</td>
+<td>Pass</td>
+</tr>
+<tr>
+<td>T5 — Execution time, live vs purged</td>
+<td>measurable, repeatable</td>
+<td>269 ms vs 258 ms, mean of 3</td>
+<td>Pass</td>
+</tr>
+<tr>
+<td>T6 — Each state reads the same rows</td>
+<td>identical row counts</td>
+<td>4,615,120 both</td>
+<td>Pass</td>
+</tr>
+<tr>
+<td>N1 — Reads are not served from cache</td>
+<td>every read reports bytes</td>
+<td>all nine measured reads read 19-20 MB</td>
+<td>Pass</td>
+</tr>
+<tr>
+<td>N2 — The purge actually purged</td>
+<td>zero deletion vectors before S3</td>
+<td>0 live, confirmed before measuring</td>
+<td>Pass</td>
+</tr>
+</tbody>
+</table>
+<h3>The result</h3>
+<p><strong>The result: 912,045 extra bytes, 4.8% more read, 4.1% more time.</strong> Both
+states read the same 4,615,120 rows from the same 2 files. The only difference
+is whether the dead row versions were still in them.</p>
+<p>N1 and N2 are the two tests that failed first, and they are why the result is
+believable now.</p>
+<figure><img src="https://raw.githubusercontent.com/katta698/DataPlatform/main/labs/02-deletion-vector-reads/docs/blog/screenshots/02-delta-history.png" alt="Delta history showing the MERGE, an OPTIMIZE that removed nothing, and the REORG that did" loading="lazy"><figcaption>One table's history across the whole experiment: the MERGE that created the deletion vector (</em><em>1</em><em>), the OPTIMIZE that ran and removed nothing (</em><em>2</em><em>), and the REORG that actually materialised it away (</em><em>3</em><em>). Versions 7 and 8 are Databricks running its own cleanup, hours later, marked <code>Auto</code>.</figcaption></figure>
+<h3>Reading your own</h3>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>What it tells you</th>
+<th>Red flag</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>read_bytes</code></td>
+<td>what the query physically pulled</td>
+<td>rising with no data change</td>
+</tr>
+<tr>
+<td><code>read_rows</code> vs rows returned</td>
+<td>how much was read then discarded</td>
+<td>a wide gap after many updates</td>
+</tr>
+<tr>
+<td><code>numDeletionVectorsRemoved</code> on OPTIMIZE</td>
+<td>whether cleanup did anything</td>
+<td>absent or zero when you expected work</td>
+</tr>
+<tr>
+<td><code>execution_duration_ms</code></td>
+<td>the part you control</td>
+<td>compare like with like, after a warm-up</td>
+</tr>
+</tbody>
+</table>
+  </div>
+
+  <div class="section" id="security-cost">
+    <h2>Security and Cost</h2>
+<p><strong>Measured cost: $0.</strong> Free Edition has no billing and <code>system.billing.usage</code>
+returns zero rows, confirmed in lab 01. Nothing here is an estimate of a paid
+workspace.</p>
+<p>What the result implies about cost elsewhere is modest and worth stating
+carefully. A 4.8% read penalty on a 52 MB table is not a budget line. On a
+table of thousands of files, read by a dashboard every minute, the same
+percentage applied to a much larger base is a different conversation — and
+this lab does not measure that.</p>
+<p>On security: the token lives in an environment variable. Every figure goes
+through a redaction pass that refuses to run without its list. That list
+needed three additions during this lab, which is the weakness in it — see
+Troubleshooting.</p>
+  </div>
+
+  <div class="section" id="troubleshooting">
+    <h2>Troubleshooting and Lessons</h2>
+<p><strong>Problem.</strong> Reads two and three of every state reported 0 bytes read.
+<strong>Root cause.</strong> The result cache. The nonce meant to defeat it was in a SQL
+comment, and comments are normalised away before the cache keys on the text.
+<strong>Resolution.</strong> Move the nonce into the statement.
+<strong>Lesson.</strong> A cache that answers correctly and instantly looks exactly like a
+query that got faster.</p>
+<p><strong>Problem.</strong> Moving the nonce to <code>AND 'abc123' &lt;&gt; 'x'</code> did not help either.
+<strong>Root cause.</strong> A comparison between two constants is folded away at compile
+time, so the plan was identical again.
+<strong>Resolution.</strong> <code>AND order_id &gt; -17</code> — always true, references a column, and
+survives into the plan.
+<strong>Lesson.</strong> To defeat a cache you have to change the plan, not the text.</p>
+<p><strong>Problem.</strong> The "after cleanup" state was identical to the "before" state.
+<strong>Root cause.</strong> <code>OPTIMIZE</code> ran and did nothing. Its <code>operationMetrics</code> came
+back empty: no files removed, no deletion vectors removed. At 52 MB in two
+files it had nothing worth compacting, and it is not obliged to tell you so.
+<strong>Resolution.</strong> <code>REORG TABLE ... APPLY (PURGE)</code>, then verify zero deletion
+vectors remain before measuring.
+<strong>Lesson.</strong> This is the one worth carrying. If you are waiting for <code>OPTIMIZE</code>
+to clear deletion vectors from a reporting table, it may simply decline, and
+it reports success either way.</p>
+<p><strong>Problem.</strong> The redaction pass let an identifier through three times running.
+<strong>Root cause.</strong> The Predictive Optimization service principal appears in
+history rows. Its user id, its GUID username, and then the tail of that GUID
+each got past a list of literal strings.
+<strong>Lesson.</strong> A redactor built from literals only removes what someone already
+knew to list.</p>
+  </div>
+
+  <div class="section" id="cleanup">
+    <h2>Cleanup and Key Takeaways</h2>
+<p>The table built for this lab is dropped; the lab 01 schema stays. There is no
+bill to protect, so the check that matters is that nothing is still running.</p>
+<p>Takeaways:</p>
+<ol>
+<li><strong>The trade is strongly favourable.</strong> 70 times cheaper to write, roughly
+   5% dearer to read, and only until compaction.</li>
+<li><strong><code>OPTIMIZE</code> is not a promise.</strong> It can run, report success, and remove
+   nothing. If deletion vectors must go, <code>REORG ... APPLY (PURGE)</code> is the
+   command that says so.</li>
+<li><strong>Databricks will do the cleanup itself</strong>, marked <code>Auto</code> in the history —
+   on its schedule, not yours.</li>
+<li><strong>Measure reads with a warm-up and repeats.</strong> A single cold read made the
+   baseline look slower than the state it was baselining.</li>
+<li><strong>A benchmark that gets faster may just be cached.</strong> Three of the nine
+   reads in the first attempt never touched storage at all.</li>
+</ol>
+<h3>References</h3>
+<ul>
+<li><a href="https://docs.databricks.com/aws/en/delta/deletion-vectors">Delta Lake: deletion vectors</a></li>
+<li><a href="https://docs.databricks.com/aws/en/sql/language-manual/delta-reorg-table">REORG TABLE</a></li>
+<li><a href="https://docs.databricks.com/aws/en/optimizations/predictive-optimization">Predictive optimization</a></li>
+<li><a href="https://docs.databricks.com/aws/en/admin/system-tables/query-history">Query history system table</a></li>
+<li><a href="https://docs.databricks.com/aws/en/delta/history">Delta Lake table history</a></li>
+<li><a href="https://github.com/katta698/DataPlatform/blob/480282bfe2623574b6e489cd16bd997f64c02ddb/labs/02-deletion-vector-reads/results/read-metrics.json">Measured result: read-metrics.json</a> (<a href="https://raw.githubusercontent.com/katta698/DataPlatform/480282bfe2623574b6e489cd16bd997f64c02ddb/labs/02-deletion-vector-reads/results/read-metrics.json">raw capture</a>)</li>
+</ul>
+  </div>
+
+</div>
