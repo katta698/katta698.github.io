@@ -1,0 +1,443 @@
+---
+title: "Azure Architecture Series #134 — Host Caching, and When It Hurts"
+date: '2026-12-25T09:45:00'
+seo_description: "Host caching is the one storage setting that can corrupt data rather than merely slow things down. It is free read performance on the right disk, an ACID durability risk on a transaction log, unavailable above 4 TiB, and changing it detaches the disk."
+slug: azure-architecture-host-caching
+labels: [Azure, "Azure Architecture Series"]
+verified: '2026-12-25'
+verified_claims:
+  - claim: "High-scale VMs that use premium storage have a multitier caching technology called BlobCache, which uses a combination of the host RAM and local SSD for caching"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "The BlobCache cache is available for Standard HDD, Standard SSD, and Premium SSD managed disks"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "With disk caching enabled, the high-scale VMs can achieve extremely high levels of performance that exceed the underlying disk performance"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "Whether you should enable disk caching on a disk or not depends on the workload pattern that disk is handling"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "The Azure BlobCache uses a combination of the VM host's random-access memory and locally attached SSD, and the temp drive within the VM also uses this local SSD"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "You should configure host-cache as None for write-only and write-heavy disks"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "You should configure host-cache as ReadOnly for read-only and read-write disks"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "You should configure host-cache as ReadWrite only if your application properly handles writing cached data to persistent disks when needed"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "By configuring ReadOnly caching on data disks you can achieve low read latency and get very high read IOPS and throughput, because reads performed from cache on the VM memory and local SSD are faster than reads from the data disk on Azure Blob Storage"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "Storage doesn't count the reads served from the cache toward the disk IOPS and throughput, so your application can achieve higher total IOPS and throughput"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "If you enable ReadOnly host caching on premium storage disks you can get much lower read latency"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "Reads served by the cache aren't included in the disk IOPS and throughput so they aren't subject to disk limits, and cache has its separate IOPS and throughput limit per VM"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "As a cache warms up and serves more of the reads, you can get higher write throughput from the disk"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "If you're using ReadWrite caching you must have a proper way to write the data from cache to persistent disks, and SQL Server handles writing cached data to the persistent storage disks on its own"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "Using ReadWrite cache with an application that doesn't handle persisting the required data can lead to data loss if the VM crashes"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "Currently None is only supported on data disks and isn't supported on OS disks, and if you set None on an OS disk it overrides this setting internally and sets it to ReadOnly"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "Disk caching isn't supported for disks 4 TiB and larger, and if multiple disks are attached to your VM each disk that's smaller than 4 TiB supports caching"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "Disk caching isn't supported for disks 4 TiB and larger, which means P50 and larger"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "A Premium SSD P50 is 4,096 GiB, which is exactly the 4 TiB threshold at which caching support ends"
+    derive: "4096 / 1024"
+    expect: "4"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "For the SQL Server data drive you should use premium P30 and P40 or smaller disks to ensure the availability of cache support"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "Changing the cache setting of an Azure disk detaches and reattaches the target disk, and if it's the operating system disk the VM is restarted"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "You should stop all applications and services that might be affected by the disruption before you change the disk cache setting, and not following those recommendations could lead to data corruption"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "Changing any of the VM cache settings detaches the target disk and then reattaches it after the settings are applied, and you should stop all application workloads and the SQL Server services before you make any changes to your VM's caching policy"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "When you change the cache setting for a disk that hosts SQL Server data, log, or application files you should stop the SQL Server service along with any other related services to avoid data corruption"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "To avoid corruption you should stop the SQL Server service before you change VM disk caching settings"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "By default the BlobCache cache setting is set to ReadWrite for OS disks and ReadOnly for data disks"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "The default cache setting for an OS disk is ReadWrite and the default cache setting for a data disk is ReadOnly"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "By default, cache-capable data disks do not have caching enabled, while cache-capable OS disks have read/write caching enabled"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance
+  - claim: "The default caching policy is Read/write for the OS drive and you shouldn't change the caching level of the OS drive"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "SQL Server depends on sequential log writes reaching stable media immediately on every commit, and enabling the wrong Azure host cache setting on SQL Server drives can break durability guarantees and degrade performance"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "You should set the Azure host cache to None for transaction log disks, because enabling Read-only or Read/Write caching on log disks can risk breaking durability guarantees required for ACID compliance, since the host cache might acknowledge log writes before they reach stable media"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "Caching on a transaction log disk also degrades write performance and reduces the amount of cache available for reads on data drives"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "You should configure the None cache on premium storage disks hosting the log files, because log files have primarily write-heavy operations so they don't benefit from the ReadOnly cache"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "You should not enable caching on transaction log drives, and you should enable Read-only premium caching on data drives to significantly improve read performance without extra cost"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "You should set the Azure host cache to Read-only for data disks, and you should not use Read/Write caching which risks data integrity by buffering writes, while Read-only caching improves read performance without affecting write durability"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "You should configure the ReadOnly cache on Standard HDD, Standard SSD, or Premium SSD managed disks hosting data files, because fast reads from cache lower the SQL Server query time as data pages are retrieved faster from the cache than directly from the data disks"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "Serving reads from cache means there's more throughput available from the data disks, and SQL Server can use this extra throughput toward retrieving more data pages and other operations like backup, restore, batch loads and index rebuilds"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "Remote disk IOPS and throughput plus cached IOPS and throughput contribute to the total possible performance available from the VM, but actual performance varies based on the workload's ability to use the cache, meaning the cache hit ratio"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "You should not use Read/Write caching on any disk that hosts SQL Server data or log files"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "If you can't place tempdb on the ephemeral drive due to capacity reasons you should either resize the VM to get a larger ephemeral drive or place tempdb on a separate data drive with Read-only caching configured"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "The VM cache and ephemeral drive both use the local SSD, so tempdb I/O counts against the cached IOPS and throughput VM limits when hosted on the ephemeral drive"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "VM Cached IOPS Consumed Percentage and VM Cached Bandwidth Consumed Percentage reflect IOPS and throughput from both the ephemeral temp drive and host caching together"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "Azure Monitor doesn't currently offer disk-level metrics for the ephemeral temp drive"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "The max cached and temp storage throughput limit controls the I/O against the local temp drive and the Azure BlobCache only if host caching is enabled"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "You should place tempdb on the local temporary SSD drive for SQL Server workloads unless consumption of local cache is a concern, and if you're using a VM that doesn't have a temporary disk you should place tempdb on its own isolated disk or storage pool with caching set to read-only"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "For all Premium SSDs or Ultra Disks you might be able to disable barriers for file systems on the disk to improve performance when it's known that there are no caches that could lose data"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "If Azure disk caching is set to ReadOnly or None you can disable barriers, but if caching is set to ReadWrite barriers should remain enabled to ensure write durability"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "For ext3 and ext4 you use the barrier=0 mount option to disable barriers and barrier=1 to explicitly enable them, while XFS uses nobarrier and barrier"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "As of version 4.10 of the mainline Linux kernel the design of the XFS file system always ensures durability, so disabling barriers has no effect and the nobarrier option is deprecated"
+    source: https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance
+  - claim: "The max uncached disk IOPS and throughput is the maximum remote storage limit that the VM can handle, and this limit is defined at the VM and isn't a limit of the underlying disk storage"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "The uncached limit applies only to I/O against data drives remotely attached to the VM, not the local I/O against the temp drive or the OS drive"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "For VMs that support premium storage caching the uncached limit is applied before the limit of the underlying disk storage, and not all VMs publish this metric"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "When you enable caching on premium storage, VMs can scale beyond the limitations of the remote storage uncached VM IOPS and throughput limits"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "The IOPS and MBps throughput without caching count against a VM's uncached disk throughput limits, while the maximum cached limits provide another buffer for reads that helps address growth and unexpected peaks"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "You should check the virtual machine documentation to verify that a VM supports both premium storage and premium storage caching"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "Write Accelerator is a disk feature available only for M-Series VMs, and its purpose is to improve the I/O latency of writes against Azure Premium Storage when you need single-digit millisecond latency due to high-volume mission-critical OLTP workloads or data warehouse environments"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "You should use Write Accelerator to improve write latency to the drive hosting the log files, and you should not use Write Accelerator for SQL Server data files"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "Write Accelerator disks share the same IOPS limit as the VM, and attached disks can't exceed the Write Accelerator IOPS limit for a VM"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "If possible you should use Write Accelerator over Ultra Disks for the transaction log disk, and for VMs that don't support Write Accelerator but require low latency to the transaction log you should use Azure Ultra Disks"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "To address capping you can use caching or tune the application so that it requires less throughput"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "An application that needs 12,000 IOPS and 180 MB/s can stripe three P30 disks to deliver 15,000 IOPS and 600-MB/s throughput, which is three times the P30's 5,000 provisioned IOPS"
+    derive: "3 * 5000"
+    expect: "15000"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "An application that needs 12,000 IOPS and 180 MB/s can alternatively use a Standard_M16ms VM and use host caching to utilize local cache over consuming throughput"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "Some disk capping still results in satisfactory performance to users, so you should tune and maintain workloads rather than resize to a larger VM to balance managing cost and performance"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+  - claim: "To optimize storage performance you should plan for the highest uncached IOPS available and use data caching as a performance feature for data reads while avoiding virtual machine and disk capping"
+    source: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">Azure Architecture Series &middot; #134 &middot; Storage</div>
+  <h1 class="post-title">Host Caching, and When It Hurts</h1>
+  <p class="post-subtitle">#133 explained which budget a cached I/O spends from. This is the question it deferred: whether to cache at all. It is the one storage setting in this series that can corrupt data rather than merely slow things down &mdash; free read performance on one disk, an ACID durability risk on another.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Dec 2026</span>
+    <span>Azure Storage &middot; Reliability</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>#133 treated host caching purely as accounting: which of the VM's two budgets an operation spends from, and why a cache miss spends from both. It deliberately left the harder question alone.</p>
+    <p>The mechanism is genuinely attractive. "High-scale VMs that use premium storage have a multitier caching technology called <strong>BlobCache</strong>," which "uses a combination of the host RAM and local SSD," and with it "the high-scale VMs can achieve extremely high levels of performance that exceed the underlying disk performance." On a read-heavy disk the gain is close to free, for a reason #133 established: "Storage doesn't count the reads served from the cache toward the disk IOPS and throughput."</p>
+    <p>So why is it not simply on everywhere? Because unlike every other knob in the storage chapter, this one has a failure mode that is not slowness.</p>
+    <div class="callout red">
+      <p>"Using <strong>ReadWrite</strong> cache with an application that doesn't handle persisting the required data can lead to <strong>data loss</strong>, if the VM crashes."</p>
+      <p>And on a transaction log specifically: caching "can risk breaking durability guarantees required for ACID compliance, because the host cache might acknowledge log writes before they reach stable media."</p>
+    </div>
+    <p>A disk that is too small gives you latency. A cache setting that is wrong gives you a database that reports a commit which did not happen. That is a different category of mistake, and it is why this setting gets its own post.</p>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <figure class="screenshot">
+      <img src="/blog/assets/diagrams/az-134-host-caching.svg" alt="Diagram: host caching in four bands. The first band sets out three settings and where each belongs. None is for write-only and write-heavy disks, with the catch that it applies to data disks only because an OS disk set to None silently becomes ReadOnly. ReadOnly is for read-only and read-write disks and has no catch worth naming, making it the default answer. ReadWrite is only for applications that properly handle writing cached data, and the catch is that it can lead to data loss if the VM crashes. The band notes ReadOnly is nearly free because storage does not count the reads served from the cache toward the disk IOPS and throughput. The second band explains why a transaction log is never cached, quoting that SQL Server depends on sequential log writes reaching stable media immediately on every commit, and highlighting that caching a log disk can risk breaking durability guarantees required for ACID compliance because the host cache might acknowledge log writes before they reach stable media, which is not slower but wrong. It then gives the per-file recommendations: data files read-only so reads get faster while write durability is untouched, transaction log None because it is write-heavy so it gains nothing and risks everything, and the OS disk left at its read/write default because you should not change the caching level of the OS drive. It adds that caching a log disk also reduces the amount of cache available for reads on data drives, taking from the disk that wanted it. The third band lists four constraints that are not about performance. The 4 TiB wall, where disk caching is not supported for disks 4 TiB and larger, meaning P50 and up. The resulting design rule to use premium P30 and P40 or smaller disks to ensure the availability of cache support. That changing the setting is surgery because it detaches and reattaches the target disk and restarts the VM for an OS disk. That you should therefore stop the service first because not doing so could lead to data corruption. And that None is data-disk only, because setting None on an OS disk makes Azure override the setting internally and set it to ReadOnly. The band also highlights that two Microsoft pages state different data-disk defaults, one saying ReadWrite for OS disks and ReadOnly for data disks, another saying cache-capable data disks do not have caching enabled. The fourth band covers one local SSD with two tenants, quoting that the VM cache and ephemeral drive both use the local SSD so tempdb on the D drive and a cached data disk share one budget. It notes tempdb I/O counts against the cached IOPS and throughput VM limits, that post 133's VM Cached metrics reflect both the ephemeral temp drive and host caching together, and that Azure Monitor does not currently offer disk-level metrics for the ephemeral temp drive so the two cannot be split. It adds that on Linux the setting reaches into the filesystem, because with ReadOnly or None you may disable write barriers but with ReadWrite you may not, since barriers should remain enabled to ensure write durability. The diagram closes by noting that where caching is forbidden and latency still matters, M-series VMs have Write Accelerator for the log drive, used to improve write latency to the drive hosting the log files and never for data files, and summarises: ReadOnly on data, None on logs, leave the OS disk alone, and stop the service before touching any of it." />
+      <figcaption>Free read performance on one disk, an ACID durability risk on another.</figcaption>
+    </figure>
+
+    <h3>Three settings, and the documented recommendation for each</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Setting</th><th>"Recommendation for when to use this setting"</th><th>The catch</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>None</strong></td>
+            <td>"For write-only and write-heavy disks"</td>
+            <td>Data disks only &mdash; "If you set <strong>None</strong> on an OS disk, it overrides this setting internally and sets it to <strong>ReadOnly</strong>"</td>
+          </tr>
+          <tr>
+            <td><strong>ReadOnly</strong></td>
+            <td>"For read-only and read-write disks"</td>
+            <td>None worth naming. This is the answer for most data disks</td>
+          </tr>
+          <tr>
+            <td><strong>ReadWrite</strong></td>
+            <td>"Only if your application properly handles writing cached data to persistent disks when needed"</td>
+            <td>"Can lead to data loss, if the VM crashes"</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Note the shape of the ReadOnly recommendation: it covers "read-only <em>and read-write</em> disks." A disk that takes writes still wants ReadOnly caching &mdash; the setting accelerates its reads and leaves its writes alone. ReadWrite is not "the setting for disks that do writes"; it is a specific contract about who flushes the cache, and the documentation names the one application it trusts to hold up that contract: "SQL Server handles writing cached data to the persistent storage disks on its own."</p>
+
+    <h3>Why ReadOnly is close to free</h3>
+    <p>Two reasons, both quoted: "Reads performed from cache, which is on the VM memory and local SSD, are faster than reads from the data disk, which is on Azure Blob Storage," and "Storage doesn't count the reads served from the cache toward the disk IOPS and throughput. For this reason, your application can achieve higher total IOPS and throughput."</p>
+    <p>And a second-order effect worth designing for: taking reads off the disk leaves the disk's provisioned budget for everything else. "Serving reads from cache means there's more throughput available from the data disks. SQL Server can use this extra throughput toward retrieving more data pages and other operations like backup/restore, batch loads, and index rebuilds." The documentation even describes the warm-up: as the cache "serves more and more of the reads from the cache&hellip; you can get higher write throughput from the disk."</p>
+    <p>So on a read-heavy data disk, ReadOnly caching is additive rather than a trade. It is described as improving "read performance without extra cost."</p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Is an Architecture Decision and Not a Default</h2>
+
+    <h3>Because a transaction log must never be cached, and the reason is correctness</h3>
+    <p>This is the sharpest rule in the storage chapter, and it is stated as a property of the database rather than a performance preference.</p>
+    <div class="callout red">
+      <p>"SQL Server depends on sequential log writes reaching stable media immediately on every commit. Enabling the wrong Azure host cache setting on SQL Server drives can break durability guarantees and degrade performance."</p>
+      <p>"Set the Azure host cache to <code>None</code> [for transaction log disks]. Enabling <code>Read-only</code> or <code>Read/Write</code> caching on log disks can risk breaking durability guarantees required for ACID compliance, because the host cache might acknowledge log writes before they reach stable media."</p>
+    </div>
+    <p>Read that second sentence carefully, because it rules out <em>both</em> caching modes, not just ReadWrite. The intuition that ReadOnly is always safe because it only accelerates reads does not survive it: the guidance names Read-only explicitly as a durability risk on a log disk.</p>
+    <p>And caching a log disk is not merely risky, it is actively counterproductive in two further ways. "Caching also degrades write performance and reduces the amount of cache available for reads on data drives" &mdash; so it slows the disk it is applied to and steals capacity from the disk that would have benefited. The other page reaches the same conclusion from the workload side: "Log files have primarily write-heavy operations, so they don't benefit from the <strong>ReadOnly</strong> cache."</p>
+    <p>Three independent reasons, pointing the same way, for the same setting.</p>
+
+    <h3>Because the per-file answers are prescriptive, not advisory</h3>
+    <p>For SQL Server the documentation does not describe a trade-off space; it gives a table.</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Disk</th><th>Setting</th><th>Stated reason</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Data files</strong></td>
+            <td><code>Read-only</code></td>
+            <td>"Improves read performance without affecting write durability." Explicitly: "Don't use <code>Read/Write</code> caching, which risks data integrity by buffering writes"</td>
+          </tr>
+          <tr>
+            <td><strong>Transaction log</strong></td>
+            <td><code>None</code></td>
+            <td>"Either setting risks breaking ACID durability guarantees"</td>
+          </tr>
+          <tr>
+            <td><strong>OS disk</strong></td>
+            <td><code>Read/write</code> (the default)</td>
+            <td>"Don't change the caching level of the OS drive"</td>
+          </tr>
+          <tr>
+            <td><strong><code>tempdb</code></strong></td>
+            <td>Ephemeral <code>D:\</code>, else a data drive with <code>Read-only</code></td>
+            <td>If capacity forces it off the local SSD, "resize the VM to get a larger ephemeral drive or place <code>tempdb</code> on a separate data drive with <code>Read-only</code> caching"</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The summary instruction is unambiguous: "Don't use <code>Read/Write</code> caching on any disk that hosts SQL Server data or log files." Which is a striking thing to find next to the general guidance naming SQL Server as the example of an application that <em>does</em> handle its own cache flushing. The general page says ReadWrite is safe for applications like SQL Server; the SQL Server page says not to use it for SQL Server's own files. The reconciliation is that "safe" and "recommended" are different claims &mdash; SQL Server will not lose your data, and the setting still buys nothing on a log and risks integrity on a data file.</p>
+
+    <h3>Because caching stops existing at 4 TiB, which changes how you size disks</h3>
+    <p>This is a hard capability boundary rather than a recommendation, and it reaches backwards into #131's sizing decision.</p>
+    <div class="callout red">
+      <p>"Disk caching isn't supported for disks 4 TiB and larger. If multiple disks are attached to your VM, each disk that's smaller than 4 TiB supports caching." The SQL guidance adds the tier: "4 TiB and larger (P50 and larger)."</p>
+    </div>
+    <p>A P50 is exactly 4,096 GiB, so the largest cacheable Premium SSD is a P40. And the consequence is stated as a design rule rather than left for the reader to derive: "For the data drive, use premium P30 and P40 or smaller disks to ensure the availability of cache support."</p>
+    <p>That inverts an instinct from #131. There, a bigger Premium SSD was straightforwardly better &mdash; more capacity and more IOPS on the same curve. Here, crossing from P40 to P50 silently removes a performance feature, so the way to get more performance for a read-heavy workload is often <em>more</em> disks rather than bigger ones. The same page says it directly: "prefer a larger number of small disks over a smaller number of large disks for better price-to-performance."</p>
+
+    <h3>Because changing the setting detaches the disk</h3>
+    <p>Host caching is not a runtime tunable, and the consequence of treating it like one is the worst in this post.</p>
+    <div class="callout red">
+      <p>"Changing the cache setting of an Azure disk detaches and reattaches the target disk. If it's the operating system disk, the VM is restarted. Stop all applications and services that might be affected by this disruption before you change the disk cache setting. <strong>Not following those recommendations could lead to data corruption.</strong>"</p>
+    </div>
+    <p>The SQL guidance repeats it twice more, which is unusual emphasis: "stop the SQL Server service along with any other related services to avoid data corruption," and in the pre-deployment checklist, "To avoid corruption, stop the SQL Server service before you change VM disk caching settings."</p>
+    <p>So this belongs in a maintenance window with the service stopped, planned alongside the other create-time-or-outage settings this chapter has accumulated: #131's performance plus, #132's on-demand bursting, and now this. It is also an argument for getting it right in the template, because the cost of correcting it later is an outage rather than an API call.</p>
+
+    <h3>Because the cache and the temp disk are the same physical device</h3>
+    <p>#133 presented the cached budget as a clean second allowance. There is a tenant already living in it.</p>
+    <p>"The Azure BlobCache uses a combination of the VM host's random-access memory and locally attached SSD. The temp drive (<code>D:\</code> drive) within the VM also uses this local SSD." Which produces a direct contention that the SQL guidance spells out: "The VM cache and ephemeral drive both use the local SSD, so keep this in mind when sizing as <code>tempdb</code> I/O counts against the cached IOPS and throughput VM limits when hosted on the ephemeral drive."</p>
+    <p>So the standard recommendation to put <code>tempdb</code> on <code>D:\</code> and the standard recommendation to cache the data disks are drawing on one budget. A <code>tempdb</code>-heavy workload reduces the cache headroom available to the data disks, and vice versa.</p>
+    <p>And the diagnosis is harder than #133 implied, because the metric cannot separate them:</p>
+    <div class="callout">
+      <p>"<code>VM Cached IOPS Consumed Percentage</code> and <code>VM Cached Bandwidth Consumed Percentage</code> reflect IOPS and throughput from both the ephemeral temp drive (<code>D:\</code>) and host caching together."</p>
+      <p>"Azure Monitor doesn't currently offer disk-level metrics for the ephemeral temp drive (<code>D:\</code>)."</p>
+    </div>
+    <p>So a cached budget at 100% is two possible stories &mdash; a hot cache or a hot <code>tempdb</code> &mdash; and there is no metric that distinguishes them. One way to attribute it is to move <code>tempdb</code> and watch what changes.</p>
+
+    <h3>Because on Linux the setting reaches into the file system</h3>
+    <p>A detail that only appears if you read to the end of the performance page, and that matters to anyone tuning a Linux guest.</p>
+    <p>"If Azure disk caching is set to <strong>ReadOnly</strong> or <strong>None</strong>, you can disable barriers. But if caching is set to <strong>ReadWrite</strong>, barriers should remain enabled to ensure write durability."</p>
+    <p>Write barriers are the guest's mechanism for ordering writes to durable media, and the Azure cache setting determines whether disabling them is safe. The mount options are named &mdash; <code>barrier=0</code> for ext3 and ext4, <code>nobarrier</code> for XFS &mdash; with one caveat that will save an argument: "As of version 4.10 of the mainline Linux kernel, the design of the XFS file system always ensures durability. Disabling barriers has no effect and the <strong>nobarrier</strong> option is deprecated."</p>
+    <p>The pairing is the point. A guest tuned with <code>nobarrier</code> for throughput and an Azure disk set to ReadWrite is a combination where two independent layers have each assumed the other guarantees durability.</p>
+
+    <h3>Because the two pages disagree about the default</h3>
+    <p>Worth stating plainly, because it determines whether an audit can trust an assumption.</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Page</th><th>Data disk default</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Azure premium storage: Design for high performance</td><td>"Set to <strong>ReadWrite</strong> for OS disks and <strong>ReadOnly</strong> for data disks," with a table confirming Data disk &rarr; ReadOnly</td></tr>
+          <tr><td>Virtual machine and disk performance</td><td>"By default, cache-capable data disks <strong>do not have caching enabled</strong>"</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Both pages agree the OS disk defaults to read/write. On data disks they do not agree, and nothing in either page reconciles them. The practical consequence is small but real: do not infer a data disk's caching mode from documentation. Read it off the resource, because a design review that assumes ReadOnly on a disk that has none &mdash; or assumes none on a disk that is cached &mdash; will mis-predict which of #133's two budgets the workload is spending from.</p>
+
+    <h3>Because where caching is forbidden, there is a different tool</h3>
+    <p>A transaction log needs low write latency and must not be cached. For one VM family there is a feature built for exactly that gap: "Write Accelerator is a disk feature that's available only for the M-Series VMs. The purpose of Write Accelerator is to improve the I/O latency of writes against Azure Premium Storage when you need single-digit millisecond latency."</p>
+    <p>Its scoping mirrors the caching rules in reverse: "Use Write Accelerator to improve write latency to the drive hosting the log files. <strong>Don't use Write Accelerator for SQL Server data files.</strong>" Read-only caching accelerates data-file reads; Write Accelerator accelerates log-file writes; neither crosses over.</p>
+    <p>It is not free of limits &mdash; "Write Accelerator disks share the same IOPS limit as the VM, and attached disks can't exceed the Write Accelerator IOPS limit for a VM" &mdash; and where it is unavailable the documented fallback is the fast disk type from #131: "If possible, use Write Accelerator over Ultra Disks for the transaction log disk. For VMs that don't support Write Accelerator but require low latency to the transaction log, use Azure Ultra Disks."</p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Design Decisions</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Choose</th><th>Because</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>A read-heavy data disk</td>
+            <td><code>ReadOnly</code></td>
+            <td>Faster reads, and they don't "count&hellip; toward the disk IOPS and throughput" &mdash; additive, not a trade</td>
+          </tr>
+          <tr>
+            <td>A disk that does reads <em>and</em> writes</td>
+            <td>Still <code>ReadOnly</code></td>
+            <td>The recommendation covers "read-only and read-write disks"; reads accelerate, writes are untouched</td>
+          </tr>
+          <tr>
+            <td>A write-only or write-heavy disk</td>
+            <td><code>None</code></td>
+            <td>The documented setting for that pattern &mdash; it "doesn't benefit from the ReadOnly cache"</td>
+          </tr>
+          <tr>
+            <td>A transaction log disk</td>
+            <td><code>None</code>, never anything else</td>
+            <td>Both caching modes "risk breaking durability guarantees required for ACID compliance"</td>
+          </tr>
+          <tr>
+            <td>Any SQL Server data or log file</td>
+            <td>Never <code>Read/Write</code></td>
+            <td>Stated without qualification, and it "risks data integrity by buffering writes"</td>
+          </tr>
+          <tr>
+            <td>The OS disk</td>
+            <td>Leave it</td>
+            <td>"Don't change the caching level of the OS drive"</td>
+          </tr>
+          <tr>
+            <td>Setting <code>None</code> on an OS disk</td>
+            <td>Don't bother</td>
+            <td>Azure "overrides this setting internally and sets it to ReadOnly"</td>
+          </tr>
+          <tr>
+            <td><code>ReadWrite</code> on anything</td>
+            <td>Only with an application that flushes its own cache</td>
+            <td>Otherwise it "can lead to data loss, if the VM crashes"</td>
+          </tr>
+          <tr>
+            <td>Sizing a read-heavy data disk</td>
+            <td>Stay at P40 or below</td>
+            <td>Caching stops at 4 TiB; "use premium P30 and P40 or smaller disks to ensure the availability of cache support"</td>
+          </tr>
+          <tr>
+            <td>Needing more performance from cached disks</td>
+            <td>More disks, not bigger ones</td>
+            <td>Crossing 4 TiB removes caching entirely; "prefer a larger number of small disks"</td>
+          </tr>
+          <tr>
+            <td>Changing a cache setting on a running system</td>
+            <td>Maintenance window, service stopped</td>
+            <td>It "detaches and reattaches the target disk", restarts the VM for an OS disk, and skipping the stop "could lead to data corruption"</td>
+          </tr>
+          <tr>
+            <td>Getting it right the first time</td>
+            <td>Put it in the template</td>
+            <td>Correcting it later costs an outage rather than an API call</td>
+          </tr>
+          <tr>
+            <td>Putting <code>tempdb</code> on <code>D:\</code> and caching the data disks</td>
+            <td>Size for both &mdash; they share one device</td>
+            <td>"The VM cache and ephemeral drive both use the local SSD"</td>
+          </tr>
+          <tr>
+            <td>A cached budget sitting at 100%</td>
+            <td>Move <code>tempdb</code> to attribute it</td>
+            <td>The metric reflects "both the ephemeral temp drive and host caching together", and there is no per-disk metric for <code>D:\</code></td>
+          </tr>
+          <tr>
+            <td><code>tempdb</code> that won't fit on <code>D:\</code></td>
+            <td>Resize the VM, or a data drive with <code>Read-only</code></td>
+            <td>The two documented options, in that order</td>
+          </tr>
+          <tr>
+            <td>Disabling write barriers on Linux</td>
+            <td>Only with <code>ReadOnly</code> or <code>None</code></td>
+            <td>With ReadWrite, "barriers should remain enabled to ensure write durability"</td>
+          </tr>
+          <tr>
+            <td><code>nobarrier</code> on modern XFS</td>
+            <td>Drop it</td>
+            <td>Since kernel 4.10 XFS "always ensures durability"; the option is deprecated and has no effect</td>
+          </tr>
+          <tr>
+            <td>Assuming a data disk's current caching mode</td>
+            <td>Read it off the resource</td>
+            <td>Two Microsoft pages state different data-disk defaults</td>
+          </tr>
+          <tr>
+            <td>A log disk needing single-digit millisecond writes</td>
+            <td>Write Accelerator on M-series, else Ultra Disk</td>
+            <td>The documented order of preference for exactly this case</td>
+          </tr>
+          <tr>
+            <td>Write Accelerator on data files</td>
+            <td>Don't</td>
+            <td>Stated plainly &mdash; it is a log-drive feature</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>Four posts into storage, the settings have sorted themselves into two kinds. #131's disk type, #132's bursting model and #133's VM size are all questions of how much performance you are buying and what it costs. Host caching is the first one where the wrong answer is not expensive but incorrect.</p>
+    <p>That difference shows up in how the documentation talks about it. Disk sizing gets comparison tables and price-performance advice. Caching gets the word <em>corruption</em> three times across two pages, an explicit warning about data loss on VM crash, and a durability argument phrased in terms of ACID rather than throughput. "The host cache might acknowledge log writes before they reach stable media" is not a performance claim at all &mdash; it is a statement that a commit can return before the commit exists.</p>
+    <p>So the practical shape of this decision is narrow and almost mechanical: ReadOnly on data disks, None on logs, leave the OS disk alone, ReadWrite essentially never, stay under 4 TiB if you want any of it, and stop the service before you change any of it. Almost none of that is a judgement call. What is a judgement call is the part the documentation cannot decide for you &mdash; whether your workload is read-heavy enough for the cache to earn its contention with <code>tempdb</code> on the same local SSD, and whether you can tell, given that no metric separates the two.</p>
+    <p>And the reason the free setting is worth the care is the same reason it is attractive: cached reads do not count against the disk's budget. That makes ReadOnly caching the only performance feature in this chapter that is genuinely additive rather than purchased &mdash; which is exactly why it is worth not applying it to the one disk where it quietly breaks a guarantee.</p>
+    <div class="callout">
+      <p><strong>The one-line version.</strong> ReadOnly on data disks because cached reads are free and don't touch the disk budget; None on transaction logs because both caching modes can acknowledge a write before it lands; never ReadWrite on database files; stay at P40 or smaller to keep caching at all; and stop the service before changing any of it, because the change detaches the disk.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official Azure Reference</h2>
+    <ul>
+      <li><a href="https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage" target="_blank" rel="noopener">Storage: Performance Best Practices &amp; Guidelines &mdash; SQL Server on Azure VMs &mdash; the checklist instruction to plan for the highest uncached IOPS available and use data caching as a performance feature for data reads while avoiding VM and disk capping, with host caching read-only for data file disks and none for log file disks, the instruction not to enable read/write caching on disks containing SQL Server data or log files and to always stop the SQL Server service before changing cache settings, the data-drive guidance to use premium P30 and P40 or smaller disks to ensure the availability of cache support, the statement that disk caching isn't supported for disks 4 TiB and larger meaning P50 and larger while each attached disk smaller than 4 TiB supports caching, the cache section explaining that VMs enabled for both premium storage and premium storage caching use two different storage bandwidth limits together, that uncached IOPS and throughput count against the VM's uncached limits while maximum cached limits provide another buffer for reads, that read-only premium caching on data drives significantly improves read performance without extra cost and caching should not be enabled on transaction log drives, and that reads and writes to the Azure BlobCache don't count against the uncached limits, the uncached throughput section defining the max uncached limit as a VM-level rather than disk-level limit applying only to remotely attached data drives and not the temp or OS drive, applied before the underlying disk limit and not published by all VMs, the cached and temp storage section explaining that the Azure BlobCache uses the host's RAM and locally attached SSD which the temp drive also uses, that the max cached and temp limit controls I/O against the local temp drive and the BlobCache only if host caching is enabled, and that enabling caching lets VMs scale beyond the uncached limits, the statement that changing any VM cache setting detaches and reattaches the target disk and that workloads and SQL Server services should be stopped first, the data file caching policies table giving read-only for data disks with the warning against read/write caching risking data integrity by buffering writes, none for transaction log disks because either caching setting risks breaking ACID durability guarantees since the host cache might acknowledge log writes before they reach stable media and caching degrades write performance and reduces cache available for data drive reads, read/write as the unchanged OS disk default, and the tempdb guidance to resize the VM or use a separate data drive with read-only caching with the note that tempdb I/O counts against the cached VM limits when on the ephemeral drive, the caching requirements section restating that SQL Server depends on sequential log writes reaching stable media immediately on every commit and that the wrong host cache setting can break durability guarantees, the temporary disk description as ephemeral and recreated on restart or host move with the instruction not to store database or transaction log files there, the tempdb placement guidance including the no-temp-disk case requiring an isolated disk or storage pool with read-only caching, the disk capping section with the remedies of caching or application tuning and the three worked options for a 12,000 IOPS and 180 MB/s workload including striping three P30 disks for 15,000 IOPS and 600 MB/s and using a Standard_M16ms with host caching, the note that some capping still gives satisfactory performance and tuning may beat resizing, the monitoring note that Azure Monitor offers no disk-level metrics for the ephemeral temp drive and that the VM Cached percentage metrics reflect both the temp drive and host caching together, and the Write Accelerator section covering its M-Series exclusivity, its purpose of improving write latency for single-digit millisecond requirements, the instruction to use it for the log drive and not for data files, the shared VM IOPS limit, the per-SKU disk and IOPS table, and the preference order against Ultra Disks for the transaction log</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/premium-storage-performance" target="_blank" rel="noopener">Azure premium storage: Design for high performance &mdash; the disk caching settings section describing BlobCache as a multitier caching technology combining host RAM and local SSD, available for Standard HDD, Standard SSD and Premium SSD managed disks, with the statement that caching lets high-scale VMs exceed the underlying disk performance, the default cache settings of ReadWrite for OS disks and ReadOnly for data disks with its confirming table, the Warning that disk caching isn't supported for disks 4 TiB and larger while each smaller attached disk supports caching, the warning that changing a cache setting detaches and reattaches the disk and restarts the VM for an OS disk with the instruction to stop affected applications and services first because not doing so could lead to data corruption, the statement that whether to enable caching depends on the workload pattern the disk handles, the three-row recommendation table giving None for write-only and write-heavy disks, ReadOnly for read-only and read-write disks, and ReadWrite only where the application properly handles writing cached data to persistent disks, the ReadOnly section's two reasons covering faster reads from VM memory and local SSD versus Azure Blob Storage and the exclusion of cache-served reads from disk IOPS and throughput, the ReadWrite section naming SQL Server as handling its own persistence and warning that an application that doesn't can lose data if the VM crashes, the statement that None is currently supported only on data disks and is overridden to ReadOnly on an OS disk, the SQL Server worked example configuring ReadOnly on disks hosting data files for faster query times and extra disk throughput for backup, restore, batch loads and index rebuilds and None on disks hosting log files because log files are write-heavy, the latency section stating that ReadOnly host caching gives much lower read latency, the scale limits note that cache-served reads aren't subject to disk limits because the cache has its own per-VM IOPS and throughput limit with the warm-up example yielding higher write throughput, and the Linux optimisation section covering barrier disabling as safe under ReadOnly or None but requiring barriers to remain enabled under ReadWrite for write durability, the per-filesystem mount options for reiserFS, ext3/ext4 and XFS, and the note that XFS always ensures durability as of mainline kernel 4.10 making nobarrier deprecated and ineffective</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/disks-performance" target="_blank" rel="noopener">Virtual machine and disk performance &mdash; cited here for its statement of the data disk caching default, that cache-capable data disks do not have caching enabled while cache-capable OS disks have read/write caching enabled, which differs from the default stated on the premium storage performance page (the rest of this page is covered in #134's predecessor, #133)</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/how-to-enable-write-accelerator" target="_blank" rel="noopener">Enable Write Accelerator &mdash; the full restriction list for the M-series log-drive feature described above (no claims drawn from it)</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/disks-types" target="_blank" rel="noopener">Select a disk type for Azure IaaS VMs &mdash; the P-tier sizes the 4 TiB caching boundary maps onto, covered in #131 (no claims drawn from it here)</a></li>
+    </ul>
+  </div>
+
+</div>
