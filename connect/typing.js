@@ -14,12 +14,15 @@
   const resting = new Image();
   resting.src = '/connect/terraform-rest.webp';
   let visible = true, frame = 0, generation = 0;
-  const figure = new Path2D('M109 158 L196 146 L222 202 L249 210 L263 183 Q266 155 278 144 L268 162 L258 151 L249 148 L242 136 L235 131 L223 132 L213 121 L214 104 L225 94 L237 89 L250 73 L268 71 L287 78 L295 87 L305 119 Q330 109 343 141 Q376 162 381 207 Q404 210 404 253 L410 289 Q408 313 371 314 L308 312 L260 301 L216 305 L149 305 Q130 246 154 238 L136 233 Z');
+  // Only the screen and fingers move. Keep the portrait and its edges stable.
+  const typing = new Path2D('M115 159 L194 151 L218 204 L249 209 L249 246 L175 236 L141 228 Z');
+  let dusk=false;
   function place(source) {
     ctx.save();
-    ctx.translate(-64,757);
+    ctx.translate(-64,765);
     ctx.scale(.82,.82);
-    ctx.clip(figure);
+    if (source === video || source === resting) ctx.clip(typing);
+    if (dusk) ctx.filter='brightness(83%)';
     ctx.drawImage(source,0,0);
     ctx.restore();
   }
@@ -35,6 +38,7 @@
     ctx.drawImage(scene,0,0);
     ctx.save();
     ctx.globalCompositeOperation='destination-out';
+    ctx.filter='blur(24px)'; ctx.fillRect(99,810,112,133);
     ctx.fill(new Path2D('M74 1009 L78 985 L94 938 L106 914 L125 909 L148 872 L154 861 L154 821 L182 810 L208 817 L209 847 L234 879 L255 946 L254 990 L232 1008 Z'));
     ctx.restore();
     // Fade the distant derricks into the mountains, with pale ink at dusk.
@@ -51,15 +55,40 @@
     }
     brush.putImageData(pixels,0,0);
     ctx.drawImage(mist,1,745,158,113);
-    ctx.save();
-    ctx.fillStyle=dark?"#100f0c":"#44362b";
-    ctx.beginPath();ctx.ellipse(159,1007,109,13,0,0,2*Math.PI);ctx.fill();
-    ctx.restore();
-    if(dark){
-      ctx.save();ctx.translate(-64,757);ctx.scale(.82,.82);
-      ctx.strokeStyle='rgba(228,196,148,.55)';ctx.lineWidth=2;ctx.stroke(figure);ctx.restore();
+    dusk=dark;
+    // Separate warm paper from ink only along the outer silhouette.
+    const portrait=document.createElement('canvas');
+    portrait.width=420; portrait.height=340;
+    const ink=portrait.getContext('2d');
+    ink.drawImage(resting,0,0);
+    const layer=ink.getImageData(0,0,420,340);
+    const data=layer.data;
+    for(let i=0;i<data.length;i+=4){
+      const x=(i/4)%420, y=Math.floor(i/1680);
+      const paper=(y<234 && x<267 && !(x>251 && y<153)) ||
+        (x<149 && y>230) || (x>341 && y<204) || (x>383 && y<246);
+      let alpha=1;
+      if(paper || y<120 || (x>300 && y<205)){
+        // Preserve the face, ear and neckline, including the tip of the nose.
+        const skin=y>=113 && y<149 && x>234+(y-130)*.48 && x<301;
+        alpha=Math.min(1,Math.max(0,((skin?182:128)-data[i+2])/42));
+      }
+      if(y<62 || (x<105 && y<255) || (x<205 && y<141) ||
+         (x>303 && y<115) || (x<231 && y<90) || (x>290 && y<83) || (x>367 && y<166) || (x>405 && y<283) || (x<134 && y>250) || (x>315 && y<116+(x-315)*.58) ||
+         (x>384 && y<203) || (x<134 && y>233 && y<265)) alpha=0;
+      if(x>395 && y<248 && x>398+(y-225)*.27)alpha=0;
+      if(y>277){
+        const edge=Math.min(1,(x-134)/(5+Math.min(20,Math.max(0,y-293))),(420-x)/15,(335-y)/28);
+        alpha*=Math.max(0,edge);
+        if(dark){
+          const rock=Math.min(1,(y-277)/22)*Math.min(1,Math.max(0,(data[i+2]-38)/62));
+          if(x<310 || y>305)for(let k=0;k<3;k++)data[i+k]*=1-.84*rock;
+        }
+      }
+      data[i+3]=255*alpha;
     }
-    place(resting);
+    ink.putImageData(layer,0,0);
+    place(portrait);
     if (!canvas.isConnected) {
       video.style.cssText="position:absolute;bottom:8%;right:14%;width:2px;height:2px;opacity:.01;pointer-events:none";
       hero.append(canvas,video);
