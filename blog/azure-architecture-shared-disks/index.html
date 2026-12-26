@@ -1,0 +1,704 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Azure Architecture Series #135 — Shared Disks and Clustered Workloads | Jayanth Katta Blog</title>
+<meta name="description" content="A shared disk attaches one managed disk to several VMs at once, but it adds no performance and brings its own rules: host caching is gone, bursting is gone, Azure Disk Encryption is gone, and maxShares can only change while the disk is detached from every node."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="Shared Disks and Clustered Workloads"/>
+<meta property="og:description" content="A shared disk attaches one managed disk to several VMs at once, but it adds no performance and brings its own rules: host caching is gone, bursting is gone, Azure Disk Encryption is gone, and maxShares can only change while the disk is detached from every node."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/azure-architecture-shared-disks/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="Shared Disks and Clustered Workloads"/>
+<meta name="twitter:description" content="A shared disk attaches one managed disk to several VMs at once, but it adds no performance and brings its own rules: host caching is gone, bursting is gone, Azure Disk Encryption is gone, and maxShares can only change while the disk is detached from every node."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/azure-architecture-shared-disks/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/brand-mark-96.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=7bb683fb"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=9f017c7a" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=9f017c7a">
+<script src="/blog/assets/site-footer.js?v=9f017c7a" data-site-footer defer></script>
+<script type="application/ld+json" id="blog-schema">{"@context":"https://schema.org","@graph":[{"@type":"BlogPosting","headline":"Azure Architecture Series #135 — Shared Disks and Clustered Workloads","url":"https://jayanthkatta.com/blog/azure-architecture-shared-disks/","mainEntityOfPage":"https://jayanthkatta.com/blog/azure-architecture-shared-disks/","datePublished":"2026-12-26","author":{"@type":"Person","name":"Jayanth Katta","url":"https://jayanthkatta.com/"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://jayanthkatta.com/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://jayanthkatta.com/blog/"},{"@type":"ListItem","position":3,"name":"Azure Architecture Series #135 — Shared Disks and Clustered Workloads","item":"https://jayanthkatta.com/blog/azure-architecture-shared-disks/"}]}]}</script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>Azure Architecture Series #135 — Shared Disks and Clustered Workloads…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">Azure</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">Azure Architecture Series</span></div>
+      <h1>Azure Architecture Series #135 — Shared Disks and Clustered Workloads</h1>
+      <p class="post-description"></p>
+      <div class="post-info">
+        <span>Dec 26, 2026</span>
+        <span class="post-info-dot"></span>
+        <span>31 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 26 December 2026.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="azure-architecture-shared-disks" data-topics="Azure,Architecture,Azure Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official Azure Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>Every disk in this series so far has belonged to exactly one VM. That is the normal case and it is what makes a managed disk easy to reason about: one writer, one budget, one lifecycle. It is also the single assumption that a failover cluster cannot work with.</p>
+    <p>A Windows Server Failover Cluster instance, a Pacemaker cluster, an SAP ASCS pair, a Scale-Out File Server &mdash; all of them are built on the premise that the storage stays still and the compute moves. The database lives on a volume; the volume is visible from both nodes; when node one dies, node two mounts what is already there and carries on. Lift that design into Azure with one-VM-per-disk storage and the failover stops being a failover, because the surviving node has nothing to take over.</p>
+    <p>Azure shared disks exist for precisely that case, and the documentation is explicit about the goal: the feature "enables you to deploy new or migrate existing clustered applications to Azure <strong>without modifying your architecture</strong>."</p>
+    <div class="callout">
+      <p>"Azure shared disks is a feature for Azure managed disks that allows you to attach a managed disk to multiple virtual machines (VMs) simultaneously&hellip; Shared disks ensure high availability for clustered applications, as other VMs in the cluster retain full access to the disk if one VM fails."</p>
+    </div>
+    <p>Read quickly, that sounds like a disk that got more capable. It is closer to the opposite. A shared disk is a narrower disk than an unshared one &mdash; it trades a list of named features for one property, and the property is not performance.</p>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <figure class="screenshot">
+      <img src="/blog/assets/diagrams/az-135-shared-disks.svg" alt="Diagram: shared disks in four bands. The first band separates what the feature is from what it is not. It is shared block storage that multiple VMs can access, presented as a LUN on SCSI and a namespace on NVMe. It looks like direct-attached storage or a local drive to the VM, on every node at once. It is not a fully managed file system accessible over SMB or NFS, which is Azure Files instead. The band highlights that Azure enforces nothing on its own, because shared disks require a cluster manager like Windows Server Failover Cluster or Pacemaker that handles cluster node communication and write locking, so with no cluster manager there is no write locking. The second band covers maxShares as the ceiling on node count, set by disk size, with a table. The smallest Premium SSD tiers P1 to P20 and Standard SSD tiers E1 to E20 allow 3 shares. The mid tiers P30, P40 and P50 and E30, E40 and E50 allow 5. The largest tiers P60, P70 and P80 and E60, E70 and E80 allow 10. Ultra Disk and Premium SSD v2 have no size restrictions and allow 1 to 15. The band highlights the planning constraint that the maxShares value can only be set or edited when the disk is detached from all nodes, so growing a two-node cluster to three means taking the disk away from both nodes first, and the ceiling should be sized before the cluster is built. The third band argues that sharing a disk adds no performance, because the IOPS and bandwidth limits for a disk are not affected by the maxShares value, so the ceiling belongs to the disk rather than to each VM. It gives the P30 example of 5000 IOPS whether the disk is shared across 2 VMs or 5 VMs, works out that five nodes averages 1000 IOPS each if the load is even, and notes the limits can be reached from a single VM or divided across two or more VMs. It then notes Ultra and Premium SSD v2 differ because sharing exposes two more performance throttles for a total of four, that the billed figure adds them together giving 10,100 IOPS and 601 megabytes per second whether mounted to two VMs or five, and that Premium SSD bills the other way with an extra charge that increases with each VM the disk is mounted to. The fourth band lists what setting maxShares above 1 takes away: host caching, which is not supported for shared disks and withdraws the free reads of post 134; disk bursting, which is not available for Premium SSDs with maxShares above 1 and removes the credit pool of post 132; write accelerator, which is not supported for shared disks and removes the M-series log fix; Azure Disk Encryption, because only server-side encryption is supported on shared Premium and Standard SSD; the OS disk, because sharing can only be enabled on data disks; and free placement, because with a proximity placement group all virtual machines sharing a disk must be part of the same group. The band highlights zones as the sharpest of these, since Ultra and Premium SSD v2 cannot be shared across availability zones at all, while Premium and Standard SSD can only be shared across availability zones if using zone-redundant storage for managed disks. The diagram closes by noting that the SQL Server guidance asks for nodes in an availability set or availability zones and says to use zone-redundant storage whenever possible, and that of its three named disk types ZRS on Premium SSD is the one the zone rules leave open, summarising that a shared disk is a failover primitive to reach for when a cluster manager needs one, not for speed." />
+      <figcaption>One disk, many VMs, and a list of things you no longer get.</figcaption>
+    </figure>
+
+    <h3>What arrives in the guest, and what does not</h3>
+    <p>A shared disk is block storage and nothing more. "Shared managed disks offer shared block storage that multiple VMs can access," exposed "as a logical unit number (LUN) to VMs that use SCSI and as a namespace to VMs that use NVMe." In the guest, "the disk appears as direct-attached storage (DAS) or a local drive to the VM" &mdash; the same as any other data disk, except that it is doing so on several VMs at once.</p>
+    <p>What does not arrive is any notion of coordination. The sentence to read twice is the one that limits the whole feature:</p>
+    <div class="callout red">
+      <p>"Shared disks require a cluster manager, like Windows Server Failover Cluster (WSFC), or Pacemaker, that handles cluster node communication and <strong>write locking</strong>."</p>
+      <p>And, so nobody mistakes it for a file share: "Shared managed disks don't natively offer a fully managed file system that can be accessed using SMB/NFS."</p>
+    </div>
+    <p>So a shared disk is a primitive that something else has to drive. Two VMs with the same raw block device and no cluster manager between them is not a cluster; it is two machines independently writing to the same blocks. The platform supplies the reservation commands. It does not supply the judgement about when to issue them.</p>
+
+    <h3>How two nodes avoid writing over each other</h3>
+    <p>The coordination mechanism is the standard storage-industry one, and Azure now exposes it over both controller interfaces. "VMs that use a SCSI disk controller coordinate access by using SCSI Persistent Reservations (SCSI PR). VMs that use an NVMe disk controller coordinate access by using NVMe reservations." The capability the two share is the one that matters: "Both protocols let a clustered application register each node, reserve disk access, and move the reservation to another node during failover."</p>
+    <p>The documented two-node failover reads as a sequence of six steps, and it is worth following because it shows where the enforcement actually lives:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Step</th><th>What happens</th><th>Who does it</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>1</td><td>"The clustered application running on both Azure VM1 and VM2 registers its intent to read or write to the disk"</td><td>Application</td></tr>
+          <tr><td>2</td><td>"The application instance on VM1 then takes exclusive reservation to write to the disk"</td><td>Application</td></tr>
+          <tr><td>3</td><td>"This reservation is enforced on your Azure disk and the database can now exclusively write to the disk"</td><td><strong>Platform</strong></td></tr>
+          <tr><td>4</td><td>"If the application instance on VM1 goes down, the instance on VM2 can now initiate a database failover and take-over of the disk"</td><td>Application</td></tr>
+          <tr><td>5</td><td>"This reservation is now enforced on the Azure disk and the disk will no longer accept writes from VM1"</td><td><strong>Platform</strong></td></tr>
+          <tr><td>6</td><td>"The clustered application can complete the database failover and serve requests from VM2"</td><td>Application</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Four of the six steps are the application's. The platform's contribution is enforcement: once a reservation exists, the disk itself refuses the writes that conflict with it. That is the part you cannot build yourself and the part you are actually buying.</p>
+    <p>On NVMe the vocabulary changes and the shape does not. "NVMe uses namespaces instead of SCSI LUNs and uses the Reservation Register, Reservation Acquire, Reservation Release, and Reservation Report commands to manage registrations and reservations," and failover is a preemption rather than a polite handover: "VM2 uses the Reservation Acquire command with the preempt action to replace VM1's reservation."</p>
+
+    <h3>The second pattern: many readers, one writer</h3>
+    <p>Failover is the obvious use. The documentation describes a second one that is easy to miss and architecturally quite different &mdash; a read fan-out, given as "multiple nodes reading data from the disk for running parallel processes, such as training of machine learning models." There, "the application instance on VM1 takes an exclusive reservation to write to the disk while opening up reads to the disk from other VMs," so that "all nodes in the cluster can now read from the disk. Only one node writes back results to the disk, on behalf of all nodes in the cluster."</p>
+    <p>This matters later, when the throttles come up, because it is the pattern the read-only throttles were built for. It is also the one case where sharing is not purely about availability.</p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <h3>Because <code>maxShares</code> is a ceiling you can only change with the cluster down</h3>
+    <p>Sharing is enabled by one property. "To deploy a managed disk with the shared disk feature enabled, set the <code>maxShares</code> property to a value greater than 1," where that value "represents the maximum number of nodes that can simultaneously share the disk." The sizing rule is as plain as it looks: "if you plan to set up a 2-node failover cluster, you would set <code>maxShares=2</code>."</p>
+    <p>It is a ceiling rather than a fixed membership, which is the useful part: "The maximum value is an upper bound. Nodes can join or leave the cluster (mount or unmount the disk) as long as the number of nodes is lower than the specified <code>maxShares</code> value." Nodes coming and going is free. Raising the ceiling is not.</p>
+    <div class="callout red">
+      <p>"The <code>maxShares</code> value can only be set or edited when the disk is <strong>detached from all nodes</strong>."</p>
+      <p>Which means growing a running two-node cluster to three nodes starts with taking the disk away from both of the nodes that currently have it &mdash; and the guidance adds a detail that is easy to lose in the outage: "Before detaching a disk, record the LUN ID for when you reattach it."</p>
+    </div>
+    <p>This is the same shape as #134's caching change, which "detaches and reattaches the target disk," but with a worse blast radius. There, one VM lost one disk. Here, the whole cluster loses its shared volume at once, which is to say the cluster stops being a cluster for the duration. So <code>maxShares</code> is a capacity-planning decision made before the cluster exists, and the cheap insurance is to set it at the largest node count you can imagine wanting rather than at the node count you are building. The ceiling costs nothing to leave unused; the documentation is clear that the limits "aren't affected by the <code>maxShares</code> value."</p>
+    <p>Disabling it is the same operation in reverse: "To disable sharing, set <code>maxShares</code> to 1" &mdash; still with the disk detached from everything.</p>
+
+    <h3>Because the ceiling is set by the disk tier, not by you</h3>
+    <p>"Different disk sizes may have a different <code>maxShares</code> limit, which you can't exceed when setting the <code>maxShares</code> value." For Premium SSD and Standard SSD this produces a three-step ladder, and the two SKU families step at exactly the same places:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Premium SSD sizes</th><th>Standard SSD sizes</th><th><code>maxShares</code> limit</th><th>What that supports</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>"P1,P2,P3,P4,P6,P10,P15,P20"</td><td>"E1,E2,E3,E4,E6,E10,E15,E20"</td><td>3</td><td>A two-node cluster with one spare slot</td></tr>
+          <tr><td>"P30, P40, P50"</td><td>"E30, E40, E50"</td><td>5</td><td>Most production failover clusters</td></tr>
+          <tr><td>"P60, P70, P80"</td><td>"E60, E70, E80"</td><td>10</td><td>Scale-out readers</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Ultra Disk and Premium SSD v2 do not have a ladder at all. For both, "the minimum <code>maxShares</code> value is 1, while the maximum <code>maxShares</code> value is 15," and &mdash; the part that decouples two decisions that are otherwise coupled &mdash; "there are no size restrictions&hellip; any size&hellip; can use any value for <code>maxShares</code>, up to and including the maximum value."</p>
+    <p>That is a real difference and it lands squarely on #131's disk-type choice. On Premium SSD, wanting a six-node cluster forces you to a P60 or larger whether or not you want 8 TiB of capacity. On Premium SSD v2 the node count and the capacity are independent, which is the same independence #131 identified as that tier's defining property, showing up in a place #131 never looked.</p>
+
+    <h3>Because sharing a disk does not share out any more performance</h3>
+    <p>This is the misreading worth naming, because the word "shared" invites it. Attaching a disk to five VMs does not give you five disks' worth of I/O. It gives you one disk's worth of I/O, visible from five places.</p>
+    <div class="callout red">
+      <p>"The IOPS and bandwidth limits for a disk aren't affected by the <code>maxShares</code> value. For example, the max IOPS of a P15 disk is 1100 whether <code>maxShares</code> = 1 or <code>maxShares</code> &gt; 1."</p>
+      <p>Stated again for Standard SSD, with the same structure: "the max IOPS of a E15 disk is 500 whether <code>maxShares</code> = 1 or <code>maxShares</code> &gt; 1."</p>
+    </div>
+    <p>And once more at the larger end: "With Premium SSD, the disk IOPS and throughput is fixed, for example, IOPS of a P30 is 5000. This value remains whether the disk is shared across 2 VMs or 5 VMs." Three statements of the same fact on one page is the documentation flagging a known misconception.</p>
+    <p>What the page does <em>not</em> promise is any particular division of that fixed budget. "The disk limits can be reached from a single VM or divided across two or more VMs." So a five-node P30 cluster has 5,000 IOPS to go round, which averages 1,000 IOPS a node, and nothing in the platform makes it average anything. One busy node can take the lot.</p>
+    <p>Put that beside #133 and the budgets stack rather than replace each other. A shared disk's own limit applies to the disk; each node's VM-level uncached limit still applies to that node. A P30 at 5,000 IOPS shared across five small VMs whose uncached ceiling is 3,200 IOPS each is limited by the disk; the same disk shared across two large VMs is still limited by the disk. The shared disk adds a third ceiling above the two #133 described, and the effective throughput is whichever is lowest.</p>
+
+    <h3>Because Ultra and Premium SSD v2 answer this with two extra throttles</h3>
+    <p>The fixed-budget problem is exactly what the two provisioned tiers were built to avoid, so sharing changes them more deeply. "Normally, Ultra Disks and Premium SSD v2 has two performance throttles that determine its total IOPS/MB/s. However, when configured as a shared disk, two more performance throttles are exposed, for a total of four."</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Throttle</th><th>What it governs</th><th>Floor</th><th>Ceiling</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>diskIOPSReadWrite</code></td><td>"The total number of IOPS allowed across all VMs mounting the shared disk with write access"</td><td>"baseline minimum IOPS of 100, for disks 100 GiB and smaller", then "increases by 1 per GiB"</td><td>"300 * GiB, up to a maximum of 400,000"</td></tr>
+          <tr><td><code>diskMBpsReadWrite</code></td><td>Write-side throughput across the same set of VMs</td><td>"4 KiB per second per IOPS", so 101 IOPS gives a floor of 1 MB/s</td><td>"256 KiB per second per IOPS, up to a maximum of 10,000 MB/s"</td></tr>
+          <tr><td><code>diskIOPSReadOnly</code></td><td>"The total number of IOPS allowed across all VMs mounting the shared disk as <code>ReadOnly</code>"</td><td>100, and "the baseline doesn't increase with disk size"</td><td>"300 * GiB, up to a maximum of 400,000"</td></tr>
+          <tr><td><code>diskMBpsReadOnly</code></td><td>Read-side throughput for the same VMs</td><td>1 MB/s, and "the baseline doesn't increase with IOPS"</td><td>"256 KiB per second per IOPS, up to a maximum of 10,000 MB/s"</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The two asymmetries in that table are the design. The read/write floors scale with the disk &mdash; a 1,024 GiB disk cannot be provisioned below 1,024 write IOPS &mdash; while the read-only floors stay at 100 IOPS and 1 MB/s no matter how large the disk gets. So a cluster that does not use read-only mounts pays almost nothing for having the capability, and one that does can provision the read side independently. The write ceiling on a 1,024 GiB disk works out at 300 &times; 1,024 = 307,200 IOPS, comfortably under the 400,000 cap, so on disks of that size the formula binds rather than the cap.</p>
+    <p>The documentation then maps three cluster shapes onto those throttles, and they are a useful way to recognise your own:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Cluster shape</th><th>Which throttles are used</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Two nodes, Cluster Shared Volumes</td><td>"both VMs have simultaneous write-access to the disk, which results in the <code>ReadWrite</code> throttle being split across the two VMs and the <code>ReadOnly</code> throttle not being used"</td></tr>
+          <tr><td>Two nodes, no CSV</td><td>"only one VM has write-access&hellip; the <code>ReadWrite</code> throttle being used exclusively for the primary VM and the <code>ReadOnly</code> throttle only being used by the secondary"</td></tr>
+          <tr><td>Four-node Linux, "a single writer and three scale-out readers"</td><td>The <code>ReadWrite</code> throttle to the primary, the <code>ReadOnly</code> throttle split across the other three</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Reading those three in order makes the model clear: Azure does not know which shape you built, so it provisions two independent pools and lets the reservation pattern decide which one each node draws from. That is a genuinely different accounting model from the Premium SSD case above, where there is one pool and no accounting at all.</p>
+
+    <h3>Because the two pricing models point in opposite directions</h3>
+    <p>Sharing changes the bill, and it changes it differently per tier. On Premium SSD, mounting costs money: "in addition to cost of the disk's tier, there's an extra charge that increases with each VM the SSD is mounted to." On the provisioned tiers, mounting is free and provisioning is what costs: "Both shared Ultra Disks and shared Premium SSD v2 disks don't have an extra charge for each VM that they're mounted to. They're billed on the total IOPS and MB/s that the disk is configured for."</p>
+    <p>"Total" there means the four throttles added up &mdash; "total provisioned IOPS (<code>diskIOPSReadWrite</code> + <code>diskIOPSReadOnly</code>) and total provisioned throughput in MB/s (<code>diskMBpsReadWrite</code> + <code>diskMBpsReadOnly</code>)" &mdash; and the worked example makes the arithmetic concrete:</p>
+    <div class="callout">
+      <p>"a shared Ultra Disk with the following configuration (<code>diskSizeGB</code>: 1024, <code>diskIOPSReadWrite</code>: 10000, <code>diskMBpsReadWrite</code>: 600, <code>diskIOPSReadOnly</code>: 100, <code>diskMBpsReadOnly</code>: 1) is charged with 1024 GiB, <strong>10100 IOPS</strong>, and <strong>601 MB/s</strong> regardless of whether it's mounted to two VMs or five VMs."</p>
+      <p>10,000 + 100 = 10,100 and 600 + 1 = 601. The read-only throttles are at their floors in that example, and they still appear on the bill.</p>
+    </div>
+    <p>So the cost curves cross as the node count rises. A two-node Premium SSD cluster pays one extra mount charge; a ten-node one pays nine, for a disk whose IOPS did not change. An Ultra Disk cluster pays the same whether it has two nodes or fifteen. Below some node count Premium SSD is cheaper and above it Ultra is &mdash; where the crossover sits depends on regional prices this post does not quote, but the <em>shape</em> of the two curves is documented and it is flat against sloped.</p>
+
+    <h3>Because a shared disk gives up three features this series just recommended</h3>
+    <p>This is the part that makes shared disks an architecture decision rather than a checkbox. Four of the general limitations apply regardless of tier, and two of those contradict advice from earlier posts in this chapter.</p>
+    <div class="callout red">
+      <p>"Host caching isn't supported for shared disks."</p>
+      <p>"Write accelerator isn't supported for shared disks."</p>
+      <p>And for Premium SSD specifically: "Disk bursting isn't available for Premium SSDs with <code>maxShares&gt;1</code>."</p>
+    </div>
+    <p>Taken with the posts they overturn, the picture is stark:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Feature</th><th>What the earlier post concluded</th><th>What a shared disk does to it</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Host caching</td><td>#134: ReadOnly caching on data disks is the closest thing to free performance in the chapter, because cached reads do not count against the disk's budget</td><td>Unavailable. Not merely discouraged &mdash; "isn't supported"</td></tr>
+          <tr><td>Disk bursting</td><td>#132: the credit pool is what makes a small Premium SSD survive a spiky workload</td><td>Unavailable on Premium SSD above <code>maxShares</code> 1</td></tr>
+          <tr><td>Write accelerator</td><td>#134: the M-series answer for a transaction log that the documentation says must not be cached</td><td>Unavailable</td></tr>
+          <tr><td>Azure Disk Encryption</td><td>&mdash;</td><td>"Only server-side encryption is supported, Azure Disk Encryption isn't currently supported" on shared Premium and Standard SSD</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>That third row is the uncomfortable one. #134 arrived at a specific recommendation for a SQL Server transaction log: do not cache it, and on M-series use Write Accelerator to get the latency back. A clustered SQL Server on a shared disk can do neither. The log disk gets no cache, no accelerator, and whatever the uncached path gives it. If low commit latency is a hard requirement for a clustered instance, that pushes you towards Ultra Disk or Premium SSD v2 for their provisioned latency rather than towards a feature &mdash; which is a different answer from the one a single-instance VM would get, for the same workload.</p>
+
+    <h3>Because the placement rules narrow where the nodes can live</h3>
+    <p>Two more limitations constrain the compute layer rather than the disk. For Premium SSD and Standard SSD, "when using proximity placement groups (PPG), all virtual machines sharing a disk must be part of the same PPG" &mdash; a tightening of #129's PPG model, where membership was a latency optimisation you opted into. Here, if a PPG is in play at all, every node has to be in it.</p>
+    <p>And the fault-domain guarantee a cluster architect would assume is explicitly not given: "when using Availability sets or Virtual Machine Scale Sets with Azure shared disks, storage fault domain alignment with virtual machine fault domain isn't enforced for the shared data disk." The VMs are spread across fault domains. The shared disk's placement is not aligned with that spread.</p>
+    <p>Scale sets get a related caveat worth knowing before designing around them: shared disks "can be attached to individual Virtual Machine Scale Sets but can't be defined in the Virtual Machine Scale Set models or automatically deployed." So it is an attach-after-the-fact operation, not something the scale set template brings up with the instance.</p>
+
+    <h3>Because zones are where the tiers genuinely disagree</h3>
+    <p>This is the constraint most likely to change a design, and it splits the four supported tiers into two camps. For Ultra Disk and Premium SSD v2 the limitation is flat: a shared disk of either type "can't be shared across availability zones." For Premium SSD and Standard SSD it is conditional: such a disk "can only be shared across availability zones if using Zone-redundant storage for managed disks."</p>
+    <p>Now put that against the SQL Server failover-cluster guidance, which asks for "two or more prepared Azure Windows virtual machines in an availability set, or availability zones," says "use zone-redundant storage (ZRS) whenever possible," and names its supported storage as "Premium SSD, Premium SSD v2, and Ultra Disk."</p>
+    <div class="callout">
+      <p>Those three statements only compose one way. Of the three disk types the SQL guidance names, two carry a flat prohibition on cross-zone sharing; the third permits it on the stated condition. So a zone-redundant FCI built on shared disks lands on <strong>ZRS Premium SSD</strong> &mdash; which is also the tier that loses caching and bursting.</p>
+      <p>The availability-set option remains open to all three, and that is the trade: zone redundancy and provisioned performance are, for a shared-disk cluster, choices you make instead of each other.</p>
+    </div>
+    <p>It is worth being precise about what that is and is not. The limitation lists are statements about sharing, not about the disk types in general &mdash; an unshared Ultra Disk's zone story is a separate question, and #131 covered the tiers on their own terms. This is specifically about what happens once <code>maxShares</code> exceeds 1.</p>
+
+    <h3>Because the cluster build has its own prerequisites</h3>
+    <p>The storage is the easy half. On the SQL Server side, the shared disk is set up "to align with the number of cluster nodes," attached through the portal to each node in turn, and then &mdash; a step that catches people &mdash; "after you attach the shared disk to all the VMs, initialize the disks on <strong>all</strong> of the VMs that you want to use as nodes in the cluster."</p>
+    <p>Two further details are worth carrying into a design review:</p>
+    <ul>
+      <li><strong>Quorum comes from the disk.</strong> "Since the disk witness is the most resilient quorum option, and the FCI solution uses Azure shared disks, configure a disk witness as the quorum solution." A shared-disk cluster already has the resource a disk witness needs.</li>
+      <li><strong>Cluster validation skips storage.</strong> The documented procedure is to "select all tests <em>except</em> <strong>Storage</strong>" &mdash; so the one thing the validation wizard will not tell you is whether your shared disk works. Test the failover itself instead: "move the core cluster resource to every node of the cluster, and then move it back to the primary node."</li>
+      <li><strong>Connectivity is a networking decision, not a storage one.</strong> "If you deployed your SQL Server VMs to a single subnet, configure an additional component to route traffic to your FCI" &mdash; either a load balancer or a distributed network name. The documented way out is to design around it: putting the VMs "in multiple subnets within the same Azure virtual network" will "eliminate the need for an Azure Load Balancer or distributed network name (DNN)."</li>
+    </ul>
+    <p>And one hard limitation that belongs in the requirements conversation rather than the build: "MSDTC isn't supported on Windows Server 2016 and earlier."</p>
+
+    <h3>Because backup works differently too</h3>
+    <p>Protection does not disappear but it changes product. For shared Premium and Standard SSD, "Azure Backup is available through Azure Disk Backup" and "Azure Site Recovery is supported in certain scenarios." Both are qualified statements rather than blanket support, and the second is qualified by a support matrix this post does not reproduce. The design-time point is the same as the encryption one: a shared disk's data-protection story has to be checked against its own documentation rather than assumed from the unshared case.</p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Recommendation</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Whether to use a shared disk at all</td>
+            <td>Only when a cluster manager needs one. Never for performance or for file sharing</td>
+            <td>"Shared disks require a cluster manager&hellip; that handles cluster node communication and write locking," and they "don't natively offer a fully managed file system that can be accessed using SMB/NFS"</td>
+          </tr>
+          <tr>
+            <td>Shared disk versus Azure Files for a shared volume</td>
+            <td>Shared disk for raw block storage a cluster arbitrates; Azure Files for anything that wants a filesystem over SMB or NFS</td>
+            <td>The documentation draws exactly this line, and a shared disk with no cluster manager has no write locking at all</td>
+          </tr>
+          <tr>
+            <td><code>maxShares</code> value</td>
+            <td>Set it to the largest node count you can foresee, not the one you are building</td>
+            <td>"The maxShares value can only be set or edited when the disk is detached from all nodes," and "the IOPS and bandwidth limits for a disk aren't affected by the maxShares value" &mdash; so headroom is free and raising it later is an outage</td>
+          </tr>
+          <tr>
+            <td>Disk tier for a 2&ndash;3 node cluster</td>
+            <td>Premium SSD is sufficient on the node-count axis from P1 upward</td>
+            <td>"P1,P2,P3,P4,P6,P10,P15,P20" already allow 3, so the ladder does not force a size at this scale</td>
+          </tr>
+          <tr>
+            <td>Disk tier for a 6+ node cluster</td>
+            <td>Premium SSD v2 or Ultra Disk, unless you want the capacity a P60 brings anyway</td>
+            <td>On Premium SSD, 6 nodes means "P60, P70, P80". On the provisioned tiers, "there are no size restrictions&hellip; any size&hellip; can use any value for maxShares" up to 15</td>
+          </tr>
+          <tr>
+            <td>Sizing the I/O budget</td>
+            <td>Size the disk for the whole cluster's aggregate I/O, then check each node against its own VM limit</td>
+            <td>"The disk limits can be reached from a single VM or divided across two or more VMs," and #133's VM-level uncached ceiling still applies per node on top</td>
+          </tr>
+          <tr>
+            <td>Throttle configuration on Ultra or v2</td>
+            <td>Provision <code>ReadWrite</code> for the writer and leave the <code>ReadOnly</code> throttles at their floors unless you actually mount nodes read-only</td>
+            <td>The read-only floors are 100 IOPS and 1 MB/s and "the baseline doesn't increase with disk size", but they are still billed: "10100 IOPS, and 601 MB/s"</td>
+          </tr>
+          <tr>
+            <td>Cost model to assume</td>
+            <td>Premium SSD for small clusters, provisioned tiers for wide ones</td>
+            <td>Premium SSD has "an extra charge that increases with each VM the SSD is mounted to"; Ultra and v2 "don't have an extra charge for each VM"</td>
+          </tr>
+          <tr>
+            <td>Host caching on a clustered data disk</td>
+            <td>Do not plan for it. Recompute #134's sizing without it</td>
+            <td>"Host caching isn't supported for shared disks" &mdash; the free-read assumption #134 built on does not hold here</td>
+          </tr>
+          <tr>
+            <td>Low-latency clustered transaction log</td>
+            <td>Buy the latency in the tier (Ultra, Premium SSD v2), not in a feature</td>
+            <td>Neither host caching nor Write Accelerator is available on a shared disk, which removes both of #134's answers</td>
+          </tr>
+          <tr>
+            <td>Bursting for a spiky clustered workload</td>
+            <td>Provision for the peak rather than relying on credits</td>
+            <td>"Disk bursting isn't available for Premium SSDs with maxShares&gt;1"</td>
+          </tr>
+          <tr>
+            <td>Encryption</td>
+            <td>Plan on server-side encryption, including customer-managed keys. Do not design around ADE</td>
+            <td>"Only server-side encryption is supported, Azure Disk Encryption isn't currently supported"</td>
+          </tr>
+          <tr>
+            <td>Zone-redundant clustered storage</td>
+            <td>ZRS Premium SSD, or accept an availability set instead of zones</td>
+            <td>Ultra and v2 "can't be shared across availability zones"; Premium and Standard SSD "can only be shared across availability zones if using Zone-redundant storage"</td>
+          </tr>
+          <tr>
+            <td>Node placement</td>
+            <td>Decide the PPG question before creating the disk</td>
+            <td>"All virtual machines sharing a disk must be part of the same PPG", and fault-domain alignment "isn't enforced for the shared data disk"</td>
+          </tr>
+          <tr>
+            <td>OS disk</td>
+            <td>Never a candidate</td>
+            <td>Sharing "can only be enabled on data disks, not OS disks"</td>
+          </tr>
+          <tr>
+            <td>FCI quorum</td>
+            <td>Disk witness</td>
+            <td>"Since the disk witness is the most resilient quorum option, and the FCI solution uses Azure shared disks, configure a disk witness as the quorum solution"</td>
+          </tr>
+          <tr>
+            <td>FCI connectivity</td>
+            <td>Multiple subnets in one VNet where you can choose</td>
+            <td>It will "eliminate the need for an Azure Load Balancer or distributed network name (DNN)"</td>
+          </tr>
+          <tr>
+            <td>Validating the build</td>
+            <td>Test a real failover on every node. Do not rely on cluster validation</td>
+            <td>The documented procedure is to "select all tests <em>except</em> Storage", so validation does not exercise the shared disk</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The commands, for the record</h3>
+    <p>Creation is one flag on an otherwise ordinary disk:</p>
+    <pre><code>az disk create -g myResourceGroup -n mySharedDisk --size-gb 1024 \
+  -l westcentralus --sku Premium_LRS --max-shares 2</code></pre>
+    <p>The PowerShell equivalent uses <code>New-AzDiskConfig -Location 'WestCentralUS' -DiskSizeGB 1024 -AccountType Premium_LRS -CreateOption Empty -MaxSharesCount 2</code>, and the ARM equivalent is a <code>maxShares</code> property under <code>properties</code>. Changing the value later is <code>az disk update --name mySharedDisk --max-shares 5 --resource-group myResourceGroup</code> &mdash; which succeeds only with the disk detached from every node. The tooling floor is "version 6.0.0 or newer of the Azure PowerShell module."</p>
+    <p>From inside the guest, the arbitration surface is the SCSI PR command set: <code>PR_REGISTER_KEY</code>, <code>PR_REGISTER_AND_IGNORE</code>, <code>PR_GET_CONFIGURATION</code>, <code>PR_RESERVE</code>, <code>PR_PREEMPT_RESERVATION</code>, <code>PR_CLEAR_RESERVATION</code> and <code>PR_RELEASE_RESERVATION</code>, with a reservation type from a list that runs from <code>PR_WRITE_EXCLUSIVE</code> through <code>PR_EXCLUSIVE_ACCESS_ALL_REGISTRANTS</code>. On Linux these are reachable through "utilities such as <code>fence_scsi</code> and <code>sg_persist</code>." You will rarely issue them yourself &mdash; the cluster manager does &mdash; but knowing the vocabulary is what makes a Pacemaker fencing configuration readable.</p>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>Five posts into storage, this is the first feature whose value is not measured in IOPS. #131 chose a tier, #132 bought headroom with credits, #133 found the ceiling above the disk, #134 took free reads where they were safe. All four were performance questions. A shared disk answers a different one: can the storage stay still while the compute moves.</p>
+    <p>What makes it worth a post rather than a paragraph is that it answers that question by giving things up. The limitation lists are not footnotes &mdash; they remove host caching, write accelerator, bursting on Premium SSD, Azure Disk Encryption, OS-disk eligibility, free node placement under a PPG, and, for two of the four tiers, cross-zone sharing entirely. Three of those were recommendations in the two posts immediately before this one. A design that carried #134's caching advice straight into a clustered SQL Server would be building on a feature that is not there.</p>
+    <p>The other thing to carry away is the performance misreading, because the word invites it and the documentation states the correction three times on one page. Sharing a disk across five VMs does not produce five disks. It produces one disk that five VMs can see, with one fixed budget that "can be reached from a single VM" &mdash; so the capacity planning for a clustered volume is the same arithmetic as for a single-instance one, done against the whole cluster's load rather than one node's.</p>
+    <p>Where that leaves the decision is narrow and clear. Reach for a shared disk when a cluster manager requires shared block storage and you want to bring an existing clustered design to Azure unaltered, which is the case Microsoft built it for. Reach for Azure Files when what you actually wanted was a filesystem. And having reached for it, re-derive the storage design from scratch rather than inheriting one &mdash; because the features this chapter spent four posts recommending are, in this one configuration, simply not on the menu.</p>
+    <div class="callout">
+      <p><strong>The one-line version.</strong> A shared disk attaches one managed disk to up to 15 VMs so a cluster manager can fail over without moving storage; it adds no IOPS, it costs per-mount on Premium SSD and per-provisioned-throttle on Ultra and v2, and it removes host caching, write accelerator, bursting, Azure Disk Encryption and &mdash; on Ultra and Premium SSD v2 &mdash; the ability to span zones at all. Set <code>maxShares</code> generously on day one, because raising it later means detaching the disk from every node.</p>
+    </div>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official Azure Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official Azure Reference</h2>
+    <ul>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/disks-shared" target="_blank" rel="noopener">Share an Azure managed disk across VMs &mdash; the conceptual page for the feature, carrying the definition of shared disks as attaching a managed disk to multiple VMs simultaneously to deploy or migrate clustered applications without modifying your architecture, the statement that other VMs retain full access if one VM fails, the requirement for a cluster manager like WSFC or Pacemaker to handle cluster node communication and write locking, the explicit statement that shared managed disks do not natively offer a fully managed file system accessible over SMB or NFS, the how-it-works section describing shared block storage exposed as a SCSI LUN or an NVMe namespace and appearing as direct-attached storage or a local drive to the VM, the complete general limitation list covering the four supported disk types, the scale-set attach-but-not-model restriction, and the unavailability of write accelerator and host caching for shared disks, the per-type limitation lists for Ultra Disk and Premium SSD v2 including the flat prohibition on sharing across availability zones and for Premium SSD and Standard SSD including data-disk-only enablement, host caching unavailability with maxShares above 1, disk bursting unavailability on Premium SSD with maxShares above 1, the absence of storage fault domain alignment with VM fault domains under availability sets and scale sets, the requirement that all VMs sharing a disk belong to the same proximity placement group, basic-disk-only support on some WSFC versions, qualified Azure Site Recovery support, Azure Backup through Azure Disk Backup, server-side-encryption-only support with Azure Disk Encryption unsupported, and cross-zone sharing only with zone-redundant storage, the billing implications section describing the per-mount extra charge on shared Premium SSDs and the provisioned-throttle billing on Ultra and Premium SSD v2 with the worked 1024 GiB example charged at 10100 IOPS and 601 MB/s regardless of two or five mounts, the disk sizes section with the maxShares definition, the two-node example, the upper-bound semantics permitting nodes to join and leave, the note that maxShares can only be set or edited when the disk is detached from all nodes, the Premium SSD and Standard SSD maxShares tables for P1 to P20, P30 to P50 and P60 to P80 and the matching E tiers, the statements that IOPS and bandwidth limits are unaffected by maxShares illustrated with P15 at 1100 IOPS and E15 at 500 IOPS, and the Ultra and Premium SSD v2 ranges of 1 to 15 with no size restrictions, the Windows and Linux sample workload sections naming Windows Server 2008 and newer, WSFC with Cluster Shared Volumes and non-CSV options, SQL Server FCI, Scale-Out File Server with witness resources on the shared disk and all shares simultaneously online, SAP ASCS and SCS with global host files, file server for general use and RDS user profile disks, and on Linux SUSE, Ubuntu, RHEL and Oracle Enterprise Linux with Pacemaker on Corosync, ocfs2 and gfs2, and SCSI PR and STONITH Block Device models arbitrated through fence_scsi and sg_persist, the persistent reservation flow section with the six-step two-node database failover and the multi-node read fan-out for parallel processes such as machine learning training, the SCSI and NVMe reservation flow descriptions including the NVMe Reservation Register, Acquire, Release and Report commands and the preempt action replacing a failed node's reservation, the Premium SSD performance throttle section stating that P30 IOPS remain 5000 across 2 or 5 VMs and that disk limits can be reached from a single VM or divided across several, and the Ultra Disk and Premium SSD v2 throttle section with the four-attribute table, the floor and ceiling formulas for each of diskIOPSReadWrite, diskMBpsReadWrite, diskIOPSReadOnly and diskMBpsReadOnly, and the three worked cluster examples covering two nodes with CSV, two nodes without CSV and a four-node Linux cluster with one writer and three scale-out readers</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/disks-shared-enable" target="_blank" rel="noopener">Enable shared disks for Azure managed disks &mdash; the procedural companion, carrying the Azure PowerShell 6.0.0 module floor, the deployment instruction to set maxShares to a value greater than 1, the repeated Important notices that host caching isn't supported for shared disks and that maxShares can only be set or changed while the disk is unmounted from all VMs, the Azure CLI, Azure PowerShell and Resource Manager template forms for deploying a Premium SSD, a Standard SSD and a regional or zonal Ultra Disk as a shared disk including the --max-shares and -MaxSharesCount parameters and the maxShares, diskIOPSReadWrite, diskMBpsReadWrite, diskIOPSReadOnly and diskMBpsReadOnly template properties, the share-an-existing-disk section with the az disk update and Update-AzDisk forms, the instruction to set maxShares to 1 to disable sharing, and the instruction to record the LUN ID before detaching a disk, the attach-as-data-disk PowerShell sequence, and the supported SCSI persistent reservation command list of PR_REGISTER_KEY, PR_REGISTER_AND_IGNORE, PR_GET_CONFIGURATION, PR_RESERVE, PR_PREEMPT_RESERVATION, PR_CLEAR_RESERVATION and PR_RELEASE_RESERVATION with the seven reservation types and the requirement to supply a persistent reservation key</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/failover-cluster-instance-azure-shared-disks-manually-configure" target="_blank" rel="noopener">Create an FCI with Azure Shared Disks &mdash; SQL Server on Azure VMs &mdash; the applied layer, carrying the prerequisite of two or more prepared Azure Windows virtual machines in an availability set or availability zones, the tip that creating the SQL Server VMs in multiple subnets within the same virtual network eliminates the need for an Azure Load Balancer or distributed network name, the instruction to set maxShares to align with the number of cluster nodes, the statement that Premium SSD, Premium SSD v2 and Ultra Disk are the supported disk types for a SQL Server failover cluster instance, the instruction to use zone-redundant storage whenever possible, the attach and initialize procedure requiring every node's disk to be initialized, the quorum guidance naming the disk witness as the most resilient option for an FCI on Azure shared disks, the cluster validation procedure selecting all tests except Storage, the failover test moving the core cluster resource to every node and back, the add-disks-to-cluster procedure, the FCI installation sequence including the Windows Server 2019 distributed network name workaround for SQL Server 2017 and earlier, the cluster network configuration differences between single-subnet and multi-subnet deployments, the instruction to place database directories on the Azure shared disks, the add-extra-nodes procedure, the SQL IaaS Agent extension registration with its limited feature support for FCIs, the connectivity section covering virtual network name with load balancer versus distributed network name, and the limitation that MSDTC isn't supported on Windows Server 2016 and earlier</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/disks-redundancy" target="_blank" rel="noopener">Redundancy options for Azure managed disks &mdash; the zone-redundant storage option that the cross-zone sharing limitation depends on (no claims drawn from it here)</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/backup/disk-backup-overview" target="_blank" rel="noopener">Overview of Azure Disk Backup &mdash; the protection route named for shared Premium and Standard SSD (no claims drawn from it here)</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/disks-types" target="_blank" rel="noopener">Select a disk type for Azure IaaS VMs &mdash; the P and E tier definitions the maxShares ladder is expressed in, covered in #131 (no claims drawn from it here)</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">Azure</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">Azure Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/gcp-architecture-sustained-use-discounts/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">GCP Architecture Series #135 — Sustained Use Discounts</span></a><a href="/blog/gcp-weekly-intelligence-21-to-25-december-2026/" class="post-nav-link next"><span class="post-nav-dir">Next →</span><span class="post-nav-title">GCP Weekly Intelligence #20 - 21 to 25 December 2026</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/azure-architecture-shared-disks/';
+      this.page.identifier = 'azure-architecture-shared-disks';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=9f017c7a"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>
