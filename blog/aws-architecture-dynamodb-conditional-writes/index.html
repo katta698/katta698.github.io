@@ -1,0 +1,768 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>AWS Architecture Series #155 — The write that failed and charged you for the item it did not write | Jayanth Katta Blog</title>
+<meta name="description" content="Conditional writes and transactions are how correctness is enforced in DynamoDB, and both bill for work that did not happen. If a ConditionExpression evaluates to false during a conditional write, DynamoDB still consumes write capacity from the table, and the amount consumed is dependent on the size of the existing item - so a rejected update to a 300 KB item costs 300 write capacity units and writes nothing. The failure is also silent about its own price: a failed conditional write returns a ConditionalCheckFailedException, and when this occurs, you don&#x27;t receive any information in the response about the write capacity that was consumed. Transactions are the same shape at twice the rate, because DynamoDB performs two underlying reads or writes of every item in the transaction, one to prepare and one to commit, and this capacity is consumed even when a transaction does not succeed. The optimistic-concurrency retry loop that looks free in code is the most expensive line in the function under contention."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="The write that failed and charged you for the item it did not write"/>
+<meta property="og:description" content="Conditional writes and transactions are how correctness is enforced in DynamoDB, and both bill for work that did not happen. If a ConditionExpression evaluates to false during a conditional write, DynamoDB still consumes write capacity from the table, and the amount consumed is dependent on the size of the existing item - so a rejected update to a 300 KB item costs 300 write capacity units and writes nothing. The failure is also silent about its own price: a failed conditional write returns a ConditionalCheckFailedException, and when this occurs, you don&#x27;t receive any information in the response about the write capacity that was consumed. Transactions are the same shape at twice the rate, because DynamoDB performs two underlying reads or writes of every item in the transaction, one to prepare and one to commit, and this capacity is consumed even when a transaction does not succeed. The optimistic-concurrency retry loop that looks free in code is the most expensive line in the function under contention."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/aws-architecture-dynamodb-conditional-writes/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="The write that failed and charged you for the item it did not write"/>
+<meta name="twitter:description" content="Conditional writes and transactions are how correctness is enforced in DynamoDB, and both bill for work that did not happen. If a ConditionExpression evaluates to false during a conditional write, DynamoDB still consumes write capacity from the table, and the amount consumed is dependent on the size of the existing item - so a rejected update to a 300 KB item costs 300 write capacity units and writes nothing. The failure is also silent about its own price: a failed conditional write returns a ConditionalCheckFailedException, and when this occurs, you don&#x27;t receive any information in the response about the write capacity that was consumed. Transactions are the same shape at twice the rate, because DynamoDB performs two underlying reads or writes of every item in the transaction, one to prepare and one to commit, and this capacity is consumed even when a transaction does not succeed. The optimistic-concurrency retry loop that looks free in code is the most expensive line in the function under contention."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/aws-architecture-dynamodb-conditional-writes/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/brand-mark-96.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=7bb683fb"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=9f017c7a" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=9f017c7a">
+<script src="/blog/assets/site-footer.js?v=9f017c7a" data-site-footer defer></script>
+<script type="application/ld+json" id="blog-schema">{"@context":"https://schema.org","@graph":[{"@type":"BlogPosting","headline":"AWS Architecture Series #155 — The write that failed and charged you for the item it did not write","url":"https://jayanthkatta.com/blog/aws-architecture-dynamodb-conditional-writes/","mainEntityOfPage":"https://jayanthkatta.com/blog/aws-architecture-dynamodb-conditional-writes/","datePublished":"2026-12-26","author":{"@type":"Person","name":"Jayanth Katta","url":"https://jayanthkatta.com/"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://jayanthkatta.com/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://jayanthkatta.com/blog/"},{"@type":"ListItem","position":3,"name":"AWS Architecture Series #155 — The write that failed and charged you for the item it did not write","item":"https://jayanthkatta.com/blog/aws-architecture-dynamodb-conditional-writes/"}]}]}</script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>AWS Architecture Series #155 — The write that failed and charged you for the item it did not write…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span></div>
+      <h1>AWS Architecture Series #155 — The write that failed and charged you for the item it did not write</h1>
+      <p class="post-description">Conditional writes and transactions are how correctness is enforced in DynamoDB, and both bill for work that did not happen. If a ConditionExpression evaluates to false during a conditional write, DynamoDB still consumes write capacity from the table, and the amount consumed is dependent on the size of the existing item - so a rejected update to a 300 KB item costs 300 write capacity units and writes nothing. The failure is also silent about its own price: a failed conditional write returns a ConditionalCheckFailedException, and when this occurs, you don't receive any information in the response about the write capacity that was consumed. Transactions are the same shape at twice the rate, because DynamoDB performs two underlying reads or writes of every item in the transaction, one to prepare and one to commit, and this capacity is consumed even when a transaction does not succeed. The optimistic-concurrency retry loop that looks free in code is the most expensive line in the function under contention.</p>
+      <div class="post-info">
+        <span>Dec 26, 2026</span>
+        <span class="post-info-dot"></span>
+        <span>13 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 26 December 2026.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="aws-architecture-dynamodb-conditional-writes" data-topics="AWS,Architecture,AWS Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official AWS Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      Optimistic concurrency in DynamoDB is three lines of code: attempt the write with a condition, catch the
+      rejection, re-read and retry. It reads as free. It is not free, it is not cheap on large items, and the
+      exception you catch is the one response in the API that is documented to withhold what it cost. The same
+      shape repeats one level up, where a transaction that nothing committed is billed as though everything had.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>A failed condition is priced against the item you did not change</strong></div>
+      <div class="challenge-body">
+        <p>
+          The rule is stated plainly, and the sizing is the part that surprises people:
+          <em>&ldquo;If a ConditionExpression evaluates to false during a conditional write, DynamoDB still
+          consumes write capacity from the table. The amount consumed is dependent on the size of the existing
+          item (or a minimum of 1).&rdquo;</em>
+        </p>
+        <p>
+          AWS gives the arithmetic itself, so there is nothing to infer:
+          <em>&ldquo;if an existing item is 300kb and the new item you are trying to create or update is 310kb,
+          the write capacity units consumed will be the 300 if the condition fails, and 310 if the condition
+          succeeds&rdquo;</em>. A rejection on that item costs 300 write capacity units and leaves the table
+          exactly as it was.
+        </p>
+        <p>
+          The new-item case runs the other way, and it is the reason this is easy to miss in development:
+          <em>&ldquo;If this is a new item (no existing item), then the write capacity units consumed will be 1
+          if the condition fails and 310 if the condition succeeds.&rdquo;</em> An
+          <code>attribute_not_exists</code> guard that fails costs one unit. A guard on an item that does exist
+          costs that item's size. The cheap case is the one you test with.
+        </p>
+        <p>
+          Interpretation rather than quotation, but it follows directly: under contention the cost of a
+          conditional-write retry loop scales with the size of the contended item, not with the size of the
+          change. A write-heavy hot key holding a large document is the worst combination &mdash; many
+          rejections, each billed at the document's full size.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>The rejection does not report what it spent</strong></div>
+      <div class="challenge-body">
+        <p>
+          This is the sentence that makes the first card operationally invisible:
+          <em>&ldquo;A failed conditional write returns a ConditionalCheckFailedException. When this occurs,
+          you don't receive any information in the response about the write capacity that was consumed.&rdquo;</em>
+          <code>ReturnConsumedCapacity</code> is set on the request; the response that would have carried the
+          figure is an exception instead.
+        </p>
+        <p>
+          So the capacity is real, the table metrics show it, and the call site is not told. The
+          consumed capacity for failures appears in the table's CloudWatch write metrics mixed in with the
+          writes that succeeded, which is exactly where nobody looks for the cost of a guard.
+        </p>
+        <p>
+          There is a related default worth changing while you are here, because it removes a read rather than
+          adding one:
+          <em>&ldquo;To have DynamoDB return those attributes, set the ReturnValuesOnConditionCheckFailure
+          parameter to ALL_OLD.&rdquo;</em> Without it, the usual recovery is a <code>GetItem</code> to find
+          out what the current value is &mdash; a round trip and read capacity spent discovering something the
+          failed write already had in hand.
+        </p>
+        <p>
+          And one clarification that prevents a wrong mental model of the bill:
+          <em>&ldquo;Write operations consume write capacity units only. They never consume read capacity
+          units.&rdquo;</em> The condition evaluation is not billed as a read. It is billed as a write that
+          wrote nothing.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>A cancelled transaction is billed like a committed one</strong></div>
+      <div class="challenge-body">
+        <p>
+          Transactions cost double by construction, and the documentation says why:
+          <em>&ldquo;DynamoDB performs two underlying reads or writes of every item in the transaction: one to
+          prepare the transaction and one to commit the transaction.&rdquo;</em> Three items in a
+          <code>TransactWriteItems</code> call is six write capacity units, not three.
+        </p>
+        <p>
+          Then the part that is not implied by "all-or-nothing":
+          <em>&ldquo;This capacity is consumed even when a transaction does not succeed.&rdquo;</em> A
+          transaction cancelled because a <code>ConditionCheck</code> evaluated false, or because it collided
+          with a concurrent transaction on one item, pays the full doubled bill for every item it attempted.
+          Atomicity applies to the data, not to the invoice.
+        </p>
+        <p>
+          Retries do not amortise it either, because the SDK will not do it for you:
+          <em>&ldquo;If that request fails, AWS SDKs do not retry the request.&rdquo;</em> Whatever retry policy
+          exists for a cancelled transaction is one you wrote, and each attempt is a fresh doubled charge for
+          every item in the call.
+        </p>
+        <p>
+          The one number that makes this visible is a metric rather than a response field:
+          <em>&ldquo;The TransactionConflict CloudWatch metric is incremented for each failed item-level
+          request.&rdquo;</em> Per item, not per call &mdash; which is the right granularity, because the cost
+          is per item too.
+        </p>
+        <p>
+          There is also a size rule with a surprising failure mode. The headline limit is about the wire:
+          <em>&ldquo;The total size of a TransactWriteItems request can't exceed 4 MB. This limit applies to the
+          request itself, not to the stored size of the items that the transaction targets.&rdquo;</em> But the
+          stored size comes back into scope precisely when things go wrong:
+          <em>&ldquo;If conditions fail, the stored size of the items whose conditions failed also can't exceed
+          4 MB in total. If it does, DynamoDB rejects the request with a ValidationException instead of a
+          TransactionCanceledException.&rdquo;</em> A transaction over large items can therefore change its
+          error class depending on how many of its conditions failed, and a handler written to catch
+          <code>TransactionCanceledException</code> will not see it.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">4</span><strong>Idempotency is a ten-minute window, and the replay is billed differently</strong></div>
+      <div class="challenge-body">
+        <p>
+          The client token is the only thing that makes a retried transaction safe, and it expires:
+          <em>&ldquo;A client token is valid for 10 minutes after the request that uses it finishes.&rdquo;</em>
+          A retry queue, a dead-letter replay or an operator re-running a job eleven minutes later is issuing a
+          new transaction, not a repeat of the old one.
+        </p>
+        <p>
+          Inside the window, the token is strict about what it is a token for:
+          <em>&ldquo;If you repeat a request with the same client token within the 10-minute idempotency window
+          but change some other request parameter, DynamoDB returns an IdempotentParameterMismatch
+          exception.&rdquo;</em> So a retry that recomputes a timestamp or a derived field under the same token
+          fails rather than deduplicating.
+        </p>
+        <p>
+          And the replay has a different bill from the original:
+          <em>&ldquo;Subsequent TransactWriteItems calls with the same client token return the number of read
+          capacity units consumed in reading the item.&rdquo;</em> The first call is priced as writes; the
+          deduplicated repeat is priced as reads. A capacity model built from "one transaction equals N writes"
+          will not match a workload that retries.
+        </p>
+        <p>
+          Single-item conditional writes have an idempotency story too, and it is narrower than it is usually
+          quoted as:
+          <em>&ldquo;Conditional writes can be idempotent if the conditional check is on the same attribute
+          that is being updated.&rdquo;</em> <em>Can be</em>, on that condition &mdash; not inherently. The
+          counter-example is in the same page:
+          <em>&ldquo;With an atomic counter, the updates are not idempotent.&rdquo;</em> An increment is safe to
+          lose and unsafe to repeat; a conditional set of a value you also tested is safe to repeat.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <img src="/blog/assets/diagrams/arch-155-dynamodb-conditional-writes.svg" alt="Diagram: what DynamoDB charges for a conditional write that fails and for a transaction that cancels, and the three places where a committed transaction stops looking atomic. On conditional writes, if a ConditionExpression evaluates to false during a conditional write, DynamoDB still consumes write capacity from the table, and the amount consumed is dependent on the size of the existing item, or a minimum of 1. AWS gives the worked example: if an existing item is 300kb and the new item you are trying to create or update is 310kb, the write capacity units consumed will be the 300 if the condition fails, and 310 if the condition succeeds; and if this is a new item with no existing item, then the write capacity units consumed will be 1 if the condition fails and 310 if the condition succeeds, so the cheap case is the one most often tested with. Under contention a retry loop therefore scales with the size of the contended item rather than with the size of the change. The rejection does not report what it spent: a failed conditional write returns a ConditionalCheckFailedException, and when this occurs, you don't receive any information in the response about the write capacity that was consumed, so the capacity lands in the table's write metrics mixed in with the writes that wrote something. Setting the ReturnValuesOnConditionCheckFailure parameter to ALL_OLD returns the existing item's attribute values with the failure, which saves a separate read, and write operations consume write capacity units only, never read capacity units. On transactions, DynamoDB performs two underlying reads or writes of every item in the transaction, one to prepare the transaction and one to commit the transaction, so three committed items cost six write capacity units; and this capacity is consumed even when a transaction does not succeed, so three cancelled items also cost six write capacity units and write nothing. If that request fails, AWS SDKs do not retry the request, so every retry is a fresh doubled charge. The TransactionConflict CloudWatch metric is incremented for each failed item-level request, which is the granularity the cost has too. The total size of a TransactWriteItems request can't exceed 4 MB and that limit applies to the request itself rather than the stored size of the items, but if conditions fail, the stored size of the items whose conditions failed also can't exceed 4 MB in total, and if it does, DynamoDB rejects the request with a ValidationException instead of a TransactionCanceledException. On idempotency, a client token is valid for 10 minutes after the request that uses it finishes, subsequent TransactWriteItems calls with the same client token return the number of read capacity units consumed in reading the item, and if you repeat a request with the same client token within the 10-minute idempotency window but change some other request parameter, DynamoDB returns an IdempotentParameterMismatch exception. Conditional writes can be idempotent if the conditional check is on the same attribute that is being updated, whereas with an atomic counter, the updates are not idempotent. On where atomicity stops, stream consumers shouldn't assume transaction atomicity or ordering guarantees; transactional operations provide atomicity, consistency, isolation, and durability guarantees only within the AWS Region where the write API was invoked, so a global table replica may show partially completed transactions as changes replicate; a table restored or exported mid-propagation can contain only some of the changes made during a recent transaction; and there is no serializable isolation between the transaction and the BatchWriteItem operation as a unit, only between the transaction and each individual write inside it. The cheapest structural fix is to move the contended attribute into a small item of its own, because a rejected guard costs what the item weighs, and for bulk loading AWS advises to avoid using transactions for ingesting data in bulk.">
+
+    <p>
+      Two further behaviours decide whether the guarantee you paid for is the guarantee a downstream consumer
+      sees. The first is the stream:
+      <em>&ldquo;Stream consumers shouldn't assume transaction atomicity or ordering guarantees.&rdquo;</em> A
+      transaction is atomic in the table and is not presented atomically to anything reading the change feed, so
+      a consumer that reconstructs state from streams can observe a half-applied transaction and must be written
+      to tolerate it.
+    </p>
+    <p>
+      The second is the replica. The scope is stated exactly:
+      <em>&ldquo;Transactional operations provide atomicity, consistency, isolation, and durability (ACID)
+      guarantees only within the AWS Region where the write API was invoked.&rdquo;</em> With the consequence
+      named in the same section &mdash; in a global table you
+      <em>&ldquo;may observe partially completed transactions&rdquo;</em> in another Region as changes replicate.
+      A multi-Region read path cannot rely on transactional atomicity even though the write did.
+    </p>
+    <p>
+      Backups sit in the same gap. Taken mid-propagation, a restored or exported table
+      <em>&ldquo;can contain only some of the changes made during a recent transaction&rdquo;</em>. That is a
+      recovery-planning fact rather than a throughput one: the restore is consistent as a point in time and is
+      not guaranteed to be transaction-aligned.
+    </p>
+    <p>
+      One isolation boundary is worth stating because it is the one most often assumed away:
+      <em>&ldquo;there is no serializable isolation between the transaction and the BatchWriteItem operation as
+      a unit&rdquo;</em>. Individual writes within the batch are serializable against the transaction; the batch
+      is not. Mixing a batch writer and a transactional writer over the same items gives per-item serialisation
+      and no more.
+    </p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <h3>Charging for a rejected condition is the honest price of evaluating it</h3>
+    <p>
+      Evaluating a condition requires reading the current item, and reading a 300 KB item is real work whatever
+      the outcome. Billing it as a write of the existing item's size rather than as a free check keeps the
+      pricing model honest, and it keeps the incentive pointed the right way: a condition expression is a
+      serialisation point, and serialisation points should not look free in a capacity plan.
+    </p>
+
+    <h3>Two passes is what all-or-nothing actually requires</h3>
+    <p>
+      A transaction that can be cancelled after some items have been examined has to prepare before it commits,
+      and both phases touch every item. Pricing the prepare phase means the cost of a transaction reflects what
+      it does rather than what it achieved &mdash; which is also why a cancellation pays. The alternative, free
+      cancellations, would make a contended transaction loop the cheapest way to hammer a table.
+    </p>
+
+    <h3>Region-scoped ACID is a statement about replication, not a limitation of transactions</h3>
+    <p>
+      A global table replicates committed changes, and replication is per item. Promising cross-Region atomicity
+      would require either a cross-Region commit protocol in the write path or holding replicated changes back
+      until a whole transaction had arrived. Scoping the guarantee to the Region of the write, and saying so,
+      leaves the latency of a local write intact and puts the burden where it can be handled &mdash; on readers
+      of a replica, who already have to handle replication lag.
+    </p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <h3>What each failure actually costs</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Operation</th><th>Outcome</th><th>Capacity consumed</th><th>Reported in the response?</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Conditional write, item exists</td>
+            <td>Condition false</td>
+            <td>Sized to the <em>existing</em> item &mdash; 300 WCU for a 300 KB item</td>
+            <td>No</td>
+          </tr>
+          <tr>
+            <td>Conditional write, no existing item</td>
+            <td>Condition false</td>
+            <td>1 WCU</td>
+            <td>No</td>
+          </tr>
+          <tr>
+            <td>Conditional write</td>
+            <td>Condition true</td>
+            <td>Sized to the new item</td>
+            <td>Yes, with <code>ReturnConsumedCapacity</code></td>
+          </tr>
+          <tr>
+            <td><code>TransactWriteItems</code></td>
+            <td>Committed</td>
+            <td>Two writes per item &mdash; prepare and commit</td>
+            <td>Yes</td>
+          </tr>
+          <tr>
+            <td><code>TransactWriteItems</code></td>
+            <td>Cancelled (condition or conflict)</td>
+            <td>The same doubled capacity for the items attempted</td>
+            <td>No &mdash; it is an exception</td>
+          </tr>
+          <tr>
+            <td><code>TransactWriteItems</code></td>
+            <td>Deduplicated replay inside 10 minutes</td>
+            <td>Read capacity units</td>
+            <td>Yes</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Optimistic concurrency on a large item</td>
+            <td>Split the contended attributes into a small item</td>
+            <td>A rejection is billed at the existing item's size, so the guard costs what the document weighs</td>
+          </tr>
+          <tr>
+            <td>Recovering from a rejected write</td>
+            <td>Set <code>ReturnValuesOnConditionCheckFailure</code> to <code>ALL_OLD</code></td>
+            <td>The current values come back with the failure instead of costing a separate read</td>
+          </tr>
+          <tr>
+            <td>Budgeting a transactional workload</td>
+            <td>Model two units per item, then add the cancellation rate</td>
+            <td>Cancellations consume the same doubled capacity as successes</td>
+          </tr>
+          <tr>
+            <td>Retrying a cancelled transaction</td>
+            <td>Write the retry yourself, with backoff and a bounded count</td>
+            <td>The SDKs do not retry a failed transaction, and every attempt is fully billed</td>
+          </tr>
+          <tr>
+            <td>Replaying from a queue or DLQ</td>
+            <td>Treat anything older than 10 minutes as a new write</td>
+            <td>The client token stops deduplicating once the window closes</td>
+          </tr>
+          <tr>
+            <td>Regenerating a request on retry</td>
+            <td>Keep every parameter byte-identical under the same token</td>
+            <td>A changed parameter inside the window returns <code>IdempotentParameterMismatch</code></td>
+          </tr>
+          <tr>
+            <td>Consuming a stream from a transactional table</td>
+            <td>Make the consumer tolerate partial transactions</td>
+            <td>Streams carry no transaction atomicity or ordering guarantee</td>
+          </tr>
+          <tr>
+            <td>Reading a global table replica</td>
+            <td>Do not assume an atomic view in any Region but the write Region</td>
+            <td>ACID is scoped to the Region where the write API was invoked</td>
+          </tr>
+          <tr>
+            <td>Bulk loading</td>
+            <td>Use <code>BatchWriteItem</code>, not transactions</td>
+            <td>AWS advises against transactions for bulk ingest, and the doubled capacity is why</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running</h3>
+    <ul>
+      <li>
+        <code>ConditionalCheckFailedRequests</code> against consumed write capacity on the same table &mdash; a
+        high rejection rate on large items is a cost line, not just a contention signal.
+      </li>
+      <li>
+        <code>TransactionConflict</code>, remembering it counts item-level failures rather than calls.
+      </li>
+      <li>
+        The size of the items your conditions guard. The guard is priced at that size on every rejection.
+      </li>
+      <li>
+        Any retry path that reuses a client token across more than ten minutes, or that rebuilds the request
+        between attempts.
+      </li>
+      <li>
+        Stream and replica consumers for an assumption that a transaction arrives whole.
+      </li>
+      <li>
+        Transactions that target more items than the invariant needs &mdash; every extra item is two more units
+        on success and on cancellation alike.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      The pattern in this post is narrower than the usual "read the docs" lesson. DynamoDB prices correctness
+      honestly &mdash; a condition costs what evaluating it costs, a transaction costs what two phases cost
+      &mdash; and then returns those costs through a channel the calling code is not watching. The figure for a
+      successful write arrives in a response field. The figure for a failed one arrives in a table-level metric,
+      aggregated with everything else.
+    </p>
+    <p>
+      That asymmetry is what makes an optimistic-concurrency loop look cheap in review and expensive in a bill.
+      The code shows a retry; the response shows an exception; the cost shows up as consumed write capacity on a
+      table whose write volume nobody expected to be driven by writes that did not happen.
+    </p>
+    <p>
+      The one I would act on is item shape. Everything above gets cheaper if the attribute under contention
+      lives in a small item of its own, because the price of a rejected guard is the size of the thing you were
+      guarding.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Integration &mdash; SQS FIFO event source mappings: why a batch size of 10,000 can still deliver ten messages, why a batching window on a FIFO queue requires provisioned mode, and why the number of message group IDs is the real concurrency ceiling.</p>
+    </div>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official AWS Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/WorkingWithItems.html" target="_blank" rel="noopener">Working with items and attributes in DynamoDB &#8212; that a false <code>ConditionExpression</code> still consumes write capacity sized to the existing item with a minimum of 1, the 300 KB / 310 KB worked example and the new-item case, that the <code>ConditionalCheckFailedException</code> carries no consumed-capacity information, the <code>ReturnValuesOnConditionCheckFailure</code> parameter, that conditional writes can be idempotent when the check is on the attribute being updated, that atomic counter updates are not idempotent, and that write operations never consume read capacity</a></li>
+      <li><a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html" target="_blank" rel="noopener">Amazon DynamoDB Transactions: How it works &#8212; the two underlying reads or writes per item, that this capacity is consumed even when a transaction does not succeed, the 10-minute client token window and <code>IdempotentParameterMismatch</code>, that a deduplicated replay reports read capacity units, the 4 MB request limit and the <code>ValidationException</code> that replaces <code>TransactionCanceledException</code> when failed conditions exceed it, that the SDKs do not retry a failed transaction, the <code>TransactionConflict</code> metric's per-item granularity, the stream and backup propagation caveats, the Region scope of the ACID guarantee, the <code>BatchWriteItem</code> isolation boundary, and the advice against transactions for bulk ingest</a></li>
+      <li><a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Expressions.ConditionExpressions.html" target="_blank" rel="noopener">Condition expressions in DynamoDB &#8212; further reading on the comparators and functions available inside a <code>ConditionExpression</code>; no claim in this post rests on it</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/data-02-deletion-vector-read-cost/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">Cheap Writes, Billed Later: What Deletion Vectors Cost a Reader</span></a><a href="/blog/gcp-architecture-sustained-use-discounts/" class="post-nav-link next"><span class="post-nav-dir">Next →</span><span class="post-nav-title">GCP Architecture Series #135 — Sustained Use Discounts</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/aws-architecture-dynamodb-conditional-writes/';
+      this.page.identifier = 'aws-architecture-dynamodb-conditional-writes';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=9f017c7a"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>

@@ -1,0 +1,456 @@
+---
+title: "AWS Architecture Series #155 — The write that failed and charged you for the item it did not write"
+date: '2026-12-26T09:00:00'
+slug: aws-architecture-dynamodb-conditional-writes
+labels: [AWS, "AWS Architecture Series"]
+verified: '2026-12-26'
+problem: "Conditional writes and transactions are how correctness is enforced in DynamoDB, and both bill for work that did not happen. If a ConditionExpression evaluates to false during a conditional write, DynamoDB still consumes write capacity from the table, and the amount consumed is dependent on the size of the existing item - so a rejected update to a 300 KB item costs 300 write capacity units and writes nothing. The failure is also silent about its own price: a failed conditional write returns a ConditionalCheckFailedException, and when this occurs, you don't receive any information in the response about the write capacity that was consumed. Transactions are the same shape at twice the rate, because DynamoDB performs two underlying reads or writes of every item in the transaction, one to prepare and one to commit, and this capacity is consumed even when a transaction does not succeed. The optimistic-concurrency retry loop that looks free in code is the most expensive line in the function under contention."
+builds: "A reading of DynamoDB's correctness primitives as priced operations rather than free guards: what a failed condition costs and why it is sized to the existing item, why the exception carries no capacity figure and what to set instead, the doubled capacity of every transactional item and the fact that a cancellation pays it too, the ten-minute client token window and the IdempotentParameterMismatch it produces, and the three places - streams, global table replicas and mid-propagation backups - where a committed transaction is documented not to look atomic."
+verified_claims:
+  - claim: "If a ConditionExpression evaluates to false during a conditional write, DynamoDB still consumes write capacity from the table. The amount consumed is dependent on the size of the existing item (or a minimum of 1)."
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/WorkingWithItems.html
+  - claim: "if an existing item is 300kb and the new item you are trying to create or update is 310kb, the write capacity units consumed will be the 300 if the condition fails, and 310 if the condition succeeds"
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/WorkingWithItems.html
+  - claim: "If this is a new item (no existing item), then the write capacity units consumed will be 1 if the condition fails and 310 if the condition succeeds."
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/WorkingWithItems.html
+  - claim: "A failed conditional write returns a ConditionalCheckFailedException. When this occurs, you don't receive any information in the response about the write capacity that was consumed."
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/WorkingWithItems.html
+  - claim: "To have DynamoDB return those attributes, set the ReturnValuesOnConditionCheckFailure parameter to ALL_OLD."
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/WorkingWithItems.html
+  - claim: "Conditional writes can be idempotent if the conditional check is on the same attribute that is being updated."
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/WorkingWithItems.html
+  - claim: "Conditional writes check their conditions against the most recently updated version of the item."
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/WorkingWithItems.html
+  - claim: "With an atomic counter, the updates are not idempotent."
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/WorkingWithItems.html
+  - claim: "Write operations consume write capacity units only. They never consume read capacity units."
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/WorkingWithItems.html
+  - claim: "DynamoDB performs two underlying reads or writes of every item in the transaction: one to prepare the transaction and one to commit the transaction."
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html
+  - claim: "This capacity is consumed even when a transaction does not succeed."
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html
+  - claim: "A client token is valid for 10 minutes after the request that uses it finishes."
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html
+  - claim: "If you repeat a request with the same client token within the 10-minute idempotency window but change some other request parameter, DynamoDB returns an IdempotentParameterMismatch exception."
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html
+  - claim: "Subsequent TransactWriteItems calls with the same client token return the number of read capacity units consumed in reading the item."
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html
+  - claim: "You can't target the same item with multiple operations within the same transaction."
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html
+  - claim: "The total size of a TransactWriteItems request can't exceed 4 MB. This limit applies to the request itself, not to the stored size of the items that the transaction targets."
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html
+  - claim: "If conditions fail, the stored size of the items whose conditions failed also can't exceed 4 MB in total. If it does, DynamoDB rejects the request with a ValidationException instead of a TransactionCanceledException."
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html
+  - claim: "If that request fails, AWS SDKs do not retry the request."
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html
+  - claim: "Stream consumers shouldn't assume transaction atomicity or ordering guarantees."
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html
+  - claim: "it can contain only some of the changes made during a recent transaction"
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html
+  - claim: "Transactional operations provide atomicity, consistency, isolation, and durability (ACID) guarantees only within the AWS Region where the write API was invoked."
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html
+  - claim: "there is no serializable isolation between the transaction and the BatchWriteItem operation as a unit"
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html
+  - claim: "Avoid using transactions for ingesting data in bulk."
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html
+  - claim: "The TransactionConflict CloudWatch metric is incremented for each failed item-level request."
+    source: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">AWS Architecture Series &middot; #155 &middot; Data</div>
+  <h1 class="post-title">The write that failed and charged you for the item it did not write</h1>
+  <p class="post-subtitle">A rejected conditional write is billed against the item that already exists, and a cancelled transaction pays for both of its underlying passes. Neither price appears in the failure you catch.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Dec 2026</span>
+    <span>AWS Well-Architected &middot; Cost Optimization</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      Optimistic concurrency in DynamoDB is three lines of code: attempt the write with a condition, catch the
+      rejection, re-read and retry. It reads as free. It is not free, it is not cheap on large items, and the
+      exception you catch is the one response in the API that is documented to withhold what it cost. The same
+      shape repeats one level up, where a transaction that nothing committed is billed as though everything had.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>A failed condition is priced against the item you did not change</strong></div>
+      <div class="challenge-body">
+        <p>
+          The rule is stated plainly, and the sizing is the part that surprises people:
+          <em>&ldquo;If a ConditionExpression evaluates to false during a conditional write, DynamoDB still
+          consumes write capacity from the table. The amount consumed is dependent on the size of the existing
+          item (or a minimum of 1).&rdquo;</em>
+        </p>
+        <p>
+          AWS gives the arithmetic itself, so there is nothing to infer:
+          <em>&ldquo;if an existing item is 300kb and the new item you are trying to create or update is 310kb,
+          the write capacity units consumed will be the 300 if the condition fails, and 310 if the condition
+          succeeds&rdquo;</em>. A rejection on that item costs 300 write capacity units and leaves the table
+          exactly as it was.
+        </p>
+        <p>
+          The new-item case runs the other way, and it is the reason this is easy to miss in development:
+          <em>&ldquo;If this is a new item (no existing item), then the write capacity units consumed will be 1
+          if the condition fails and 310 if the condition succeeds.&rdquo;</em> An
+          <code>attribute_not_exists</code> guard that fails costs one unit. A guard on an item that does exist
+          costs that item's size. The cheap case is the one you test with.
+        </p>
+        <p>
+          Interpretation rather than quotation, but it follows directly: under contention the cost of a
+          conditional-write retry loop scales with the size of the contended item, not with the size of the
+          change. A write-heavy hot key holding a large document is the worst combination &mdash; many
+          rejections, each billed at the document's full size.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>The rejection does not report what it spent</strong></div>
+      <div class="challenge-body">
+        <p>
+          This is the sentence that makes the first card operationally invisible:
+          <em>&ldquo;A failed conditional write returns a ConditionalCheckFailedException. When this occurs,
+          you don't receive any information in the response about the write capacity that was consumed.&rdquo;</em>
+          <code>ReturnConsumedCapacity</code> is set on the request; the response that would have carried the
+          figure is an exception instead.
+        </p>
+        <p>
+          So the capacity is real, the table metrics show it, and the call site is not told. The
+          consumed capacity for failures appears in the table's CloudWatch write metrics mixed in with the
+          writes that succeeded, which is exactly where nobody looks for the cost of a guard.
+        </p>
+        <p>
+          There is a related default worth changing while you are here, because it removes a read rather than
+          adding one:
+          <em>&ldquo;To have DynamoDB return those attributes, set the ReturnValuesOnConditionCheckFailure
+          parameter to ALL_OLD.&rdquo;</em> Without it, the usual recovery is a <code>GetItem</code> to find
+          out what the current value is &mdash; a round trip and read capacity spent discovering something the
+          failed write already had in hand.
+        </p>
+        <p>
+          And one clarification that prevents a wrong mental model of the bill:
+          <em>&ldquo;Write operations consume write capacity units only. They never consume read capacity
+          units.&rdquo;</em> The condition evaluation is not billed as a read. It is billed as a write that
+          wrote nothing.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>A cancelled transaction is billed like a committed one</strong></div>
+      <div class="challenge-body">
+        <p>
+          Transactions cost double by construction, and the documentation says why:
+          <em>&ldquo;DynamoDB performs two underlying reads or writes of every item in the transaction: one to
+          prepare the transaction and one to commit the transaction.&rdquo;</em> Three items in a
+          <code>TransactWriteItems</code> call is six write capacity units, not three.
+        </p>
+        <p>
+          Then the part that is not implied by "all-or-nothing":
+          <em>&ldquo;This capacity is consumed even when a transaction does not succeed.&rdquo;</em> A
+          transaction cancelled because a <code>ConditionCheck</code> evaluated false, or because it collided
+          with a concurrent transaction on one item, pays the full doubled bill for every item it attempted.
+          Atomicity applies to the data, not to the invoice.
+        </p>
+        <p>
+          Retries do not amortise it either, because the SDK will not do it for you:
+          <em>&ldquo;If that request fails, AWS SDKs do not retry the request.&rdquo;</em> Whatever retry policy
+          exists for a cancelled transaction is one you wrote, and each attempt is a fresh doubled charge for
+          every item in the call.
+        </p>
+        <p>
+          The one number that makes this visible is a metric rather than a response field:
+          <em>&ldquo;The TransactionConflict CloudWatch metric is incremented for each failed item-level
+          request.&rdquo;</em> Per item, not per call &mdash; which is the right granularity, because the cost
+          is per item too.
+        </p>
+        <p>
+          There is also a size rule with a surprising failure mode. The headline limit is about the wire:
+          <em>&ldquo;The total size of a TransactWriteItems request can't exceed 4 MB. This limit applies to the
+          request itself, not to the stored size of the items that the transaction targets.&rdquo;</em> But the
+          stored size comes back into scope precisely when things go wrong:
+          <em>&ldquo;If conditions fail, the stored size of the items whose conditions failed also can't exceed
+          4 MB in total. If it does, DynamoDB rejects the request with a ValidationException instead of a
+          TransactionCanceledException.&rdquo;</em> A transaction over large items can therefore change its
+          error class depending on how many of its conditions failed, and a handler written to catch
+          <code>TransactionCanceledException</code> will not see it.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">4</span><strong>Idempotency is a ten-minute window, and the replay is billed differently</strong></div>
+      <div class="challenge-body">
+        <p>
+          The client token is the only thing that makes a retried transaction safe, and it expires:
+          <em>&ldquo;A client token is valid for 10 minutes after the request that uses it finishes.&rdquo;</em>
+          A retry queue, a dead-letter replay or an operator re-running a job eleven minutes later is issuing a
+          new transaction, not a repeat of the old one.
+        </p>
+        <p>
+          Inside the window, the token is strict about what it is a token for:
+          <em>&ldquo;If you repeat a request with the same client token within the 10-minute idempotency window
+          but change some other request parameter, DynamoDB returns an IdempotentParameterMismatch
+          exception.&rdquo;</em> So a retry that recomputes a timestamp or a derived field under the same token
+          fails rather than deduplicating.
+        </p>
+        <p>
+          And the replay has a different bill from the original:
+          <em>&ldquo;Subsequent TransactWriteItems calls with the same client token return the number of read
+          capacity units consumed in reading the item.&rdquo;</em> The first call is priced as writes; the
+          deduplicated repeat is priced as reads. A capacity model built from "one transaction equals N writes"
+          will not match a workload that retries.
+        </p>
+        <p>
+          Single-item conditional writes have an idempotency story too, and it is narrower than it is usually
+          quoted as:
+          <em>&ldquo;Conditional writes can be idempotent if the conditional check is on the same attribute
+          that is being updated.&rdquo;</em> <em>Can be</em>, on that condition &mdash; not inherently. The
+          counter-example is in the same page:
+          <em>&ldquo;With an atomic counter, the updates are not idempotent.&rdquo;</em> An increment is safe to
+          lose and unsafe to repeat; a conditional set of a value you also tested is safe to repeat.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <img src="/blog/assets/diagrams/arch-155-dynamodb-conditional-writes.svg" alt="Diagram: what DynamoDB charges for a conditional write that fails and for a transaction that cancels, and the three places where a committed transaction stops looking atomic. On conditional writes, if a ConditionExpression evaluates to false during a conditional write, DynamoDB still consumes write capacity from the table, and the amount consumed is dependent on the size of the existing item, or a minimum of 1. AWS gives the worked example: if an existing item is 300kb and the new item you are trying to create or update is 310kb, the write capacity units consumed will be the 300 if the condition fails, and 310 if the condition succeeds; and if this is a new item with no existing item, then the write capacity units consumed will be 1 if the condition fails and 310 if the condition succeeds, so the cheap case is the one most often tested with. Under contention a retry loop therefore scales with the size of the contended item rather than with the size of the change. The rejection does not report what it spent: a failed conditional write returns a ConditionalCheckFailedException, and when this occurs, you don't receive any information in the response about the write capacity that was consumed, so the capacity lands in the table's write metrics mixed in with the writes that wrote something. Setting the ReturnValuesOnConditionCheckFailure parameter to ALL_OLD returns the existing item's attribute values with the failure, which saves a separate read, and write operations consume write capacity units only, never read capacity units. On transactions, DynamoDB performs two underlying reads or writes of every item in the transaction, one to prepare the transaction and one to commit the transaction, so three committed items cost six write capacity units; and this capacity is consumed even when a transaction does not succeed, so three cancelled items also cost six write capacity units and write nothing. If that request fails, AWS SDKs do not retry the request, so every retry is a fresh doubled charge. The TransactionConflict CloudWatch metric is incremented for each failed item-level request, which is the granularity the cost has too. The total size of a TransactWriteItems request can't exceed 4 MB and that limit applies to the request itself rather than the stored size of the items, but if conditions fail, the stored size of the items whose conditions failed also can't exceed 4 MB in total, and if it does, DynamoDB rejects the request with a ValidationException instead of a TransactionCanceledException. On idempotency, a client token is valid for 10 minutes after the request that uses it finishes, subsequent TransactWriteItems calls with the same client token return the number of read capacity units consumed in reading the item, and if you repeat a request with the same client token within the 10-minute idempotency window but change some other request parameter, DynamoDB returns an IdempotentParameterMismatch exception. Conditional writes can be idempotent if the conditional check is on the same attribute that is being updated, whereas with an atomic counter, the updates are not idempotent. On where atomicity stops, stream consumers shouldn't assume transaction atomicity or ordering guarantees; transactional operations provide atomicity, consistency, isolation, and durability guarantees only within the AWS Region where the write API was invoked, so a global table replica may show partially completed transactions as changes replicate; a table restored or exported mid-propagation can contain only some of the changes made during a recent transaction; and there is no serializable isolation between the transaction and the BatchWriteItem operation as a unit, only between the transaction and each individual write inside it. The cheapest structural fix is to move the contended attribute into a small item of its own, because a rejected guard costs what the item weighs, and for bulk loading AWS advises to avoid using transactions for ingesting data in bulk.">
+
+    <p>
+      Two further behaviours decide whether the guarantee you paid for is the guarantee a downstream consumer
+      sees. The first is the stream:
+      <em>&ldquo;Stream consumers shouldn't assume transaction atomicity or ordering guarantees.&rdquo;</em> A
+      transaction is atomic in the table and is not presented atomically to anything reading the change feed, so
+      a consumer that reconstructs state from streams can observe a half-applied transaction and must be written
+      to tolerate it.
+    </p>
+    <p>
+      The second is the replica. The scope is stated exactly:
+      <em>&ldquo;Transactional operations provide atomicity, consistency, isolation, and durability (ACID)
+      guarantees only within the AWS Region where the write API was invoked.&rdquo;</em> With the consequence
+      named in the same section &mdash; in a global table you
+      <em>&ldquo;may observe partially completed transactions&rdquo;</em> in another Region as changes replicate.
+      A multi-Region read path cannot rely on transactional atomicity even though the write did.
+    </p>
+    <p>
+      Backups sit in the same gap. Taken mid-propagation, a restored or exported table
+      <em>&ldquo;can contain only some of the changes made during a recent transaction&rdquo;</em>. That is a
+      recovery-planning fact rather than a throughput one: the restore is consistent as a point in time and is
+      not guaranteed to be transaction-aligned.
+    </p>
+    <p>
+      One isolation boundary is worth stating because it is the one most often assumed away:
+      <em>&ldquo;there is no serializable isolation between the transaction and the BatchWriteItem operation as
+      a unit&rdquo;</em>. Individual writes within the batch are serializable against the transaction; the batch
+      is not. Mixing a batch writer and a transactional writer over the same items gives per-item serialisation
+      and no more.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+
+    <h3>Charging for a rejected condition is the honest price of evaluating it</h3>
+    <p>
+      Evaluating a condition requires reading the current item, and reading a 300 KB item is real work whatever
+      the outcome. Billing it as a write of the existing item's size rather than as a free check keeps the
+      pricing model honest, and it keeps the incentive pointed the right way: a condition expression is a
+      serialisation point, and serialisation points should not look free in a capacity plan.
+    </p>
+
+    <h3>Two passes is what all-or-nothing actually requires</h3>
+    <p>
+      A transaction that can be cancelled after some items have been examined has to prepare before it commits,
+      and both phases touch every item. Pricing the prepare phase means the cost of a transaction reflects what
+      it does rather than what it achieved &mdash; which is also why a cancellation pays. The alternative, free
+      cancellations, would make a contended transaction loop the cheapest way to hammer a table.
+    </p>
+
+    <h3>Region-scoped ACID is a statement about replication, not a limitation of transactions</h3>
+    <p>
+      A global table replicates committed changes, and replication is per item. Promising cross-Region atomicity
+      would require either a cross-Region commit protocol in the write path or holding replicated changes back
+      until a whole transaction had arrived. Scoping the guarantee to the Region of the write, and saying so,
+      leaves the latency of a local write intact and puts the burden where it can be handled &mdash; on readers
+      of a replica, who already have to handle replication lag.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+
+    <h3>What each failure actually costs</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Operation</th><th>Outcome</th><th>Capacity consumed</th><th>Reported in the response?</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Conditional write, item exists</td>
+            <td>Condition false</td>
+            <td>Sized to the <em>existing</em> item &mdash; 300 WCU for a 300 KB item</td>
+            <td>No</td>
+          </tr>
+          <tr>
+            <td>Conditional write, no existing item</td>
+            <td>Condition false</td>
+            <td>1 WCU</td>
+            <td>No</td>
+          </tr>
+          <tr>
+            <td>Conditional write</td>
+            <td>Condition true</td>
+            <td>Sized to the new item</td>
+            <td>Yes, with <code>ReturnConsumedCapacity</code></td>
+          </tr>
+          <tr>
+            <td><code>TransactWriteItems</code></td>
+            <td>Committed</td>
+            <td>Two writes per item &mdash; prepare and commit</td>
+            <td>Yes</td>
+          </tr>
+          <tr>
+            <td><code>TransactWriteItems</code></td>
+            <td>Cancelled (condition or conflict)</td>
+            <td>The same doubled capacity for the items attempted</td>
+            <td>No &mdash; it is an exception</td>
+          </tr>
+          <tr>
+            <td><code>TransactWriteItems</code></td>
+            <td>Deduplicated replay inside 10 minutes</td>
+            <td>Read capacity units</td>
+            <td>Yes</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Optimistic concurrency on a large item</td>
+            <td>Split the contended attributes into a small item</td>
+            <td>A rejection is billed at the existing item's size, so the guard costs what the document weighs</td>
+          </tr>
+          <tr>
+            <td>Recovering from a rejected write</td>
+            <td>Set <code>ReturnValuesOnConditionCheckFailure</code> to <code>ALL_OLD</code></td>
+            <td>The current values come back with the failure instead of costing a separate read</td>
+          </tr>
+          <tr>
+            <td>Budgeting a transactional workload</td>
+            <td>Model two units per item, then add the cancellation rate</td>
+            <td>Cancellations consume the same doubled capacity as successes</td>
+          </tr>
+          <tr>
+            <td>Retrying a cancelled transaction</td>
+            <td>Write the retry yourself, with backoff and a bounded count</td>
+            <td>The SDKs do not retry a failed transaction, and every attempt is fully billed</td>
+          </tr>
+          <tr>
+            <td>Replaying from a queue or DLQ</td>
+            <td>Treat anything older than 10 minutes as a new write</td>
+            <td>The client token stops deduplicating once the window closes</td>
+          </tr>
+          <tr>
+            <td>Regenerating a request on retry</td>
+            <td>Keep every parameter byte-identical under the same token</td>
+            <td>A changed parameter inside the window returns <code>IdempotentParameterMismatch</code></td>
+          </tr>
+          <tr>
+            <td>Consuming a stream from a transactional table</td>
+            <td>Make the consumer tolerate partial transactions</td>
+            <td>Streams carry no transaction atomicity or ordering guarantee</td>
+          </tr>
+          <tr>
+            <td>Reading a global table replica</td>
+            <td>Do not assume an atomic view in any Region but the write Region</td>
+            <td>ACID is scoped to the Region where the write API was invoked</td>
+          </tr>
+          <tr>
+            <td>Bulk loading</td>
+            <td>Use <code>BatchWriteItem</code>, not transactions</td>
+            <td>AWS advises against transactions for bulk ingest, and the doubled capacity is why</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running</h3>
+    <ul>
+      <li>
+        <code>ConditionalCheckFailedRequests</code> against consumed write capacity on the same table &mdash; a
+        high rejection rate on large items is a cost line, not just a contention signal.
+      </li>
+      <li>
+        <code>TransactionConflict</code>, remembering it counts item-level failures rather than calls.
+      </li>
+      <li>
+        The size of the items your conditions guard. The guard is priced at that size on every rejection.
+      </li>
+      <li>
+        Any retry path that reuses a client token across more than ten minutes, or that rebuilds the request
+        between attempts.
+      </li>
+      <li>
+        Stream and replica consumers for an assumption that a transaction arrives whole.
+      </li>
+      <li>
+        Transactions that target more items than the invariant needs &mdash; every extra item is two more units
+        on success and on cancellation alike.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      The pattern in this post is narrower than the usual "read the docs" lesson. DynamoDB prices correctness
+      honestly &mdash; a condition costs what evaluating it costs, a transaction costs what two phases cost
+      &mdash; and then returns those costs through a channel the calling code is not watching. The figure for a
+      successful write arrives in a response field. The figure for a failed one arrives in a table-level metric,
+      aggregated with everything else.
+    </p>
+    <p>
+      That asymmetry is what makes an optimistic-concurrency loop look cheap in review and expensive in a bill.
+      The code shows a retry; the response shows an exception; the cost shows up as consumed write capacity on a
+      table whose write volume nobody expected to be driven by writes that did not happen.
+    </p>
+    <p>
+      The one I would act on is item shape. Everything above gets cheaper if the attribute under contention
+      lives in a small item of its own, because the price of a rejected guard is the size of the thing you were
+      guarding.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Integration &mdash; SQS FIFO event source mappings: why a batch size of 10,000 can still deliver ten messages, why a batching window on a FIFO queue requires provisioned mode, and why the number of message group IDs is the real concurrency ceiling.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/WorkingWithItems.html" target="_blank" rel="noopener">Working with items and attributes in DynamoDB &#8212; that a false <code>ConditionExpression</code> still consumes write capacity sized to the existing item with a minimum of 1, the 300 KB / 310 KB worked example and the new-item case, that the <code>ConditionalCheckFailedException</code> carries no consumed-capacity information, the <code>ReturnValuesOnConditionCheckFailure</code> parameter, that conditional writes can be idempotent when the check is on the attribute being updated, that atomic counter updates are not idempotent, and that write operations never consume read capacity</a></li>
+      <li><a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html" target="_blank" rel="noopener">Amazon DynamoDB Transactions: How it works &#8212; the two underlying reads or writes per item, that this capacity is consumed even when a transaction does not succeed, the 10-minute client token window and <code>IdempotentParameterMismatch</code>, that a deduplicated replay reports read capacity units, the 4 MB request limit and the <code>ValidationException</code> that replaces <code>TransactionCanceledException</code> when failed conditions exceed it, that the SDKs do not retry a failed transaction, the <code>TransactionConflict</code> metric's per-item granularity, the stream and backup propagation caveats, the Region scope of the ACID guarantee, the <code>BatchWriteItem</code> isolation boundary, and the advice against transactions for bulk ingest</a></li>
+      <li><a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Expressions.ConditionExpressions.html" target="_blank" rel="noopener">Condition expressions in DynamoDB &#8212; further reading on the comparators and functions available inside a <code>ConditionExpression</code>; no claim in this post rests on it</a></li>
+    </ul>
+  </div>
+
+</div>
