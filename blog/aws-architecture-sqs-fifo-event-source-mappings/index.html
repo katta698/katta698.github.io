@@ -1,0 +1,770 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>AWS Architecture Series #156 — The batch size of 10,000 that delivers ten | Jayanth Katta Blog</title>
+<meta name="description" content="A Lambda event source mapping on a FIFO queue exposes the same three throughput controls as one on a standard queue - batch size, batching window, maximum concurrency - and all three mean something different, because the message group is the unit of ordering and therefore the unit of everything else. Batch size defaults to 10 and for FIFO queues the maximum is 10, or 10,000 if the event source mapping uses provisioned mode; but even at 10,000, Amazon SQS does not return more messages from a message group while earlier messages from that group are in flight, so each batch contains at most 10 messages from each message group. For FIFO queues, a batch window requires provisioned mode. And for FIFO queues, concurrent invocations are capped either by the number of message group IDs or the maximum concurrency setting, whichever is lower - while you cannot use the maximum concurrency setting and provisioned mode at the same time. The schema decision nobody writes down, the message group ID, sets the ceiling that none of the configuration can raise."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="The batch size of 10,000 that delivers ten"/>
+<meta property="og:description" content="A Lambda event source mapping on a FIFO queue exposes the same three throughput controls as one on a standard queue - batch size, batching window, maximum concurrency - and all three mean something different, because the message group is the unit of ordering and therefore the unit of everything else. Batch size defaults to 10 and for FIFO queues the maximum is 10, or 10,000 if the event source mapping uses provisioned mode; but even at 10,000, Amazon SQS does not return more messages from a message group while earlier messages from that group are in flight, so each batch contains at most 10 messages from each message group. For FIFO queues, a batch window requires provisioned mode. And for FIFO queues, concurrent invocations are capped either by the number of message group IDs or the maximum concurrency setting, whichever is lower - while you cannot use the maximum concurrency setting and provisioned mode at the same time. The schema decision nobody writes down, the message group ID, sets the ceiling that none of the configuration can raise."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/aws-architecture-sqs-fifo-event-source-mappings/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="The batch size of 10,000 that delivers ten"/>
+<meta name="twitter:description" content="A Lambda event source mapping on a FIFO queue exposes the same three throughput controls as one on a standard queue - batch size, batching window, maximum concurrency - and all three mean something different, because the message group is the unit of ordering and therefore the unit of everything else. Batch size defaults to 10 and for FIFO queues the maximum is 10, or 10,000 if the event source mapping uses provisioned mode; but even at 10,000, Amazon SQS does not return more messages from a message group while earlier messages from that group are in flight, so each batch contains at most 10 messages from each message group. For FIFO queues, a batch window requires provisioned mode. And for FIFO queues, concurrent invocations are capped either by the number of message group IDs or the maximum concurrency setting, whichever is lower - while you cannot use the maximum concurrency setting and provisioned mode at the same time. The schema decision nobody writes down, the message group ID, sets the ceiling that none of the configuration can raise."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/aws-architecture-sqs-fifo-event-source-mappings/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/brand-mark-96.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=aa24b97c"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=be18ab93" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=be18ab93">
+<script src="/blog/assets/site-footer.js?v=be18ab93" data-site-footer defer></script>
+<script type="application/ld+json" id="blog-schema">{"@context":"https://schema.org","@graph":[{"@type":"BlogPosting","headline":"AWS Architecture Series #156 — The batch size of 10,000 that delivers ten","url":"https://jayanthkatta.com/blog/aws-architecture-sqs-fifo-event-source-mappings/","mainEntityOfPage":"https://jayanthkatta.com/blog/aws-architecture-sqs-fifo-event-source-mappings/","datePublished":"2026-12-27","author":{"@type":"Person","name":"Jayanth Katta","url":"https://jayanthkatta.com/"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://jayanthkatta.com/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://jayanthkatta.com/blog/"},{"@type":"ListItem","position":3,"name":"AWS Architecture Series #156 — The batch size of 10,000 that delivers ten","item":"https://jayanthkatta.com/blog/aws-architecture-sqs-fifo-event-source-mappings/"}]}]}</script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>AWS Architecture Series #156 — The batch size of 10,000 that delivers ten…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span></div>
+      <h1>AWS Architecture Series #156 — The batch size of 10,000 that delivers ten</h1>
+      <p class="post-description">A Lambda event source mapping on a FIFO queue exposes the same three throughput controls as one on a standard queue - batch size, batching window, maximum concurrency - and all three mean something different, because the message group is the unit of ordering and therefore the unit of everything else. Batch size defaults to 10 and for FIFO queues the maximum is 10, or 10,000 if the event source mapping uses provisioned mode; but even at 10,000, Amazon SQS does not return more messages from a message group while earlier messages from that group are in flight, so each batch contains at most 10 messages from each message group. For FIFO queues, a batch window requires provisioned mode. And for FIFO queues, concurrent invocations are capped either by the number of message group IDs or the maximum concurrency setting, whichever is lower - while you cannot use the maximum concurrency setting and provisioned mode at the same time. The schema decision nobody writes down, the message group ID, sets the ceiling that none of the configuration can raise.</p>
+      <div class="post-info">
+        <span>Dec 27, 2026</span>
+        <span class="post-info-dot"></span>
+        <span>15 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 27 December 2026.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="aws-architecture-sqs-fifo-event-source-mappings" data-topics="AWS,Architecture,AWS Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official AWS Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      A team moves a Lambda consumer from a standard queue to a FIFO queue because the business needs ordering,
+      keeps the same event source mapping settings, and watches throughput collapse. Nothing is misconfigured.
+      Batch size, batching window and maximum concurrency all still exist on a FIFO mapping, and all three are
+      bounded by something that is not in the mapping at all: the message group ID chosen by the producer.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>The message group is the unit of ordering, so it is the unit of everything</strong></div>
+      <div class="challenge-body">
+        <p>
+          The guarantee is per group, not per queue:
+          <em>&ldquo;Messages within the same message group are always processed one at a time, in strict order,
+          ensuring that no two messages from the same group are processed simultaneously.&rdquo;</em> And
+          between groups there is no guarantee at all:
+          <em>&ldquo;Messages with different message group IDs may arrive or be processed out of order relative
+          to one another.&rdquo;</em>
+        </p>
+        <p>
+          Lambda inherits both halves.
+          <em>&ldquo;For FIFO queues, Lambda sends messages to your function in the order that it receives
+          them.&rdquo;</em> with the ordering itself coming from the queue &mdash;
+          <em>&ldquo;Amazon SQS ensures that messages in the same group are delivered to Lambda in
+          order.&rdquo;</em> A batch is not single-group:
+          <em>&ldquo;When Lambda reads your messages into batches, each batch might contain messages from more
+          than one message group, but the order of the messages is maintained.&rdquo;</em>
+        </p>
+        <p>
+          The mechanism that enforces this is in-flight exclusion, and it is the sentence the rest of this post
+          follows from:
+          <em>&ldquo;No additional messages from the same message group ID are returned until the first message
+          is deleted or becomes visible again.&rdquo;</em> A group with work in flight is a group that returns
+          nothing more. Parallelism across a FIFO queue is therefore parallelism across groups, and nothing
+          else.
+        </p>
+        <p>
+          One constraint on the producer side is worth stating because it is easy to leave to a default:
+          <em>&ldquo;You must associate a message group ID with each message. If a message is sent without a
+          group ID, the action fails.&rdquo;</em> There is no implicit group. Whatever your producer puts there
+          &mdash; a tenant, an order, a constant &mdash; is the shape of your consumer's throughput, and a
+          constant means a throughput of one.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>Three settings, each bounded by the group &mdash; and two of them exclude each other</strong></div>
+      <div class="challenge-body">
+        <p>
+          <strong>Batch size.</strong> The default is modest &mdash;
+          <em>&ldquo;By default, Lambda polls up to 10 messages in your queue at once and sends that batch to
+          your function.&rdquo;</em> &mdash; and the ceiling depends on the queue type and the mode:
+          <em>&ldquo;For standard queues, the maximum is 10,000. For FIFO queues, the maximum is 10, or 10,000
+          if the event source mapping uses provisioned mode&rdquo;</em>. So raising batch size past 10 on a FIFO
+          queue is not a parameter change; it is an architecture change that turns on dedicated pollers.
+        </p>
+        <p>
+          And then the number does not do what it says. With provisioned mode you may configure a batch size
+          <em>&ldquo;of up to 300 seconds and a batch size of up to 10,000 messages for a FIFO queue.&rdquo;</em>
+          immediately followed by the limit that actually applies:
+          <em>&ldquo;Amazon SQS does not return more messages from a message group while earlier messages from
+          that group are in flight. As a result, each batch contains at most 10 messages from each message
+          group. To get larger batches, send messages to more message groups.&rdquo;</em> A batch size of 10,000
+          against a queue with one message group delivers ten. Against a queue with a thousand groups it can
+          deliver ten thousand. The setting is a cap on the sum, not an instruction.
+        </p>
+        <p>
+          <strong>Batching window.</strong> On a standard queue this is a free parameter. On FIFO it is not:
+          <em>&ldquo;For FIFO queues, a batch window requires provisioned mode.&rdquo;</em> stated again in the
+          parameter table as
+          <em>&ldquo;For FIFO queues, you can set a batching window only on event source mappings that use
+          provisioned mode.&rdquo;</em> The two settings are also coupled to each other:
+          <em>&ldquo;A batch size greater than 10 requires a batch window of at least 1 second.&rdquo;</em> So
+          on FIFO, batch size over 10 implies a batch window implies provisioned mode &mdash; one knob, three
+          consequences.
+        </p>
+        <p>
+          <strong>Maximum concurrency.</strong> This is the one that reads as a throughput control and is
+          really a ceiling on a ceiling:
+          <em>&ldquo;concurrent invocations are capped either by the number of message group IDs&rdquo;</em> or
+          the maximum concurrency setting, whichever is lower, with AWS's own example:
+          <em>&ldquo;For example, if you have six message group IDs and maximum concurrency is set to 10, your
+          function can have a maximum of six concurrent invocations.&rdquo;</em> Six groups is six invocations,
+          whatever the number in the console says.
+        </p>
+        <p>
+          The two mechanisms for raising FIFO throughput then turn out to be mutually exclusive:
+          <em>&ldquo;You cannot use the maximum concurrency setting and provisioned mode at the same
+          time.&rdquo;</em> and, from the other page,
+          <em>&ldquo;Provisioned mode cannot be used in conjunction with the maximum concurrency
+          setting.&rdquo;</em> Under provisioned mode you govern concurrency through poller counts instead. So
+          an event source mapping that needs both a large batch and a hard concurrency ceiling cannot have
+          them, and the choice has to be made deliberately rather than discovered.
+        </p>
+        <p>
+          A note on the poller range, because the documentation is not consistent about it and architectural
+          interpretation should not paper over that. The detailed page states the maximum number of event
+          pollers
+          <em>&ldquo;is between 2 and 10,000, with default of 200.&rdquo;</em> while the parameter table says
+          <code>ProvisionedPollerConfig</code>
+          <em>&ldquo;Configures the minimum (2-200) and maximum (2-2000) number of dedicated event pollers for
+          the SQS event source mapping.&rdquo;</em> Two AWS pages, two maxima. Take the value from the API
+          before you size a deployment against either.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>One failure stops the group, and partial batch responses mean something else here</strong></div>
+      <div class="challenge-body">
+        <p>
+          On a standard queue, a failed message is a failed message. On FIFO, a failure is head-of-line
+          blocking by design:
+          <em>&ldquo;If your function returns an error, the function attempts all retries on the affected
+          messages before Lambda receives additional messages from the same group.&rdquo;</em> Every retry of
+          the stuck message happens before the group moves at all, which is correct &mdash; ordering cannot be
+          preserved any other way &mdash; and it means one poison message halts one tenant, one order, one
+          whatever-your-group-is, for the duration of the retry policy.
+        </p>
+        <p>
+          How long that is comes from the queue, not from the function:
+          <em>&ldquo;After your queue's visibility timeout runs out, the message reappears in the
+          queue.&rdquo;</em> and under throttling,
+          <em>&ldquo;Lambda continues to retry the message until the message's timestamp exceeds your queue's
+          visibility timeout, at which point Lambda drops the message.&rdquo;</em> The visibility timeout is the
+          clock on a blocked group.
+        </p>
+        <p>
+          Partial batch responses are available on FIFO and have to be written differently, which is the part
+          most often copied wrong from a standard-queue example:
+          <em>&ldquo;If you're using this feature with a FIFO queue, your function should stop processing
+          messages after the first failure and return all failed and unprocessed messages in
+          batchItemFailures.&rdquo;</em> with the reason given plainly &mdash;
+          <em>&ldquo;This helps preserve the ordering of messages in your queue.&rdquo;</em>
+        </p>
+        <p>
+          Read that against the standard-queue idiom, which is a <code>try</code>/<code>catch</code> inside a
+          loop over every record, continuing past failures and reporting only the ones that threw. On a FIFO
+          queue that idiom processes messages <em>after</em> a failed one and then asks for the failed one to be
+          redelivered &mdash; which is to say it reorders the group. The FIFO handler has to break out of the
+          loop and report the remainder as unprocessed, accepting redelivery of work it could have completed.
+          Throughput traded for the ordering you chose FIFO to get.
+        </p>
+        <p>
+          And the blunt version remains available and remains worse:
+          <em>&ldquo;If your function throws an exception, the entire batch is considered a complete
+          failure.&rdquo;</em> Across multiple groups in one batch, an exception fails the groups that had
+          nothing wrong with them.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <img src="/blog/assets/diagrams/arch-156-sqs-fifo-event-source-mappings.svg" alt="Diagram: why a Lambda event source mapping on an Amazon SQS FIFO queue is bounded by the producer's message group IDs rather than by its own settings. The message group is the unit of ordering: messages within the same message group are always processed one at a time, in strict order, ensuring that no two messages from the same group are processed simultaneously, while messages with different message group IDs may arrive or be processed out of order relative to one another. The enforcing mechanism is in-flight exclusion, because no additional messages from the same message group ID are returned until the first message is deleted or becomes visible again, so parallelism across a FIFO queue is parallelism across groups and nothing else; a message group ID is also required on every message, and sending without one fails. Three settings then each turn out to be bounded by that. BatchSize is 10 by default, and for FIFO queues the maximum is 10, or 10,000 if the event source mapping uses provisioned mode, but Amazon SQS does not return more messages from a message group while earlier messages from that group are in flight, so each batch contains at most 10 messages from each message group and the way to get larger batches is to send messages to more message groups. MaximumBatchingWindowInSeconds runs from 0 to 300 seconds and, for FIFO queues, can be set only on event source mappings that use provisioned mode, while a batch size greater than 10 requires a batch window of at least 1 second, so on FIFO a larger batch size implies a batch window which implies provisioned mode. Maximum concurrency accepts a number between 2 and 1,000 in the console, but for FIFO queues concurrent invocations are capped either by the number of message group IDs or the maximum concurrency setting, whichever is lower, so six message group IDs with maximum concurrency set to 10 gives a maximum of six concurrent invocations. Worked through, one group yields a batch of ten and a concurrency of one, six groups yield a batch of up to sixty and a concurrency of six, and a thousand groups can fill a batch of ten thousand. The two levers for raising FIFO throughput exclude each other: provisioned mode gives large batches and a batching window, maximum concurrency gives a hard ceiling, and you cannot use the maximum concurrency setting and provisioned mode at the same time, so under provisioned mode concurrency is governed through minimum and maximum poller counts instead - and the two AWS pages state different maxima for those poller counts, so the value should be taken from the API. On failure, one bad message blocks its group, because if the function returns an error it attempts all retries on the affected messages before Lambda receives additional messages from the same group, with the queue's visibility timeout as the clock. A FIFO handler must therefore stop processing messages after the first failure and return all failed and unprocessed messages in batchItemFailures, which helps preserve the ordering of messages in the queue; the familiar standard-queue batch loop that continues past failures and reports only what threw silently reorders a FIFO group, and a thrown exception makes the entire batch a complete failure including the groups that had nothing wrong with them. The closing point is to measure MessageGroupId cardinality before touching any setting, because if it is one, nothing configured on the consumer side will change anything.">
+
+    <p>
+      The standard-queue behaviour is worth holding beside this, because it is the baseline every intuition
+      about event source mappings is built from. There, Lambda ramps:
+      <em>&ldquo;Lambda starts processing five batches at a time with five concurrent invocations of your Event
+      Function.&rdquo;</em> adding up to 300 more concurrent invokes per minute, up to a documented ceiling
+      &mdash;
+      <em>&ldquo;The maximum number of invokes that an event source mapping can process simultaneously is
+      1,250.&rdquo;</em> None of that ramp applies to a FIFO queue with ten groups; ten groups is ten.
+    </p>
+    <p>
+      There is also a quiet cost to setting maximum concurrency on a standard queue, which belongs here because
+      it is the same class of surprise: Lambda normally scales down to as few as two concurrent invokes when a
+      queue is idle, but
+      <em>&ldquo;this optimization is not available when you enable the maximum concurrency setting.&rdquo;</em>
+      A setting added to bound the top end removes an optimisation at the bottom end.
+    </p>
+    <p>
+      One more latency floor applies whenever a batching window is in play:
+      <em>&ldquo;Lambda might wait for up to 20 seconds before invoking your function.&rdquo;</em> on a
+      low-traffic queue, even with a window configured below 20 seconds. On FIFO that only arises under
+      provisioned mode, which is where a batching window can exist at all &mdash; so the mode you turned on for
+      throughput brings a latency floor with it on quiet queues.
+    </p>
+    <p>
+      Finally, leaving provisioned mode has an order of operations:
+      <em>&ldquo;To remove ProvisionedPollerConfig from a FIFO queue event source mapping, set
+      MaximumBatchingWindowInSeconds to 0 and BatchSize to 10 or less.&rdquo;</em> before or within the same
+      update. The exit path has to undo the two settings provisioned mode enabled, in that order, or the
+      request is inconsistent with what a non-provisioned FIFO mapping is allowed to hold.
+    </p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <h3>Capping concurrency at the group count is the only honest reading of the promise</h3>
+    <p>
+      If messages in a group must be processed one at a time and in order, then the number of groups with work
+      available is the number of things that can be happening at once. Lambda could have hidden this &mdash;
+      accepted a maximum concurrency of 1,000 on a six-group queue and quietly delivered six &mdash; and
+      instead it documents the cap as part of the contract. That makes the queue's throughput a property you
+      can compute before you deploy, from the producer's grouping, rather than a number you discover from a
+      dashboard.
+    </p>
+
+    <h3>Requiring provisioned mode for a large FIFO batch follows from in-flight exclusion</h3>
+    <p>
+      A batch of 10,000 from a FIFO queue can only be assembled by sampling across many groups, because each
+      group yields at most ten while it has messages in flight. That is a materially different polling job from
+      "read ten messages", and it needs pollers dedicated to it rather than the shared, elastic polling that
+      serves a default mapping. Gating the large batch behind provisioned mode is therefore not an upsell; it
+      is the honest prerequisite for doing the work the setting implies.
+    </p>
+
+    <h3>Reporting unprocessed messages as failures is the right trade for an ordered queue</h3>
+    <p>
+      Asking a FIFO handler to stop at the first failure and return everything after it looks wasteful &mdash;
+      work that would have succeeded is thrown away and redelivered. The alternative is worse in a way that is
+      hard to detect: a consumer that completes messages 3 to 10 while message 2 goes back on the queue has
+      silently reordered that group, and the application that asked for FIFO will be wrong rather than slow.
+      Redelivery is visible and recoverable; reordering is neither.
+    </p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <h3>What each setting actually bounds on a FIFO queue</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Setting</th><th>Default</th><th>FIFO limit</th><th>What really bounds it</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>BatchSize</code></td>
+            <td>10</td>
+            <td>10, or 10,000 with provisioned mode</td>
+            <td>At most 10 messages per message group per batch, whatever the setting</td>
+          </tr>
+          <tr>
+            <td><code>MaximumBatchingWindowInSeconds</code></td>
+            <td>0</td>
+            <td>0&ndash;300, and only with provisioned mode</td>
+            <td>Unavailable at all without provisioned mode; required at 1s+ for batch size over 10</td>
+          </tr>
+          <tr>
+            <td><code>ScalingConfig.MaximumConcurrency</code></td>
+            <td>Off</td>
+            <td>2&ndash;1,000 in the console</td>
+            <td>The number of message group IDs, or this value, whichever is lower</td>
+          </tr>
+          <tr>
+            <td><code>ProvisionedPollerConfig</code></td>
+            <td>Off (2 / 200 when on)</td>
+            <td>Pages disagree on the maximum &mdash; check the API</td>
+            <td>Mutually exclusive with maximum concurrency</td>
+          </tr>
+          <tr>
+            <td><code>FunctionResponseTypes</code></td>
+            <td>Off</td>
+            <td><code>ReportBatchItemFailures</code></td>
+            <td>On FIFO, the handler must stop at the first failure and report the remainder</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Choosing the message group ID</td>
+            <td>Treat it as a capacity decision, in the producer's design review</td>
+            <td>It sets the concurrency ceiling and the per-batch yield; no consumer setting can raise either</td>
+          </tr>
+          <tr>
+            <td>Using one group for strict global ordering</td>
+            <td>Accept a concurrency of one, and size latency from that</td>
+            <td>In-flight exclusion means the group returns nothing more until the batch is deleted or visible again</td>
+          </tr>
+          <tr>
+            <td>Raising <code>BatchSize</code> above 10 on FIFO</td>
+            <td>Decide on provisioned mode first &mdash; it is the same decision</td>
+            <td>Over 10 needs provisioned mode and a batch window of at least a second</td>
+          </tr>
+          <tr>
+            <td>Wanting a large batch <em>and</em> a concurrency ceiling</td>
+            <td>Pick one; govern the other with poller counts</td>
+            <td>Maximum concurrency and provisioned mode cannot be used together</td>
+          </tr>
+          <tr>
+            <td>Porting a standard-queue handler to FIFO</td>
+            <td>Rewrite the batch loop to break at the first failure</td>
+            <td>Continuing past a failure and reporting it reorders the group</td>
+          </tr>
+          <tr>
+            <td>Protecting against a poison message</td>
+            <td>Size the visibility timeout and the redrive policy per group, not per queue</td>
+            <td>All retries on the affected messages happen before the group moves at all</td>
+          </tr>
+          <tr>
+            <td>Adding maximum concurrency to a standard queue</td>
+            <td>Know you are giving up the idle scale-down</td>
+            <td>The two-invoke optimisation is not available when the setting is enabled</td>
+          </tr>
+          <tr>
+            <td>Turning provisioned mode off again</td>
+            <td>Reset the window to 0 and the batch size to 10 or less first, or in the same request</td>
+            <td>A non-provisioned FIFO mapping cannot hold either value</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running</h3>
+    <ul>
+      <li>
+        The cardinality of <code>MessageGroupId</code> in production traffic, not in the design document. That
+        number is the concurrency ceiling.
+      </li>
+      <li>
+        Configured <code>BatchSize</code> against observed records per invocation. A large setting with small
+        batches is group cardinality, not a tuning problem.
+      </li>
+      <li>
+        Whether the handler's batch loop <code>break</code>s on first failure, on every FIFO consumer.
+      </li>
+      <li>
+        <code>ApproximateAgeOfOldestMessage</code> per queue alongside per-group skew &mdash; a single blocked
+        group does not move a queue-wide average much.
+      </li>
+      <li>
+        Any FIFO mapping carrying a batching window, which implies provisioned mode is on and billed.
+      </li>
+      <li>
+        Standard-queue mappings with maximum concurrency set and low steady traffic, which pay for the lost
+        scale-down.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Every number in a FIFO event source mapping is an upper bound on something the producer already decided.
+      Batch size bounds the sum of what groups will yield; maximum concurrency bounds a count that the group
+      cardinality bounds more tightly; the batching window exists only in a mode you turn on for a batch size
+      that the groups may not fill. None of it is hidden &mdash; all four sentences that govern it are in the
+      documentation, two of them in the same paragraph as the setting they contradict.
+    </p>
+    <p>
+      The reason this still catches teams is that the controlling variable lives in a different codebase. The
+      consumer's throughput is set in the producer's <code>SendMessage</code> call, by whoever chose what
+      <code>MessageGroupId</code> means, usually while thinking about correctness rather than about capacity.
+    </p>
+    <p>
+      The one I would act on is measuring group cardinality before touching any setting. If the answer is one,
+      no configuration on the consumer side will change anything, and the fix is a conversation about what
+      actually needs to be ordered with what.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Edge &mdash; CloudFront cache keys and the headers you forwarded: why adding a header to the cache key can halve your hit ratio, what the documented default behaviour is for query strings and cookies, and which of those decisions are made in the cache policy rather than in the distribution.</p>
+    </div>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official AWS Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/lambda/latest/dg/with-sqs.html" target="_blank" rel="noopener">Using Lambda with Amazon SQS &#8212; the default of 10 messages per poll, that a FIFO batch window requires provisioned mode, the 300-second window and 10,000-message batch available under it, the one-second minimum window for a batch size over 10, the in-flight exclusion that limits a batch to ten messages per message group, the poller ranges, the 20-second low-traffic wait, the order of operations for removing <code>ProvisionedPollerConfig</code>, and that provisioned mode cannot be combined with the maximum concurrency setting</a></li>
+      <li><a href="https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html" target="_blank" rel="noopener">Configuring scaling behavior for SQS event source mappings &#8212; the standard-queue ramp from five concurrent invocations and the 1,250 ceiling, the loss of the idle scale-down when maximum concurrency is set, FIFO delivery order and per-group ordering, that all retries on an affected message precede any further messages from its group, and that FIFO concurrency is capped by the number of message group IDs or the maximum concurrency setting, whichever is lower</a></li>
+      <li><a href="https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-parameters.html" target="_blank" rel="noopener">Lambda parameters for Amazon SQS event source mappings &#8212; the <code>BatchSize</code> maxima for standard and FIFO queues, that a FIFO batching window requires provisioned mode, and the <code>ProvisionedPollerConfig</code> ranges that differ from the page above</a></li>
+      <li><a href="https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-errorhandling.html" target="_blank" rel="noopener">Handling errors for an SQS event source in Lambda &#8212; that a thrown exception fails the whole batch, that a FIFO handler should stop at the first failure and return all failed and unprocessed messages, that this preserves ordering, and the visibility-timeout behaviour on code errors and on throttling</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/using-messagegroupid-property.html" target="_blank" rel="noopener">Using the message group ID with Amazon SQS FIFO queues &#8212; that messages in a group are processed one at a time in strict order and never simultaneously</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-understanding-logic.html" target="_blank" rel="noopener">FIFO queue delivery logic in Amazon SQS &#8212; that a message group ID is required on every message, that groups have no ordering relative to each other, that a consumer cannot request a specific group, and that no further messages from a group are returned until the current ones are deleted or visible again</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html" target="_blank" rel="noopener">Amazon SQS visibility timeout &#8212; further reading on the timeout that governs how long a blocked group stays blocked; no claim in this post rests on it</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/aws-weekly-intelligence-21-25-december-2026/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">AWS Weekly Intelligence #21 - 21-25 December 2026</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/aws-architecture-sqs-fifo-event-source-mappings/';
+      this.page.identifier = 'aws-architecture-sqs-fifo-event-source-mappings';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=be18ab93"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>

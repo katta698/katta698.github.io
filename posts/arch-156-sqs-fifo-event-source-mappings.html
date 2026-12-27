@@ -1,0 +1,474 @@
+---
+title: "AWS Architecture Series #156 — The batch size of 10,000 that delivers ten"
+date: '2026-12-27T09:30:00'
+slug: aws-architecture-sqs-fifo-event-source-mappings
+labels: [AWS, "AWS Architecture Series"]
+verified: '2026-12-27'
+problem: "A Lambda event source mapping on a FIFO queue exposes the same three throughput controls as one on a standard queue - batch size, batching window, maximum concurrency - and all three mean something different, because the message group is the unit of ordering and therefore the unit of everything else. Batch size defaults to 10 and for FIFO queues the maximum is 10, or 10,000 if the event source mapping uses provisioned mode; but even at 10,000, Amazon SQS does not return more messages from a message group while earlier messages from that group are in flight, so each batch contains at most 10 messages from each message group. For FIFO queues, a batch window requires provisioned mode. And for FIFO queues, concurrent invocations are capped either by the number of message group IDs or the maximum concurrency setting, whichever is lower - while you cannot use the maximum concurrency setting and provisioned mode at the same time. The schema decision nobody writes down, the message group ID, sets the ceiling that none of the configuration can raise."
+builds: "A reading of a FIFO event source mapping as a function of its message group IDs rather than of its settings: why batch size over 10 needs provisioned mode and still yields ten per group, why a batching window is unavailable without it, why concurrency is bounded by the group count and why that bound and provisioned mode are mutually exclusive, what a failure does to the rest of a group, how partial batch responses have to be written differently on FIFO to preserve order, and what the documented escape hatch - more message groups - costs in exchange."
+verified_claims:
+  - claim: "For standard queues, the maximum is 10,000. For FIFO queues, the maximum is 10, or 10,000 if the event source mapping uses provisioned mode"
+    source: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-parameters.html
+  - claim: "For FIFO queues, you can set a batching window only on event source mappings that use provisioned mode."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-parameters.html
+  - claim: "Configures the minimum (2-200) and maximum (2-2000) number of dedicated event pollers for the SQS event source mapping."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-parameters.html
+  - claim: "By default, Lambda polls up to 10 messages in your queue at once and sends that batch to your function."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/with-sqs.html
+  - claim: "For FIFO queues, a batch window requires provisioned mode."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/with-sqs.html
+  - claim: "of up to 300 seconds and a batch size of up to 10,000 messages for a FIFO queue."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/with-sqs.html
+  - claim: "A batch size greater than 10 requires a batch window of at least 1 second."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/with-sqs.html
+  - claim: "Amazon SQS does not return more messages from a message group while earlier messages from that group are in flight. As a result, each batch contains at most 10 messages from each message group. To get larger batches, send messages to more message groups."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/with-sqs.html
+  - claim: "To remove ProvisionedPollerConfig from a FIFO queue event source mapping, set MaximumBatchingWindowInSeconds to 0 and BatchSize to 10 or less."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/with-sqs.html
+  - claim: "Provisioned mode cannot be used in conjunction with the maximum concurrency setting."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/with-sqs.html
+  - claim: "is between 2 and 10,000, with default of 200."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/with-sqs.html
+  - claim: "Lambda might wait for up to 20 seconds before invoking your function."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/with-sqs.html
+  - claim: "For FIFO queues, Lambda sends messages to your function in the order that it receives them."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html
+  - claim: "Amazon SQS ensures that messages in the same group are delivered to Lambda in order."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html
+  - claim: "When Lambda reads your messages into batches, each batch might contain messages from more than one message group, but the order of the messages is maintained."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html
+  - claim: "If your function returns an error, the function attempts all retries on the affected messages before Lambda receives additional messages from the same group."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html
+  - claim: "concurrent invocations are capped either by the number of message group IDs"
+    source: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html
+  - claim: "For example, if you have six message group IDs and maximum concurrency is set to 10, your function can have a maximum of six concurrent invocations."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html
+  - claim: "You cannot use the maximum concurrency setting and provisioned mode at the same time."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html
+  - claim: "Lambda starts processing five batches at a time with five concurrent invocations of your Event Function."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html
+  - claim: "The maximum number of invokes that an event source mapping can process simultaneously is 1,250."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html
+  - claim: "this optimization is not available when you enable the maximum concurrency setting."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html
+  - claim: "If you're using this feature with a FIFO queue, your function should stop processing messages after the first failure and return all failed and unprocessed messages in batchItemFailures."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-errorhandling.html
+  - claim: "This helps preserve the ordering of messages in your queue."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-errorhandling.html
+  - claim: "If your function throws an exception, the entire batch is considered a complete failure."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-errorhandling.html
+  - claim: "After your queue's visibility timeout runs out, the message reappears in the queue."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-errorhandling.html
+  - claim: "Lambda continues to retry the message until the message's timestamp exceeds your queue's visibility timeout, at which point Lambda drops the message."
+    source: https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-errorhandling.html
+  - claim: "Messages within the same message group are always processed one at a time, in strict order, ensuring that no two messages from the same group are processed simultaneously."
+    source: https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/using-messagegroupid-property.html
+  - claim: "Messages with different message group IDs may arrive or be processed out of order relative to one another."
+    source: https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-understanding-logic.html
+  - claim: "You cannot explicitly request to receive messages from a specific message group ID."
+    source: https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-understanding-logic.html
+  - claim: "No additional messages from the same message group ID are returned until the first message is deleted or becomes visible again."
+    source: https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-understanding-logic.html
+  - claim: "You must associate a message group ID with each message. If a message is sent without a group ID, the action fails."
+    source: https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-understanding-logic.html
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">AWS Architecture Series &middot; #156 &middot; Integration</div>
+  <h1 class="post-title">The batch size of 10,000 that delivers ten</h1>
+  <p class="post-subtitle">A FIFO event source mapping exposes the same throughput controls as a standard one, and the message group ID &mdash; a schema decision made by whoever wrote the producer &mdash; bounds every one of them.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Dec 2026</span>
+    <span>AWS Well-Architected &middot; Performance Efficiency</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      A team moves a Lambda consumer from a standard queue to a FIFO queue because the business needs ordering,
+      keeps the same event source mapping settings, and watches throughput collapse. Nothing is misconfigured.
+      Batch size, batching window and maximum concurrency all still exist on a FIFO mapping, and all three are
+      bounded by something that is not in the mapping at all: the message group ID chosen by the producer.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>The message group is the unit of ordering, so it is the unit of everything</strong></div>
+      <div class="challenge-body">
+        <p>
+          The guarantee is per group, not per queue:
+          <em>&ldquo;Messages within the same message group are always processed one at a time, in strict order,
+          ensuring that no two messages from the same group are processed simultaneously.&rdquo;</em> And
+          between groups there is no guarantee at all:
+          <em>&ldquo;Messages with different message group IDs may arrive or be processed out of order relative
+          to one another.&rdquo;</em>
+        </p>
+        <p>
+          Lambda inherits both halves.
+          <em>&ldquo;For FIFO queues, Lambda sends messages to your function in the order that it receives
+          them.&rdquo;</em> with the ordering itself coming from the queue &mdash;
+          <em>&ldquo;Amazon SQS ensures that messages in the same group are delivered to Lambda in
+          order.&rdquo;</em> A batch is not single-group:
+          <em>&ldquo;When Lambda reads your messages into batches, each batch might contain messages from more
+          than one message group, but the order of the messages is maintained.&rdquo;</em>
+        </p>
+        <p>
+          The mechanism that enforces this is in-flight exclusion, and it is the sentence the rest of this post
+          follows from:
+          <em>&ldquo;No additional messages from the same message group ID are returned until the first message
+          is deleted or becomes visible again.&rdquo;</em> A group with work in flight is a group that returns
+          nothing more. Parallelism across a FIFO queue is therefore parallelism across groups, and nothing
+          else.
+        </p>
+        <p>
+          One constraint on the producer side is worth stating because it is easy to leave to a default:
+          <em>&ldquo;You must associate a message group ID with each message. If a message is sent without a
+          group ID, the action fails.&rdquo;</em> There is no implicit group. Whatever your producer puts there
+          &mdash; a tenant, an order, a constant &mdash; is the shape of your consumer's throughput, and a
+          constant means a throughput of one.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>Three settings, each bounded by the group &mdash; and two of them exclude each other</strong></div>
+      <div class="challenge-body">
+        <p>
+          <strong>Batch size.</strong> The default is modest &mdash;
+          <em>&ldquo;By default, Lambda polls up to 10 messages in your queue at once and sends that batch to
+          your function.&rdquo;</em> &mdash; and the ceiling depends on the queue type and the mode:
+          <em>&ldquo;For standard queues, the maximum is 10,000. For FIFO queues, the maximum is 10, or 10,000
+          if the event source mapping uses provisioned mode&rdquo;</em>. So raising batch size past 10 on a FIFO
+          queue is not a parameter change; it is an architecture change that turns on dedicated pollers.
+        </p>
+        <p>
+          And then the number does not do what it says. With provisioned mode you may configure a batch size
+          <em>&ldquo;of up to 300 seconds and a batch size of up to 10,000 messages for a FIFO queue.&rdquo;</em>
+          immediately followed by the limit that actually applies:
+          <em>&ldquo;Amazon SQS does not return more messages from a message group while earlier messages from
+          that group are in flight. As a result, each batch contains at most 10 messages from each message
+          group. To get larger batches, send messages to more message groups.&rdquo;</em> A batch size of 10,000
+          against a queue with one message group delivers ten. Against a queue with a thousand groups it can
+          deliver ten thousand. The setting is a cap on the sum, not an instruction.
+        </p>
+        <p>
+          <strong>Batching window.</strong> On a standard queue this is a free parameter. On FIFO it is not:
+          <em>&ldquo;For FIFO queues, a batch window requires provisioned mode.&rdquo;</em> stated again in the
+          parameter table as
+          <em>&ldquo;For FIFO queues, you can set a batching window only on event source mappings that use
+          provisioned mode.&rdquo;</em> The two settings are also coupled to each other:
+          <em>&ldquo;A batch size greater than 10 requires a batch window of at least 1 second.&rdquo;</em> So
+          on FIFO, batch size over 10 implies a batch window implies provisioned mode &mdash; one knob, three
+          consequences.
+        </p>
+        <p>
+          <strong>Maximum concurrency.</strong> This is the one that reads as a throughput control and is
+          really a ceiling on a ceiling:
+          <em>&ldquo;concurrent invocations are capped either by the number of message group IDs&rdquo;</em> or
+          the maximum concurrency setting, whichever is lower, with AWS's own example:
+          <em>&ldquo;For example, if you have six message group IDs and maximum concurrency is set to 10, your
+          function can have a maximum of six concurrent invocations.&rdquo;</em> Six groups is six invocations,
+          whatever the number in the console says.
+        </p>
+        <p>
+          The two mechanisms for raising FIFO throughput then turn out to be mutually exclusive:
+          <em>&ldquo;You cannot use the maximum concurrency setting and provisioned mode at the same
+          time.&rdquo;</em> and, from the other page,
+          <em>&ldquo;Provisioned mode cannot be used in conjunction with the maximum concurrency
+          setting.&rdquo;</em> Under provisioned mode you govern concurrency through poller counts instead. So
+          an event source mapping that needs both a large batch and a hard concurrency ceiling cannot have
+          them, and the choice has to be made deliberately rather than discovered.
+        </p>
+        <p>
+          A note on the poller range, because the documentation is not consistent about it and architectural
+          interpretation should not paper over that. The detailed page states the maximum number of event
+          pollers
+          <em>&ldquo;is between 2 and 10,000, with default of 200.&rdquo;</em> while the parameter table says
+          <code>ProvisionedPollerConfig</code>
+          <em>&ldquo;Configures the minimum (2-200) and maximum (2-2000) number of dedicated event pollers for
+          the SQS event source mapping.&rdquo;</em> Two AWS pages, two maxima. Take the value from the API
+          before you size a deployment against either.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>One failure stops the group, and partial batch responses mean something else here</strong></div>
+      <div class="challenge-body">
+        <p>
+          On a standard queue, a failed message is a failed message. On FIFO, a failure is head-of-line
+          blocking by design:
+          <em>&ldquo;If your function returns an error, the function attempts all retries on the affected
+          messages before Lambda receives additional messages from the same group.&rdquo;</em> Every retry of
+          the stuck message happens before the group moves at all, which is correct &mdash; ordering cannot be
+          preserved any other way &mdash; and it means one poison message halts one tenant, one order, one
+          whatever-your-group-is, for the duration of the retry policy.
+        </p>
+        <p>
+          How long that is comes from the queue, not from the function:
+          <em>&ldquo;After your queue's visibility timeout runs out, the message reappears in the
+          queue.&rdquo;</em> and under throttling,
+          <em>&ldquo;Lambda continues to retry the message until the message's timestamp exceeds your queue's
+          visibility timeout, at which point Lambda drops the message.&rdquo;</em> The visibility timeout is the
+          clock on a blocked group.
+        </p>
+        <p>
+          Partial batch responses are available on FIFO and have to be written differently, which is the part
+          most often copied wrong from a standard-queue example:
+          <em>&ldquo;If you're using this feature with a FIFO queue, your function should stop processing
+          messages after the first failure and return all failed and unprocessed messages in
+          batchItemFailures.&rdquo;</em> with the reason given plainly &mdash;
+          <em>&ldquo;This helps preserve the ordering of messages in your queue.&rdquo;</em>
+        </p>
+        <p>
+          Read that against the standard-queue idiom, which is a <code>try</code>/<code>catch</code> inside a
+          loop over every record, continuing past failures and reporting only the ones that threw. On a FIFO
+          queue that idiom processes messages <em>after</em> a failed one and then asks for the failed one to be
+          redelivered &mdash; which is to say it reorders the group. The FIFO handler has to break out of the
+          loop and report the remainder as unprocessed, accepting redelivery of work it could have completed.
+          Throughput traded for the ordering you chose FIFO to get.
+        </p>
+        <p>
+          And the blunt version remains available and remains worse:
+          <em>&ldquo;If your function throws an exception, the entire batch is considered a complete
+          failure.&rdquo;</em> Across multiple groups in one batch, an exception fails the groups that had
+          nothing wrong with them.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <img src="/blog/assets/diagrams/arch-156-sqs-fifo-event-source-mappings.svg" alt="Diagram: why a Lambda event source mapping on an Amazon SQS FIFO queue is bounded by the producer's message group IDs rather than by its own settings. The message group is the unit of ordering: messages within the same message group are always processed one at a time, in strict order, ensuring that no two messages from the same group are processed simultaneously, while messages with different message group IDs may arrive or be processed out of order relative to one another. The enforcing mechanism is in-flight exclusion, because no additional messages from the same message group ID are returned until the first message is deleted or becomes visible again, so parallelism across a FIFO queue is parallelism across groups and nothing else; a message group ID is also required on every message, and sending without one fails. Three settings then each turn out to be bounded by that. BatchSize is 10 by default, and for FIFO queues the maximum is 10, or 10,000 if the event source mapping uses provisioned mode, but Amazon SQS does not return more messages from a message group while earlier messages from that group are in flight, so each batch contains at most 10 messages from each message group and the way to get larger batches is to send messages to more message groups. MaximumBatchingWindowInSeconds runs from 0 to 300 seconds and, for FIFO queues, can be set only on event source mappings that use provisioned mode, while a batch size greater than 10 requires a batch window of at least 1 second, so on FIFO a larger batch size implies a batch window which implies provisioned mode. Maximum concurrency accepts a number between 2 and 1,000 in the console, but for FIFO queues concurrent invocations are capped either by the number of message group IDs or the maximum concurrency setting, whichever is lower, so six message group IDs with maximum concurrency set to 10 gives a maximum of six concurrent invocations. Worked through, one group yields a batch of ten and a concurrency of one, six groups yield a batch of up to sixty and a concurrency of six, and a thousand groups can fill a batch of ten thousand. The two levers for raising FIFO throughput exclude each other: provisioned mode gives large batches and a batching window, maximum concurrency gives a hard ceiling, and you cannot use the maximum concurrency setting and provisioned mode at the same time, so under provisioned mode concurrency is governed through minimum and maximum poller counts instead - and the two AWS pages state different maxima for those poller counts, so the value should be taken from the API. On failure, one bad message blocks its group, because if the function returns an error it attempts all retries on the affected messages before Lambda receives additional messages from the same group, with the queue's visibility timeout as the clock. A FIFO handler must therefore stop processing messages after the first failure and return all failed and unprocessed messages in batchItemFailures, which helps preserve the ordering of messages in the queue; the familiar standard-queue batch loop that continues past failures and reports only what threw silently reorders a FIFO group, and a thrown exception makes the entire batch a complete failure including the groups that had nothing wrong with them. The closing point is to measure MessageGroupId cardinality before touching any setting, because if it is one, nothing configured on the consumer side will change anything.">
+
+    <p>
+      The standard-queue behaviour is worth holding beside this, because it is the baseline every intuition
+      about event source mappings is built from. There, Lambda ramps:
+      <em>&ldquo;Lambda starts processing five batches at a time with five concurrent invocations of your Event
+      Function.&rdquo;</em> adding up to 300 more concurrent invokes per minute, up to a documented ceiling
+      &mdash;
+      <em>&ldquo;The maximum number of invokes that an event source mapping can process simultaneously is
+      1,250.&rdquo;</em> None of that ramp applies to a FIFO queue with ten groups; ten groups is ten.
+    </p>
+    <p>
+      There is also a quiet cost to setting maximum concurrency on a standard queue, which belongs here because
+      it is the same class of surprise: Lambda normally scales down to as few as two concurrent invokes when a
+      queue is idle, but
+      <em>&ldquo;this optimization is not available when you enable the maximum concurrency setting.&rdquo;</em>
+      A setting added to bound the top end removes an optimisation at the bottom end.
+    </p>
+    <p>
+      One more latency floor applies whenever a batching window is in play:
+      <em>&ldquo;Lambda might wait for up to 20 seconds before invoking your function.&rdquo;</em> on a
+      low-traffic queue, even with a window configured below 20 seconds. On FIFO that only arises under
+      provisioned mode, which is where a batching window can exist at all &mdash; so the mode you turned on for
+      throughput brings a latency floor with it on quiet queues.
+    </p>
+    <p>
+      Finally, leaving provisioned mode has an order of operations:
+      <em>&ldquo;To remove ProvisionedPollerConfig from a FIFO queue event source mapping, set
+      MaximumBatchingWindowInSeconds to 0 and BatchSize to 10 or less.&rdquo;</em> before or within the same
+      update. The exit path has to undo the two settings provisioned mode enabled, in that order, or the
+      request is inconsistent with what a non-provisioned FIFO mapping is allowed to hold.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+
+    <h3>Capping concurrency at the group count is the only honest reading of the promise</h3>
+    <p>
+      If messages in a group must be processed one at a time and in order, then the number of groups with work
+      available is the number of things that can be happening at once. Lambda could have hidden this &mdash;
+      accepted a maximum concurrency of 1,000 on a six-group queue and quietly delivered six &mdash; and
+      instead it documents the cap as part of the contract. That makes the queue's throughput a property you
+      can compute before you deploy, from the producer's grouping, rather than a number you discover from a
+      dashboard.
+    </p>
+
+    <h3>Requiring provisioned mode for a large FIFO batch follows from in-flight exclusion</h3>
+    <p>
+      A batch of 10,000 from a FIFO queue can only be assembled by sampling across many groups, because each
+      group yields at most ten while it has messages in flight. That is a materially different polling job from
+      "read ten messages", and it needs pollers dedicated to it rather than the shared, elastic polling that
+      serves a default mapping. Gating the large batch behind provisioned mode is therefore not an upsell; it
+      is the honest prerequisite for doing the work the setting implies.
+    </p>
+
+    <h3>Reporting unprocessed messages as failures is the right trade for an ordered queue</h3>
+    <p>
+      Asking a FIFO handler to stop at the first failure and return everything after it looks wasteful &mdash;
+      work that would have succeeded is thrown away and redelivered. The alternative is worse in a way that is
+      hard to detect: a consumer that completes messages 3 to 10 while message 2 goes back on the queue has
+      silently reordered that group, and the application that asked for FIFO will be wrong rather than slow.
+      Redelivery is visible and recoverable; reordering is neither.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+
+    <h3>What each setting actually bounds on a FIFO queue</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Setting</th><th>Default</th><th>FIFO limit</th><th>What really bounds it</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>BatchSize</code></td>
+            <td>10</td>
+            <td>10, or 10,000 with provisioned mode</td>
+            <td>At most 10 messages per message group per batch, whatever the setting</td>
+          </tr>
+          <tr>
+            <td><code>MaximumBatchingWindowInSeconds</code></td>
+            <td>0</td>
+            <td>0&ndash;300, and only with provisioned mode</td>
+            <td>Unavailable at all without provisioned mode; required at 1s+ for batch size over 10</td>
+          </tr>
+          <tr>
+            <td><code>ScalingConfig.MaximumConcurrency</code></td>
+            <td>Off</td>
+            <td>2&ndash;1,000 in the console</td>
+            <td>The number of message group IDs, or this value, whichever is lower</td>
+          </tr>
+          <tr>
+            <td><code>ProvisionedPollerConfig</code></td>
+            <td>Off (2 / 200 when on)</td>
+            <td>Pages disagree on the maximum &mdash; check the API</td>
+            <td>Mutually exclusive with maximum concurrency</td>
+          </tr>
+          <tr>
+            <td><code>FunctionResponseTypes</code></td>
+            <td>Off</td>
+            <td><code>ReportBatchItemFailures</code></td>
+            <td>On FIFO, the handler must stop at the first failure and report the remainder</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Choosing the message group ID</td>
+            <td>Treat it as a capacity decision, in the producer's design review</td>
+            <td>It sets the concurrency ceiling and the per-batch yield; no consumer setting can raise either</td>
+          </tr>
+          <tr>
+            <td>Using one group for strict global ordering</td>
+            <td>Accept a concurrency of one, and size latency from that</td>
+            <td>In-flight exclusion means the group returns nothing more until the batch is deleted or visible again</td>
+          </tr>
+          <tr>
+            <td>Raising <code>BatchSize</code> above 10 on FIFO</td>
+            <td>Decide on provisioned mode first &mdash; it is the same decision</td>
+            <td>Over 10 needs provisioned mode and a batch window of at least a second</td>
+          </tr>
+          <tr>
+            <td>Wanting a large batch <em>and</em> a concurrency ceiling</td>
+            <td>Pick one; govern the other with poller counts</td>
+            <td>Maximum concurrency and provisioned mode cannot be used together</td>
+          </tr>
+          <tr>
+            <td>Porting a standard-queue handler to FIFO</td>
+            <td>Rewrite the batch loop to break at the first failure</td>
+            <td>Continuing past a failure and reporting it reorders the group</td>
+          </tr>
+          <tr>
+            <td>Protecting against a poison message</td>
+            <td>Size the visibility timeout and the redrive policy per group, not per queue</td>
+            <td>All retries on the affected messages happen before the group moves at all</td>
+          </tr>
+          <tr>
+            <td>Adding maximum concurrency to a standard queue</td>
+            <td>Know you are giving up the idle scale-down</td>
+            <td>The two-invoke optimisation is not available when the setting is enabled</td>
+          </tr>
+          <tr>
+            <td>Turning provisioned mode off again</td>
+            <td>Reset the window to 0 and the batch size to 10 or less first, or in the same request</td>
+            <td>A non-provisioned FIFO mapping cannot hold either value</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running</h3>
+    <ul>
+      <li>
+        The cardinality of <code>MessageGroupId</code> in production traffic, not in the design document. That
+        number is the concurrency ceiling.
+      </li>
+      <li>
+        Configured <code>BatchSize</code> against observed records per invocation. A large setting with small
+        batches is group cardinality, not a tuning problem.
+      </li>
+      <li>
+        Whether the handler's batch loop <code>break</code>s on first failure, on every FIFO consumer.
+      </li>
+      <li>
+        <code>ApproximateAgeOfOldestMessage</code> per queue alongside per-group skew &mdash; a single blocked
+        group does not move a queue-wide average much.
+      </li>
+      <li>
+        Any FIFO mapping carrying a batching window, which implies provisioned mode is on and billed.
+      </li>
+      <li>
+        Standard-queue mappings with maximum concurrency set and low steady traffic, which pay for the lost
+        scale-down.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Every number in a FIFO event source mapping is an upper bound on something the producer already decided.
+      Batch size bounds the sum of what groups will yield; maximum concurrency bounds a count that the group
+      cardinality bounds more tightly; the batching window exists only in a mode you turn on for a batch size
+      that the groups may not fill. None of it is hidden &mdash; all four sentences that govern it are in the
+      documentation, two of them in the same paragraph as the setting they contradict.
+    </p>
+    <p>
+      The reason this still catches teams is that the controlling variable lives in a different codebase. The
+      consumer's throughput is set in the producer's <code>SendMessage</code> call, by whoever chose what
+      <code>MessageGroupId</code> means, usually while thinking about correctness rather than about capacity.
+    </p>
+    <p>
+      The one I would act on is measuring group cardinality before touching any setting. If the answer is one,
+      no configuration on the consumer side will change anything, and the fix is a conversation about what
+      actually needs to be ordered with what.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Edge &mdash; CloudFront cache keys and the headers you forwarded: why adding a header to the cache key can halve your hit ratio, what the documented default behaviour is for query strings and cookies, and which of those decisions are made in the cache policy rather than in the distribution.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/lambda/latest/dg/with-sqs.html" target="_blank" rel="noopener">Using Lambda with Amazon SQS &#8212; the default of 10 messages per poll, that a FIFO batch window requires provisioned mode, the 300-second window and 10,000-message batch available under it, the one-second minimum window for a batch size over 10, the in-flight exclusion that limits a batch to ten messages per message group, the poller ranges, the 20-second low-traffic wait, the order of operations for removing <code>ProvisionedPollerConfig</code>, and that provisioned mode cannot be combined with the maximum concurrency setting</a></li>
+      <li><a href="https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html" target="_blank" rel="noopener">Configuring scaling behavior for SQS event source mappings &#8212; the standard-queue ramp from five concurrent invocations and the 1,250 ceiling, the loss of the idle scale-down when maximum concurrency is set, FIFO delivery order and per-group ordering, that all retries on an affected message precede any further messages from its group, and that FIFO concurrency is capped by the number of message group IDs or the maximum concurrency setting, whichever is lower</a></li>
+      <li><a href="https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-parameters.html" target="_blank" rel="noopener">Lambda parameters for Amazon SQS event source mappings &#8212; the <code>BatchSize</code> maxima for standard and FIFO queues, that a FIFO batching window requires provisioned mode, and the <code>ProvisionedPollerConfig</code> ranges that differ from the page above</a></li>
+      <li><a href="https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-errorhandling.html" target="_blank" rel="noopener">Handling errors for an SQS event source in Lambda &#8212; that a thrown exception fails the whole batch, that a FIFO handler should stop at the first failure and return all failed and unprocessed messages, that this preserves ordering, and the visibility-timeout behaviour on code errors and on throttling</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/using-messagegroupid-property.html" target="_blank" rel="noopener">Using the message group ID with Amazon SQS FIFO queues &#8212; that messages in a group are processed one at a time in strict order and never simultaneously</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-understanding-logic.html" target="_blank" rel="noopener">FIFO queue delivery logic in Amazon SQS &#8212; that a message group ID is required on every message, that groups have no ordering relative to each other, that a consumer cannot request a specific group, and that no further messages from a group are returned until the current ones are deleted or visible again</a></li>
+      <li><a href="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html" target="_blank" rel="noopener">Amazon SQS visibility timeout &#8212; further reading on the timeout that governs how long a blocked group stays blocked; no claim in this post rests on it</a></li>
+    </ul>
+  </div>
+
+</div>
