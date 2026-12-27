@@ -1229,7 +1229,7 @@ CHATGPT_MARKERS = [
 # At 3 the series label evicted the most specific tag, and the Kubernetes pill
 # disappeared entirely because its only three posts were all in the series.
 MAX_TAGS = 4
-CATEGORY_ORDER = ["All", "AWS Architecture Series", "Azure Architecture Series", "GCP Architecture Series", "AWS Weekly Lab", "Azure Weekly Lab", "GCP Weekly Lab", "Observability Series", "Data Series", "AWS Daily Intelligence", "AWS Weekly Intelligence", "Azure Weekly Intelligence", "GCP Weekly Intelligence", "30 Days of AWS Terraform", "AWS", "Azure", "GCP", "Terraform", "Databases & Ops", "Kubernetes", "GitOps", "AI", "Tech", "Career", "Health", "Life"]
+CATEGORY_ORDER = ["All", "AWS Architecture Series", "Azure Architecture Series", "GCP Architecture Series", "Observability Architecture Series", "AWS Weekly Lab", "Azure Weekly Lab", "GCP Weekly Lab", "Observability Series", "Data Series", "AWS Daily Intelligence", "AWS Weekly Intelligence", "Azure Weekly Intelligence", "GCP Weekly Intelligence", "30 Days of AWS Terraform", "AWS", "Azure", "GCP", "Terraform", "Databases & Ops", "Kubernetes", "GitOps", "AI", "Tech", "Career", "Health", "Life"]
 
 NAV_SVG = """<svg width="30" height="30" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg">
   <rect width="80" height="80" rx="16" fill="#11140F"/>
@@ -2607,6 +2607,7 @@ CLOUD_BY_LABEL = [
 # as one palette rather than a cloud family plus some other colours. Order
 # matters: the first match wins, so the more specific label is listed first.
 TOPIC_BY_LABEL = [
+    ("Observability Architecture Series", "topic topic-obs"),
     ("Observability Series", "topic topic-obs"),
     # Shares the Databases & Ops hue deliberately: a Data Series post carries
     # both labels and the two are one family. Listed before the bare tag so the
@@ -2633,7 +2634,7 @@ TOPIC_BY_LABEL = [
 
 # Series that carry no cloud accent. Without these the optgroup split files
 # "30 Days of AWS Terraform" and "Observability Series" under Topics.
-SERIES_LABELS = {"30 Days of AWS Terraform", "Observability Series"}
+SERIES_LABELS = {"30 Days of AWS Terraform", "Observability Series", "Observability Architecture Series"}
 
 
 def cloud_class(tags):
@@ -4807,6 +4808,7 @@ def main():
         _series_entry("Azure Weekly Lab", "Azure Weekly Lab", "azure+weekly+lab", total=53),
         _series_entry("GCP Weekly Lab", "GCP Weekly Lab", "gcp+weekly+lab", total=58),
         _series_entry("Observability Series", "Observability", "observability+series"),
+        _series_entry("Observability Architecture Series", "Observability Architecture", "observability+architecture+series"),
         _series_entry("AWS Daily Intelligence", "AWS Daily", "aws+daily+intelligence"),
         _series_entry("AWS Weekly Intelligence", "AWS Weekly", "aws+weekly+intelligence"),
         # Azure and GCP weekly were publishing but absent from this list, so the
