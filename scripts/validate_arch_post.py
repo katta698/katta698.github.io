@@ -109,7 +109,44 @@ SERIES = {
                      ('Services and Concepts', r'^(?:Cloud )?Services and Concepts\b'),
                      *MASTER_LAB_HEADINGS[2:]],
     },
-    # Observability Lab. Cross-cloud and evidence-led rather than a reading
+    # Data Series. The Architecture series shape applied to data platforms:
+    # documentation-led, one design decision per post, no deployment. Distinct
+    # from 'datalab' above, which is measured lab work on the same subjects and
+    # keeps the nine-section standard.
+    #
+    # The slug deliberately does not begin 'data-'. series_for_slug matches by
+    # prefix in dict order, so 'data-series-...' would be claimed by datalab's
+    # 'data-*' and judged against the lab schema. 'dataplatform-architecture-'
+    # shares no prefix with 'data-' and cannot collide whatever the dict order.
+    #
+    # Vendor-neutral by design: these posts compare engines, so doc_hosts spans
+    # every vendor the series is allowed to cite as a primary source.
+    'dataseries': {
+        'label': 'Data Series',
+        'series_label': 'Data Series',
+        'requires_diagram': True,
+        'file_prefix': 'dp-',
+        'slug_glob': 'dataplatform-architecture-*',
+        'labels': ['Databases & Ops', 'Data Series'],
+        'labels_subset': True,
+        'externally_built': False,
+        'ref_heading': 'Official Data Platform Reference',
+        'first_section': '<h2',
+        'vendor': 'Data platform',
+        'doc_hosts': ('docs.databricks.com', 'www.databricks.com', 'docs.delta.io',
+                      'iceberg.apache.org', 'docs.snowflake.com',
+                      'www.postgresql.org', 'duckdb.org'),
+        'shell_hosts': (),
+        'headings': [
+            ('Business Challenge',               r'^Business Challenge$'),
+            ('Architecture',                     r'^Architecture$'),
+            ('Why ...',                          r'^Why\b'),
+            ('... Decisions',                    r'Decisions$'),
+            ('Closing Thought',                  r'^Closing Thought$'),
+            ('Official Data Platform Reference', r'^Official Data Platform Reference$'),
+        ],
+    },
+    # Observability Series. Cross-cloud and evidence-led rather than a reading
     # of documentation, so its shape differs from the Architecture series: it
     # opens on the operational problem, carries an incident walkthrough, and
     # ends on takeaways rather than a closing thought. Registered here so the
@@ -117,12 +154,12 @@ SERIES = {
     # and reported a green, which is the failure mode the pre-push gate exists
     # to catch.
     'obs': {
-        'label': 'Observability Lab',
-        'series_label': 'Observability Lab',
+        'label': 'Observability Series',
+        'series_label': 'Observability Series',
         'requires_diagram': True,
         'file_prefix': 'obs-',
         'slug_glob': 'observability-*',
-        'labels': ['AWS', 'Observability Lab'],
+        'labels': ['AWS', 'Observability Series'],
         'labels_subset': True,
         'externally_built': False,
         'ref_heading': 'Repository and references',
@@ -147,36 +184,6 @@ SERIES = {
               ('conclusion',        r'^Conclusion$'),
               ('references',        r'^Repository and references$'),
           ],
-    },
-    # Observability Architecture Series. The documentation-grounded daily
-    # counterpart to the Observability Lab, which is measured. Same
-    # challenge-card shape as the per-cloud Architecture Series, but the only
-    # cross-cloud series on the site, so doc_hosts spans all three vendors and
-    # the reference heading drops "AWS".
-    'obsarch': {
-        'label': 'Observability Architecture Series',
-        'series_label': 'Observability Architecture Series',
-        'requires_diagram': True,
-        'file_prefix': 'obsarch-',
-        'slug_glob': 'observability-architecture-*',
-        'labels': ['Observability Architecture Series'],
-        'labels_subset': True,
-        'externally_built': False,
-        'ref_heading': 'Official References',
-        'first_section': 'id="challenge"',
-        'vendor': "the cloud provider's own",
-        'doc_hosts': ('docs.aws.amazon.com', 'aws.amazon.com',
-                      'learn.microsoft.com', 'azure.microsoft.com',
-                      'cloud.google.com', 'docs.cloud.google.com'),
-        'shell_hosts': ('docs.aws.amazon.com',),
-        'headings': [
-            ('Business Challenge',  r'^Business Challenge$'),
-            ('Architecture',        r'^Architecture$'),
-            ('Why ...',             r'^Why'),
-            ('... Decisions',       r'Decisions$'),
-            ('Closing Thought',     r'^Closing Thought$'),
-            ('Official References', r'^Official References$'),
-        ],
     },
     'arch': {
         'label': 'Architecture Series',
@@ -586,23 +593,16 @@ def series_for_slug(slug):
     if slug.startswith('week-'):
         key = lab_series_for_slug(slug)
         return (key, SERIES[key]) if key else (None, None)
-    # Longest prefix wins, not first in the dict. 'observability-architecture-'
-    # and 'observability-' both match an Observability Architecture Series
-    # slug, and first-match handed those posts to the Observability Lab --
-    # whose file_prefix is obs-, so every one of them failed with "no
-    # posts/obs-*.html declares this slug" while the real series went unchecked.
-    best = (0, None, None)
     for key, spec in SERIES.items():
         # Skip only the series that genuinely share the 'week-*' glob and are
         # resolved by label above. Testing series_label alone also skipped the
-        # Observability Lab, which sets one without sharing that glob, so
+        # Observability Series, which sets one without sharing that glob, so
         # its posts resolved to no series and were never checked.
         if spec['slug_glob'] == 'week-*' and spec.get('series_label'):
             continue
-        prefix = spec['slug_glob'].rstrip('*')
-        if slug.startswith(prefix) and len(prefix) > best[0]:
-            best = (len(prefix), key, spec)
-    return (best[1], best[2]) if best[1] else (None, None)
+        if slug.startswith(spec['slug_glob'].rstrip('*')):
+            return key, spec
+    return None, None
 
 errors = []
 warnings = []

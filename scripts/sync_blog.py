@@ -1229,7 +1229,7 @@ CHATGPT_MARKERS = [
 # At 3 the series label evicted the most specific tag, and the Kubernetes pill
 # disappeared entirely because its only three posts were all in the series.
 MAX_TAGS = 4
-CATEGORY_ORDER = ["All", "AWS Architecture Series", "Azure Architecture Series", "GCP Architecture Series", "Observability Architecture Series", "AWS Weekly Lab", "Azure Weekly Lab", "GCP Weekly Lab", "Observability Lab", "AWS Daily Intelligence", "AWS Weekly Intelligence", "Azure Weekly Intelligence", "GCP Weekly Intelligence", "30 Days of AWS Terraform", "AWS", "Azure", "GCP", "Terraform", "Databases & Ops", "Kubernetes", "GitOps", "AI", "Tech", "Career", "Health", "Life"]
+CATEGORY_ORDER = ["All", "AWS Architecture Series", "Azure Architecture Series", "GCP Architecture Series", "AWS Weekly Lab", "Azure Weekly Lab", "GCP Weekly Lab", "Observability Series", "Data Series", "AWS Daily Intelligence", "AWS Weekly Intelligence", "Azure Weekly Intelligence", "GCP Weekly Intelligence", "30 Days of AWS Terraform", "AWS", "Azure", "GCP", "Terraform", "Databases & Ops", "Kubernetes", "GitOps", "AI", "Tech", "Career", "Health", "Life"]
 
 NAV_SVG = """<svg width="30" height="30" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg">
   <rect width="80" height="80" rx="16" fill="#11140F"/>
@@ -2607,8 +2607,11 @@ CLOUD_BY_LABEL = [
 # as one palette rather than a cloud family plus some other colours. Order
 # matters: the first match wins, so the more specific label is listed first.
 TOPIC_BY_LABEL = [
-    ("Observability Architecture Series", "topic topic-obs"),
-    ("Observability Lab", "topic topic-obs"),
+    ("Observability Series", "topic topic-obs"),
+    # Shares the Databases & Ops hue deliberately: a Data Series post carries
+    # both labels and the two are one family. Listed before the bare tag so the
+    # series wins the styling, the same way the cloud series beat the cloud tag.
+    ("Data Series", "topic topic-db"),
     ("30 Days of AWS Terraform", "topic topic-tf30"),
     ("Terraform", "topic topic-terraform"),
     ("GitOps", "topic topic-gitops"),
@@ -2629,8 +2632,8 @@ TOPIC_BY_LABEL = [
 
 
 # Series that carry no cloud accent. Without these the optgroup split files
-# "30 Days of AWS Terraform" and both Observability series under Topics.
-SERIES_LABELS = {"30 Days of AWS Terraform", "Observability Lab", "Observability Architecture Series"}
+# "30 Days of AWS Terraform" and "Observability Series" under Topics.
+SERIES_LABELS = {"30 Days of AWS Terraform", "Observability Series"}
 
 
 def cloud_class(tags):
@@ -3537,9 +3540,9 @@ def build_index_page(posts, page_posts=None, page=1, total_pages=1):
                            p["title"]))
         for p in sorted(gcpweekly_posts, key=_gcpweekly_num, reverse=True)[:3]
     ]
-    # Observability Lab. Cross-cloud, so it takes a topic accent rather than
-    # a cloud one; titled "Observability Lab #N - ...", numbered like weekly.
-    obs_posts = [p for p in posts if "Observability Lab" in p["tags"]]
+    # Observability Series. Cross-cloud, so it takes a topic accent rather than
+    # a cloud one; titled "Observability Series #N - ...", numbered like weekly.
+    obs_posts = [p for p in posts if "Observability Series" in p["tags"]]
 
     def _obs_num(p):
         m = _re.search(r'#(\d+)', p["title"])
@@ -3547,7 +3550,7 @@ def build_index_page(posts, page_posts=None, page=1, total_pages=1):
 
     _obs_feed = [
         _feed_item(p, _obs_num(p) or None,
-                   _re.sub(r'^Observability Lab\s*#\d+\s*[-–—]\s*', '',
+                   _re.sub(r'^Observability Series\s*#\d+\s*[-–—]\s*', '',
                            p["title"]))
         for p in sorted(obs_posts, key=_obs_num, reverse=True)[:3]
     ]
@@ -4215,7 +4218,7 @@ document.documentElement.setAttribute('data-palette',p);}})();</script>
         ['weekly','AWS Wk',  'aws',   'AWS Weekly Intelligence — everything AWS shipped that week, ranked, in one place'],
         ['azweekly','Az Wk', 'azure', 'Azure Weekly Intelligence — everything Azure shipped that week, ranked, in one place'],
         ['gcpweekly','GCP Wk','gcp',  'GCP Weekly Intelligence — everything Google Cloud shipped that week, ranked, in one place'],
-        ['obs','Observability','obs', 'Observability Lab - one telemetry and incident-response capability proven end to end, with the evidence'],
+        ['obs','Observability','obs', 'Observability Series - one telemetry and incident-response capability proven end to end, with the evidence'],
         ['all','All',        '',      'Every post, newest first, across all series and topics']
       ];
       /* The accents, duplicated from blog.css because this runs before any
@@ -4803,8 +4806,7 @@ def main():
         _series_entry("AWS Weekly Lab", "AWS Weekly Lab", "aws+weekly+lab", total=55),
         _series_entry("Azure Weekly Lab", "Azure Weekly Lab", "azure+weekly+lab", total=53),
         _series_entry("GCP Weekly Lab", "GCP Weekly Lab", "gcp+weekly+lab", total=58),
-        _series_entry("Observability Lab", "Observability", "observability+lab"),
-        _series_entry("Observability Architecture Series", "Observability Architecture", "observability+architecture+series"),
+        _series_entry("Observability Series", "Observability", "observability+series"),
         _series_entry("AWS Daily Intelligence", "AWS Daily", "aws+daily+intelligence"),
         _series_entry("AWS Weekly Intelligence", "AWS Weekly", "aws+weekly+intelligence"),
         # Azure and GCP weekly were publishing but absent from this list, so the
