@@ -38,6 +38,29 @@ def check(page, base):
         query = page.evaluate('location.search')
         if selector:
             assert query
+        # Check ordinary taps with motion enabled as well as the reduced-motion
+        # disclosure checks below. A full-page transition would include the bar.
+        page.emulate_media(reduced_motion="no-preference")
+        page.evaluate("""() => {
+            window.stripTransitions = 0;
+            if (document.startViewTransition) {
+                const start = document.startViewTransition.bind(document);
+                document.startViewTransition = (...args) => {
+                    window.stripTransitions++;
+                    return start(...args);
+                };
+            }
+        }""")
+        for link in reversed(nav.all()):
+            link.tap()
+            expect(link).to_have_attribute("aria-current", "location")
+            offset = link.evaluate("""el => {
+                const bar = el.parentElement;
+                return bar.getBoundingClientRect().top - parseFloat(getComputedStyle(bar).top);
+            }""")
+            assert abs(offset) < 2, (path, link.text_content(), offset)
+        assert page.evaluate("window.stripTransitions") == 0
+        page.emulate_media(reduced_motion="reduce")
         for a in nav.all():
             a.tap()
             target = a.get_attribute('href')

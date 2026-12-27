@@ -137,9 +137,20 @@
   var forcedClip = parseInt((location.search.match(/[?&]clip=(\d+)/) || [])[1], 10);
   if (forcedClip >= 1 && forcedClip <= count) n = forcedClip;
 
-  // Video is one file per clip; audio is one file per theme. The picture
-  // changes daily, the ambience holds for the week — restarting a music bed
-  // at every midnight would be worse than letting it run.
+  // Normal visits follow the same day as the material picker. Explicit
+  // media previews still use the existing clip and soundtrack controls.
+  var scenes = {
+    mon: ['christmas', 1, 'scholar'],
+    tue: ['ocean', 2, 'cartographer'],
+    wed: ['christmas', 8, 'bookbinder'],
+    thu: ['rain', 1, 'philosopher'],
+    fri: ['mountains', 3, 'explorer'],
+    sat: ['forest', 4, 'naturalist'],
+    sun: ['rain', 6, 'archivist']
+  };
+  var preview = (forced && COUNTS[forced]) || forcedClip || /[?&]audio=/.test(location.search);
+  var scene = !preview && scenes[document.documentElement.dataset.palette];
+  if (scene) { theme = scene[0]; n = scene[1]; }
   function videoSources() {
     // The fallback index wraps on ocean's own count. Without this, a theme
     // with more clips than ocean (forest has 13) could ask for ocean-12,
@@ -156,6 +167,10 @@
   // this week gives a stable index — the same week always resolves to the same
   // track, so it is not random, just varied.
   function audioSources() {
+    if (scene) return {
+      themed: '/blog/assets/audio/ambience/' + scene[2] + '.mp3',
+      fallback: '/blog/assets/audio/' + theme + '-1.mp3'
+    };
     // Kept as the starting value so a theme with an odd clip/track ratio still
     // varies between recurrences rather than repeating the same short cycle.
     var wk = (isoWeek(now) - 1) % PLAN.length;
@@ -370,6 +385,22 @@
   var a = document.getElementById('beach-audio');
   if (a) {
     var as = audioSources();
+    var fadeFrame;
+    a.volume = 0;
+    a.addEventListener('playing', function () {
+      cancelAnimationFrame(fadeFrame);
+      var start = performance.now();
+      function fade(now) {
+        if (a.paused) return;
+        a.volume = .22 * Math.min(1, Math.max(0, (now - start) / 1600));
+        if (a.volume < .22) fadeFrame = requestAnimationFrame(fade);
+      }
+      fadeFrame = requestAnimationFrame(fade);
+    });
+    a.addEventListener('pause', function () {
+      cancelAnimationFrame(fadeFrame);
+      a.volume = 0;
+    });
     var audioFellBack = false;
     // The element is preload="none" on purpose — these files are megabytes and
     // most visitors never turn sound on. That means nothing is fetched until
@@ -385,6 +416,28 @@
       }
     });
     a.src = as.themed;
+    if (!preview) new MutationObserver(function () {
+      var next = scenes[document.documentElement.dataset.palette];
+      if (!next || next === scene) return;
+      scene = next;
+      theme = scene[0];
+      n = scene[1];
+      window.__heroTheme = {theme:theme, clip:n, week:isoWeek(now)};
+      if (v) {
+        vs = videoSources();
+        mobileClip = triedFallback = false;
+        v.poster = vs.themed.replace('/videos/', '/videos/posters/').replace('.mp4', '.webp');
+        var still = document.getElementById('hero-still');
+        if (still) still.src = v.poster;
+        else v.src = vs.themed;
+      }
+      var playing = !a.paused;
+      as = audioSources();
+      audioFellBack = false;
+      a.volume = 0;
+      a.src = as.themed;
+      if (playing) a.play().catch(function () {});
+    }).observe(document.documentElement, {attributes:true, attributeFilter:['data-palette']});
   }
 
   }

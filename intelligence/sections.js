@@ -8,6 +8,11 @@
   bar.setAttribute('aria-label', 'On this page');
   const links = [];
   const folds = [];
+  // Some touch browsers retain :focus-visible after tapping a disclosure.
+  main.addEventListener('pointerdown', event => {
+    main.classList.toggle('touch-heading', event.pointerType === 'touch');
+  }, true);
+  document.addEventListener('keydown', () => main.classList.remove('touch-heading'), true);
   function add(target, label, id, heading = target.querySelector('h2'), parts) {
     if (!target.id) target.id = id;
     target.classList.add('section-stop');
@@ -105,7 +110,7 @@
     });
   });
   reveal();
-  let active, frame, landing, transition;
+  let active, frame, landing, fadeIn;
   function shadeEdges() {
     const right = bar.scrollWidth - bar.clientWidth - bar.scrollLeft;
     const fade = n => n <= 1 ? '0px' : Math.min(26,n)+'px';
@@ -136,30 +141,17 @@
         event.shiftKey || event.altKey) return;
     event.preventDefault();
     const {link,target} = item;
-    const root = document.documentElement;
-    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    transition?.skipTransition();
-    const move = () => {
-      const top = parseFloat(getComputedStyle(bar).top) || 0;
-      const y = scrollY + target.getBoundingClientRect().top - top - bar.offsetHeight - 14;
-      if (location.hash !== link.hash) history.pushState(null,'',link.hash);
-      window.scrollTo({top:y,behavior:'instant'});
-      // Short final sections cannot always reach the top of the viewport.
-      landing = {link, y:scrollY};
-      mark(link);
-    };
-    if (!reduced && document.startViewTransition) {
-      root.classList.add('river-change');
-      const current = transition = document.startViewTransition(move);
-      current.finished.finally(() => {
-        if (current === transition) {
-          root.classList.remove('river-change');
-          transition = null;
-        }
-      });
-    } else {
-      move();
-      if (!reduced) target.animate?.([{opacity:.35},{opacity:1}],{duration:200,easing:'ease-out'});
+    // Keep the sticky controls out of the animation, including on rapid taps.
+    fadeIn?.cancel();
+    const top = parseFloat(getComputedStyle(bar).top) || 0;
+    const y = scrollY + target.getBoundingClientRect().top - top - bar.offsetHeight - 14;
+    if (location.hash !== link.hash) history.pushState(null, '', link.hash);
+    window.scrollTo({top:y, behavior:'instant'});
+    // Short final sections cannot always reach the top of the viewport.
+    landing = {link, y:scrollY};
+    mark(link);
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      fadeIn = target.animate?.([{opacity:.65}, {opacity:1}], {duration:160, easing:'ease-out'});
     }
   });
   function update() {
