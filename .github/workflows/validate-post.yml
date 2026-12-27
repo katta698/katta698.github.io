@@ -102,20 +102,33 @@ jobs:
           set -uo pipefail
           NAMES=$(echo "${{ steps.scope.outputs.files }}" | tr ' ' '\n' \
                   | sed 's|posts/||; s|\.html$||' | tr '\n' ' ')
+          # Each validator's exit code is kept and reported. They used to be
+          # `|| true` inside a report nobody failed on, so four claim checks
+          # ran on every post and decided nothing.
+          FAILED=""
           {
-            echo '### check_assertions'
-            python scripts/check_assertions.py $NAMES 2>&1 || true
-            echo
-            echo '### verify_claims'
-            python scripts/verify_claims.py $NAMES 2>&1 || true
-            echo
-            echo '### audit_claims'
-            python scripts/audit_claims.py $NAMES 2>&1 || true
-            echo
-            echo '### check_sources'
-            python scripts/check_sources.py $NAMES 2>&1 || true
+            for check in check_assertions verify_claims audit_claims check_sources; do
+              echo "### $check"
+              if ! python "scripts/$check.py" $NAMES 2>&1; then
+                FAILED="$FAILED $check"
+              fi
+              echo
+            done
           } > mechanical.txt
           cat mechanical.txt
+          if [ -n "$FAILED" ]; then
+            echo "::error::claim validation failed:$FAILED"
+            echo "failed=$FAILED" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+      - name: Keep the validation report
+        if: always() && steps.scope.outputs.files != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: claim-validation
+          path: mechanical.txt
+          retention-days: 90
 
       - name: Skip if no API key
         if: steps.scope.outputs.files != '' && env.ANTHROPIC_API_KEY == ''
@@ -172,3 +185,12 @@ jobs:
             exact sentence, what the cited page actually says, the URL you
             fetched, and the smallest correction that would fix it. Label it
             `validation`.
+
+      - name: Block on failed validation
+        # Last, not inline: a mechanical failure is exactly when the deep
+        # review is most worth having, so both run and this decides.
+        if: always() && steps.mechanical.outcome == 'failure'
+        run: |
+          echo "::error::Claim validation failed. See the claim-validation"
+          echo "::error::artifact. Fix the claims; do not publish this post."
+          exit 1
