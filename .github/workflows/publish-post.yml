@@ -109,19 +109,36 @@ jobs:
           SLUG: ${{ inputs.slug }}
         run: |
           set -o pipefail
-          # Blocking. This was `|| true`, so every check ran, printed its
-          # failures and published anyway -- the checks existed but decided
-          # nothing. A failure here stops the publish before anything reaches
-          # main. --ci still downgrades an unreachable vendor page to a report,
-          # because that is the network's fault and not the article's.
-          python scripts/prepublish.py --ci "$SLUG" 2>&1 | tee prepublish-report.txt
+          STEM=$(basename "$POST_SRC" .html)
+
+          # prepublish reports; it does not decide. Several of its checks exit
+          # non-zero when they match nothing -- check_lab_post_shape on a
+          # non-lab post, check_index_complete before the rebuild has run --
+          # so failing on it blocks every publish for reasons unrelated to the
+          # article.
+          python scripts/prepublish.py --ci "$SLUG" 2>&1 | tee prepublish-report.txt || echo "::warning::prepublish reported failures; see the artifact"
+
+          # These decide. They read THIS post's claims and sources, so a
+          # failure here is about the article and nothing else.
+          FAILED=""
+          for c in check_assertions verify_claims audit_claims check_sources; do
+            echo "### $c" >> claim-report.txt
+            python "scripts/$c.py" "$STEM" >> claim-report.txt 2>&1 || FAILED="$FAILED $c"
+          done
+          cat claim-report.txt
+          if [ -n "$FAILED" ]; then
+            echo "::error::claim validation failed:$FAILED -- fix the claims, not the check"
+            exit 1
+          fi
 
       - name: Keep the validation report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: prepublish-${{ inputs.slug }}
-          path: prepublish-report.txt
+          path: |
+            prepublish-report.txt
+            claim-report.txt
           retention-days: 90
 
       - name: Rebuild the site and push, regenerating on a rejected push
