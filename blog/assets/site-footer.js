@@ -57,9 +57,6 @@
     window.clearTimeout(timer);
     timer = window.setTimeout(function () {
       updateYear();
-      // The instrument is keyed on the date, so a tab left open overnight would
-      // otherwise still be showing yesterday's.
-      paintInstrument();
       scheduleMidnightRefresh();
     }, nextMidnight.getTime() - now.getTime() + 50);
   }
@@ -540,39 +537,24 @@
     ['🎹', 'Harmonium']
   ];
 
-  // Whole days since the epoch in LOCAL time -- a property of the date rather
-  // than of the visit, so everyone in a timezone sees the same instrument today.
-  //
-  // Date.now() straight through counts UTC days, which rolled the instrument
-  // over at 7pm in CDT: five hours before the palette, which keys on
-  // new Date().getDay() and turns at local midnight. Two things that are meant
-  // to change together were changing at different times of day, and the
-  // midnight repaint below was firing five hours after the fact.
-  function instrumentToday() {
-    var d = new Date();
-    var localDays = Math.floor(
-      (d.getTime() - d.getTimezoneOffset() * 60000) / 86400000);
-    var n = INSTRUMENTS.length;
-    return INSTRUMENTS[((localDays % n) + n) % n];
-  }
-
   function paintInstrument() {
-    var ins = instrumentToday();
-    // Published so the toggle handlers on both surfaces can restore today's
-    // glyph on pause instead of hardcoding a violin, which is what made the
-    // button snap back to an instrument that was not the one it started as.
-    window.jkInstrument = { glyph: ins[0], name: ins[1] };
-
-    var audio = document.getElementById('beach-audio');
-    if (audio && !audio.paused) return;   // sound is on; the button reads 🔊
-
+    window.jkInstrument = {glyph: '🎻', name: 'Violin'};
     var btn = document.getElementById('audio-toggle');
-    if (btn) {
-      btn.textContent = ins[0];
-      btn.title = ins[1] + ' — toggle beach sounds';
+    if (!btn) return;
+    var audio = document.getElementById('beach-audio');
+    function sync() {
+      var on = !!audio && !audio.paused;
+      btn.title = on ? 'Mute ambient sound' : 'Play ambient sound';
+      btn.setAttribute('aria-label', 'Ambient sound');
+      btn.setAttribute('aria-pressed', String(on));
+      document.documentElement.classList.toggle('jk-audio-on', on);
     }
-    var mIcon = document.getElementById('mobile-audio-icon');
-    if (mIcon) mIcon.textContent = ins[0];
+    sync();
+    if (audio) {
+      audio.addEventListener('playing', sync);
+      audio.addEventListener('pause', sync);
+      audio.addEventListener('error', sync);
+    }
   }
 
   function todayKey() {
