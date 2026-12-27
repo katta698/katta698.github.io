@@ -318,17 +318,10 @@
     sun: 'Sunday', mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday',
     thu: 'Thursday', fri: 'Friday', sat: 'Saturday'
   };
-  // Ground colours, copied from the seven rotation rules in blog.css. Hardcoded
-  // here on purpose: a swatch of Tuesday's bone has to render bone on a Friday,
-  // so it cannot come from a live token.
-  //
-  // `note` describes the COLOUR, never the day. The day-to-colour assignment was
-  // solved arithmetically -- 720 permutations, maximise the smallest consecutive
-  // gap -- so "Thursday is clay because Thursday is grounded" would be invented
-  // symbolism attached to the output of a sort. Each line is instead a fact from
-  // the palette itself: its hue, or its R-B warmth in the comment block that
-  // defines these seven rules in blog.css.
-  var GROUND = {
+  // Match the daily materials in site-footer.css. Solid colors keep
+  // the picker lightweight even when all seven choices are open.
+  var onConnect = location.pathname.startsWith('/connect/');
+  var GROUND = onConnect ? {
     mon: { name: 'stone blue',  light: '#EFF7FB', dark: '#191E20',
            note: 'the coolest of the seven',
            mean: 'distance, and cold water' },
@@ -350,15 +343,16 @@
     sun: { name: 'moss grey',   light: '#F5F7F2', dark: '#1D1E1B',
            note: 'green under grey',
            mean: 'what grows on things left alone' }
+  } : {
+    mon: { name: 'Scholar', light: '#d6b585', dark: '#402b20', note: 'Ivory vellum', mean: 'Espresso leather' },
+    tue: { name: 'Cartographer', light: '#b9a089', dark: '#423939', note: 'Pressed-flower atlas', mean: 'Nautical chart' },
+    wed: { name: 'Bookbinder', light: '#c7aa88', dark: '#623a23', note: 'Oat flax', mean: 'Braided cognac leather' },
+    thu: { name: 'Philosopher', light: '#ac9c8b', dark: '#393634', note: 'Handmade rag paper', mean: 'Charcoal slate' },
+    fri: { name: 'Explorer', light: '#c18c50', dark: '#47372b', note: 'Frayed papyrus', mean: 'Weathered walnut' },
+    sat: { name: 'Naturalist', light: '#d3b68e', dark: '#41402a', note: 'Botanical manuscript', mean: 'Moss linen' },
+    sun: { name: 'Archivist', light: '#afa49c', dark: '#372028', note: 'Moonlit letters', mean: 'Gilded charcoal leather' }
   };
 
-  // Null on a page that does not rotate. resume.html is the case: it is pinned
-  // to bone on purpose -- a resume is read once and often printed, so a colour
-  // that depends on the weekday is invisible to whoever is reading it -- and it
-  // therefore has no data-palette setter. Falling back to the computed day here
-  // made the footer announce "Thursday is clay" on a page that was bone, which
-  // is worse than saying nothing: it describes the rotation to the one reader
-  // who cannot see it.
   function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
 
   // Has the reader pinned a colour? The <head> setter on every page already
@@ -590,7 +584,7 @@
   function buildNavControl() {
     var k = todayKey();
     if (!k) return;                                   // page does not rotate
-    var anchor = document.querySelector('nav .theme-toggle');
+    var anchor = document.querySelector('nav .theme-toggle, .resume-back-nav .theme-toggle');
     if (!anchor) return;
 
     /* ADOPT the control if the page already carries it.
@@ -605,7 +599,7 @@
      * "Already there" has to mean "wire it", not "walk away". Building it is
      * now only the fallback for a page that has not been given one.
      */
-    var wrap = document.querySelector('nav .pal-nav, .nav .pal-nav');
+    var wrap = document.querySelector('nav .pal-nav, .nav .pal-nav, .resume-back-nav .pal-nav');
     if (wrap) {
       if (wrap.getAttribute('data-wired')) return;
       wrap.setAttribute('data-wired', '1');
@@ -714,8 +708,8 @@
     // colour, what it means, and what today's mark is. Three lines, each a step
     // dimmer than the last.
     return '<div class="pal-menu-head">' +
-             '<strong>' + cap(GROUND[k].name) + '</strong> — ' + GROUND[k].note +
-             '<span class="pal-mean">' + GROUND[k].mean + '</span>' +
+             '<strong>' + cap(GROUND[k].name) + '</strong>' + (onConnect ? ' — ' : ' · Day · ') + GROUND[k].note +
+             '<span class="pal-mean">' + (onConnect ? '' : 'Night · ') + GROUND[k].mean + '</span>' +
              '<span class="pal-mark-line"><span class="pal-mark-glyph" aria-hidden="true">' + m + '</span> ' + (MARK_MEAN[m] || '') + '</span>' +
            '</div>' +
            DAYS.map(function (d) {
