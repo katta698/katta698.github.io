@@ -1129,10 +1129,10 @@
   // top, which is the whole animation.
   function cairn() {
     return '<svg class="ck-cairn" viewBox="0 0 24 24" aria-hidden="true">' +
-      '<path class="ck-s1" d="M2 20l2-3 7-.5 5 .4 4-.3 2 3-2 2-8-.2-7 .3z"/>' +
-      '<path class="ck-s2" d="M4 14l2-2.5 6 .3 5-.5 2 2.5-1 2-7-.4-6 .4z"/>' +
-      '<path class="ck-s3" d="M7 9l2-2 5 .2 3-.4 1.5 2.4-2 1.3-4 .3-5-.4z"/>' +
-      '<path class="ck-s4" d="M8 4l1-2 5 .2 1.5 2-1 1.6-6 .1z"/>' +
+      '<ellipse class="ck-s1" cx="12" cy="19" rx="7" ry="2.6"/>' +
+      '<ellipse class="ck-s2" cx="11"   cy="14.4" rx="5" ry="2.3"/>' +
+      '<ellipse class="ck-s3" cx="13"   cy="10.4" rx="3.4" ry="1.9"/>' +
+      '<ellipse class="ck-s4" cx="11.6" cy="6.8"  rx="2.3" ry="1.5"/>' +
       '</svg>';
   }
 
