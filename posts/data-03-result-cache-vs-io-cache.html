@@ -1,0 +1,325 @@
+---
+title: "Data Series #3 — from_result_cache was false on all twelve reads, and nine of them were 100% IO-cached"
+date: '2026-12-27T12:00:00'
+labels:
+- Databricks
+- Delta Lake
+- Databases & Ops
+slug: data-03-result-cache-vs-io-cache
+verified: '2026-12-27'
+verified_claims:
+  - claim: "from_result_cache in system.query.history is documented as: TRUE indicates that the statement result was fetched from the cache."
+    source: https://docs.databricks.com/aws/en/admin/system-tables/query-history
+  - claim: "read_io_cache_percent in system.query.history is documented as: The percentage of bytes of persistent data read from the IO cache."
+    source: https://docs.databricks.com/aws/en/admin/system-tables/query-history
+  - claim: "cache_origin_statement_id is documented as: For query results fetched from cache, this field contains the statement ID of the query that originally inserted the result into the cache. If the query result is not fetched from cache, this field contains the query's own statement ID."
+    source: https://docs.databricks.com/aws/en/admin/system-tables/query-history
+  - claim: "read_bytes is documented as the total size of data read by the statement in bytes, and read_files as the number of files read after pruning."
+    source: https://docs.databricks.com/aws/en/admin/system-tables/query-history
+  - claim: "When a node fetches a Parquet file from remote cloud object storage it automatically stores a copy on its local storage in a fast intermediate format, and subsequent reads run locally and are significantly faster. The disk cache holds local files on a worker node and is populated automatically on first read."
+    source: https://docs.databricks.com/aws/en/optimizations/disk-cache
+  - claim: "The remote result cache is a serverless-only cache system that retains query results by persisting them as workspace system data."
+    source: https://docs.databricks.com/aws/en/sql/user/queries/query-caching
+  - claim: "To disable query result caching, you can run SET use_cached_result = false in the SQL editor."
+    source: https://docs.databricks.com/aws/en/sql/user/queries/query-caching
+  - claim: "The disk cache automatically detects changes to the underlying data files and invalidates accordingly."
+    source: https://docs.databricks.com/aws/en/sql/user/queries/query-caching
+  - claim: "After running APPLY (PURGE), the soft-deleted data may still exist in the old files, and you can run VACUUM to physically delete the old files."
+    source: https://docs.databricks.com/aws/en/sql/language-manual/delta-reorg-table
+  - claim: "On a partitioned table with deletion vectors enabled, MERGE can rewrite touched files instead of writing deletion vectors."
+    source: https://docs.databricks.com/aws/en/sql/language-manual/delta-merge-into
+  - claim: "Live deletion vectors cost the reader 912,045 more bytes on this table, which is 4.76% of what the purged table read."
+    observation: "Measured 2026-12-26: read_bytes 20062665 with one live deletion vector against 19150620 after REORG APPLY (PURGE), identical across all three measured repetitions of each state."
+    source: https://raw.githubusercontent.com/katta698/DataPlatform/3fc0a08f3461ae79a25f6f736cd4853da0c6c8d1/labs/02-deletion-vector-reads/results/read-metrics.json
+    derive: 912045 / 19150620 * 100
+    expect: 4.76
+  - claim: "Mean execution time was 269.0 ms with deletion vectors live and 258.3 ms after purge, a difference of 4.13% over three executions per state with overlapping ranges."
+    observation: "Measured 2026-12-26: execution_duration_ms 284, 257 and 266 live against 262, 260 and 253 purged, with from_result_cache false on all twelve reads and read_io_cache_percent 100 on all nine measured ones."
+    source: https://raw.githubusercontent.com/katta698/DataPlatform/3fc0a08f3461ae79a25f6f736cd4853da0c6c8d1/labs/02-deletion-vector-reads/results/cache-audit.json
+    derive: ((284 + 257 + 266) / 3 - (262 + 260 + 253) / 3) / ((262 + 260 + 253) / 3) * 100
+    expect: 4.13
+---
+
+<div id="jk-post">
+
+<div class="post-header">
+  <div class="post-eyebrow">Databases &amp; Ops &middot; Databricks</div>
+  <div class="post-title">Data Series #3 — from_result_cache was false on all twelve reads, and nine of them were 100% IO-cached</div>
+  <div class="post-subtitle">Series #2 proved its reads were not served from cache. It proved it against the wrong cache, and the latency half of its result did not survive the audit.</div>
+  <div class="post-meta">
+    <span>2026-12-27T12:00:00</span>
+    <span>Databricks Free Edition &middot; Delta Lake &middot; system.query.history</span>
+    <span>100% IO-cached on all nine measured reads</span>
+  </div>
+</div>
+
+  <div class="toc">
+    <h3>&#128203; In This Post</h3>
+    <ol>
+      <li><a href="#overview">Lab Overview</a></li>
+      <li><a href="#services">Services and Concepts</a></li>
+      <li><a href="#architecture">Architecture and Workflow</a></li>
+      <li><a href="#prerequisites">Prerequisites</a></li>
+      <li><a href="#implementation">Implementation</a></li>
+      <li><a href="#validation">Validation and Evidence</a></li>
+      <li><a href="#security-cost">Security and Cost</a></li>
+      <li><a href="#troubleshooting">Troubleshooting and Lessons</a></li>
+      <li><a href="#cleanup">Cleanup and Key Takeaways</a></li>
+    </ol>
+  </div>
+
+  <div class="section" id="lab-facts">
+    <table><tbody>
+      <tr><td><strong>Difficulty</strong></td><td>Intermediate</td></tr>
+      <tr><td><strong>Time</strong></td><td>About 30 minutes &mdash; one query against a system table, no deployment</td></tr>
+      <tr><td><strong>Measured cost</strong></td><td>$0.00 &mdash; Free Edition has no billing; this is not an estimate of a paid workspace</td></tr>
+      <tr><td><strong>Deployment</strong></td><td>None. An audit of an existing run, by run tag</td></tr>
+      <tr><td><strong>Full lab guide</strong></td><td><a href="https://github.com/katta698/DataPlatform/tree/main/labs/02-deletion-vector-reads">GitHub &mdash; SQL, results and the test table this audit revised</a></td></tr>
+    </tbody></table>
+  </div>
+
+  <div class="section" id="overview">
+    <h2>Lab Overview</h2>
+
+<p>Series #1 measured what a <code>MERGE</code> writes: 57,022,383 bytes with deletion vectors off against 811,998 with them on, a factor of 70.2. Series #2 measured what the reader pays for that, and published two numbers — <strong>4.76% more bytes read</strong> while a deletion vector is live, and <strong>4.13% more execution time</strong>.</p>
+
+<p>Both went out. Six days later only one of them was still defensible.</p>
+
+<p><strong>The question here is narrow: when a benchmark on a serverless warehouse reports <code>from_result_cache = false</code>, has it read from cloud storage?</strong> The answer is no. The column that tells you otherwise is one almost nobody selects, and Series #2 did not select it.</p>
+
+<p>Re-reading the same twelve statements by run tag: <code>from_result_cache</code> was <strong>false on all twelve</strong>, so the result cache genuinely did not answer and that negative test holds. <code>read_io_cache_percent</code> was <strong>100 on all nine measured reads</strong>. The warm-up pulled the files onto local SSD and every repetition that counted read them from there.</p>
+
+<p>The byte result is untouched. Bytes read is bytes read, and 4.76% stands. The latency result is not a difference between two table states — it is a difference between two warm reads, three of each, with overlapping ranges. It is now labelled a preliminary observation in Series #2, which is what it always was.</p>
+
+<p>This post is the audit, not a new deployment. It is short on infrastructure and long on one idea: <em>a negative test is only as good as the mechanism it names.</em></p>
+  </div>
+
+  <div class="section" id="services">
+    <h2>Services and Concepts</h2>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Service or concept</th><th>Purpose here</th><th>What it is</th></tr></thead>
+<tbody>
+<tr><td><code>system.query.history</code></td><td>Every number in this post</td><td>A Unity Catalog system table with one row per statement, recording bytes, files, rows, duration and cache provenance</td></tr>
+<tr><td>Result cache</td><td>The thing Series #2 correctly ruled out</td><td>Returns a stored <em>answer</em>. Nothing is read. Reported by <code>from_result_cache</code></td></tr>
+<tr><td>Disk cache (IO cache)</td><td>The thing it did not rule out</td><td>Caches the <em>data files</em> on local SSD. The read is real but local. Reported by <code>read_io_cache_percent</code></td></tr>
+<tr><td>Serverless SQL Warehouse</td><td>Ran the original twelve statements and this audit</td><td>Managed compute that starts on demand and stops itself</td></tr>
+<tr><td>Deletion vectors</td><td>The property Series #2 was measuring</td><td>A bitmap of dead row positions beside a data file, so a change does not rewrite the file</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>Databricks SQL documents more than one cache, and they fail differently. The <strong>local cache</strong> is in-memory and holds query results for the cluster's lifetime. The <strong>remote result cache</strong> is, verbatim, "a serverless-only cache system that retains query results by persisting them as workspace system data" — it survives warehouse restarts. Both are <em>result</em> caches: they hand back a stored answer and read nothing at all.</p>
+
+<p>The <strong>disk cache</strong> is different in kind. It caches files, not answers. The documentation is explicit that when a node fetches a Parquet file from remote object storage it "automatically stores a copy on its local storage in a fast intermediate format," after which subsequent reads "run locally and are significantly faster." The bytes are still read. They are read off a local disk.</p>
+
+<p><code>from_result_cache</code> reports on the first two and has nothing to say about the third. It was not wrong when it said false. It was answering a different question from the one the benchmark was asking.</p>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture and Workflow</h2>
+
+<p>Nothing is built. Series #2's harness tagged every statement with a run identifier, which is the only reason this audit is possible six days later — without a tag the reads are indistinguishable from one another in history.</p>
+
+<ol>
+  <li><strong>Three table states.</strong> <code>s1</code> before any correction, <code>s2</code> with one live deletion vector straight after a <code>MERGE</code>, <code>s3</code> after <code>REORG TABLE ... APPLY (PURGE)</code>.</li>
+  <li><strong>Four reads per state.</strong> One warm-up, discarded by design, then three measured repetitions. Twelve statements in total.</li>
+  <li><strong>The original capture</strong> selected <code>read_files</code>, <code>read_bytes</code>, <code>read_rows</code> and <code>execution_duration_ms</code>, and wrote them to <code>results/read-metrics.json</code>.</li>
+  <li><strong>The audit re-queries the same tag</strong> and adds the three columns the original <code>SELECT</code> omitted, writing <code>results/cache-audit.json</code>.</li>
+  <li><strong>Every percentage is re-derived</strong> from unrounded values against a single stated denominator.</li>
+</ol>
+
+<p>The table under test was 5,000,000 rows in two files, liquid-clustered on <code>order_ts</code> and unpartitioned, on a 2X-Small serverless warehouse.</p>
+  </div>
+
+  <div class="section" id="prerequisites">
+    <h2>Prerequisites</h2>
+
+<ul>
+  <li><strong>A completed run carrying a unique tag per statement.</strong> This is the one prerequisite that cannot be added retrospectively. Series #2 tagged its statements to defeat the result cache; the side effect is that the run stayed auditable.</li>
+  <li><strong>Rows still present in <code>system.query.history</code>.</strong> The table lags by several minutes on write, and the rows must survive until you return to them. Six days was fine here.</li>
+  <li><strong>Databricks Free Edition</strong>, a serverless SQL warehouse, and permission to read the <code>system</code> catalog.</li>
+  <li><strong>The three column names.</strong> <code>from_result_cache</code>, <code>read_io_cache_percent</code> and <code>cache_origin_statement_id</code>. The first is widely used. The second is the one that matters, and it is easy to go years without selecting it.</li>
+</ul>
+
+<p>No compute is provisioned beyond the audit query itself, and nothing is created, modified or dropped.</p>
+  </div>
+
+  <div class="section" id="implementation">
+    <h2>Implementation</h2>
+
+<p>The whole audit is one statement:</p>
+
+<pre><code class="language-sql">SELECT regexp_extract(statement_text, 'dvread-[0-9a-f]+-(s[0-9])-r[0-9]', 1) AS state,
+       regexp_extract(statement_text, 'dvread-[0-9a-f]+-s[0-9]-r([0-9])', 1) AS rep,
+       from_result_cache, cache_origin_statement_id, read_io_cache_percent,
+       read_bytes, read_partitions, execution_duration_ms AS exec_ms
+FROM system.query.history
+WHERE statement_text LIKE '%dvread-f1d6df68%'
+  AND statement_text LIKE '%SELECT COUNT%'
+  AND regexp_extract(statement_text, 'dvread-[0-9a-f]+-(s[0-9])-r[0-9]', 1) &lt;&gt; ''
+ORDER BY state, rep;</code></pre>
+
+<p>The trailing <code>regexp_extract(...) &lt;&gt; ''</code> drops unrelated history rows that match the text filter but carry no state tag. Without it the result set includes two rows of metadata queries that read 184,366 bytes and return nothing, which is exactly the kind of noise that makes a reader distrust a table.</p>
+
+<p>What the four columns mean, quoted from the system table reference rather than inferred:</p>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Column</th><th>Documented definition</th></tr></thead>
+<tbody>
+<tr><td><code>from_result_cache</code></td><td>"TRUE indicates that the statement result was fetched from the cache."</td></tr>
+<tr><td><code>read_io_cache_percent</code></td><td>"The percentage of bytes of persistent data read from the IO cache."</td></tr>
+<tr><td><code>read_bytes</code></td><td>"Total size of data read by the statement in bytes."</td></tr>
+<tr><td><code>cache_origin_statement_id</code></td><td>"For query results fetched from cache, this field contains the statement ID of the query that originally inserted the result into the cache. If the query result is not fetched from cache, this field contains the query's own statement ID."</td></tr>
+</tbody>
+</table>
+</div>
+  </div>
+
+  <div class="section" id="validation">
+    <h2>Validation and Evidence</h2>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>state</th><th>rep</th><th>from_result_cache</th><th>read_io_cache_percent</th><th>read_bytes</th><th>exec_ms</th></tr></thead>
+<tbody>
+<tr><td>s1</td><td>0 <em>warm-up</em></td><td>false</td><td><strong>0</strong></td><td>19,447,572</td><td>614</td></tr>
+<tr><td>s1</td><td>1</td><td>false</td><td>100</td><td>19,448,342</td><td>244</td></tr>
+<tr><td>s1</td><td>2</td><td>false</td><td>100</td><td>19,448,342</td><td>248</td></tr>
+<tr><td>s1</td><td>3</td><td>false</td><td>100</td><td>19,448,342</td><td>232</td></tr>
+<tr><td>s2</td><td>0 <em>warm-up</em></td><td>false</td><td><strong>97</strong></td><td>20,059,130</td><td>359</td></tr>
+<tr><td>s2</td><td>1</td><td>false</td><td>100</td><td>20,062,665</td><td>284</td></tr>
+<tr><td>s2</td><td>2</td><td>false</td><td>100</td><td>20,062,665</td><td>257</td></tr>
+<tr><td>s2</td><td>3</td><td>false</td><td>100</td><td>20,062,665</td><td>266</td></tr>
+<tr><td>s3</td><td>0 <em>warm-up</em></td><td>false</td><td><strong>2</strong></td><td>19,149,862</td><td>531</td></tr>
+<tr><td>s3</td><td>1</td><td>false</td><td>100</td><td>19,150,620</td><td>262</td></tr>
+<tr><td>s3</td><td>2</td><td>false</td><td>100</td><td>19,150,620</td><td>260</td></tr>
+<tr><td>s3</td><td>3</td><td>false</td><td>100</td><td>19,150,620</td><td>253</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>Measured 2026-12-26 UTC from <code>system.query.history</code>, run tag <code>f1d6df68</code>, committed as <code>results/cache-audit.json</code>.</p>
+
+<p>Read the <code>read_io_cache_percent</code> column top to bottom. Every warm-up is low — 0, 97, 2 — and every measured repetition is 100. That is the disk cache behaving exactly as documented: the warm-up populated it, the repetitions read locally. The harness was designed to discard cold-start cost and it succeeded so thoroughly that <strong>the only reads touching cloud storage in any measure are the three it throws away.</strong></p>
+
+<p><code>s2</code> rep 0 at 97% is the most informative cell in the table. It is the read immediately after the <code>MERGE</code>, and the documentation accounts for it: the disk cache "automatically detects changes to the underlying data files" and invalidates accordingly. The <code>MERGE</code> added one small file and a deletion vector while the rest of the table stayed cached. 97% is the proportion that survived invalidation.</p>
+
+<h3>The test table, revised</h3>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Test</th><th>Expected</th><th>Actual</th><th>Status</th></tr></thead>
+<tbody>
+<tr><td>T3 — Bytes read, deletion vectors live</td><td>more than after cleanup</td><td>20,062,665</td><td>Pass</td></tr>
+<tr><td>T4 — Bytes read, after purge</td><td>lower</td><td>19,150,620</td><td>Pass</td></tr>
+<tr><td>T5 — Execution time, live vs purged</td><td>measurable difference</td><td>269.0 ms vs 258.3 ms; ranges overlap</td><td><strong>Inconclusive</strong></td></tr>
+<tr><td>T6 — Each state scans the same rows</td><td>identical</td><td>4,615,120 both</td><td>Pass</td></tr>
+<tr><td>T7 — Each state returns the same COUNT and SUM</td><td>identical</td><td>never captured</td><td><strong>Gap</strong></td></tr>
+<tr><td>N1 — No read served from the result cache</td><td><code>from_result_cache</code> false</td><td>false, 12 of 12</td><td>Pass</td></tr>
+<tr><td>N2 — The purge actually purged</td><td>0 live before s3</td><td>0, verified before measuring</td><td>Pass</td></tr>
+<tr><td>N3 — Warm-up discarded, not counted</td><td>rep 0 excluded</td><td>rep 0 slowest in all three states</td><td>Pass</td></tr>
+<tr><td>N4 — Reads not served from local disk cache</td><td><code>read_io_cache_percent</code> low</td><td><strong>100 on every measured read</strong></td><td><strong>Fail</strong></td></tr>
+</tbody>
+</table>
+</div>
+
+<p>N4 did not exist before this audit. It fails, and it is published failing.</p>
+
+<h3>Re-deriving the percentages</h3>
+
+<pre><code>read_bytes   20,062,665 live  -  19,150,620 purged  =  912,045
+             912,045 / 19,150,620                   =  4.7625%
+
+exec_ms      (284+257+266)/3 = 269.0000 live
+             (262+260+253)/3 = 258.3333 purged
+             10.6667 / 258.3333                     =  4.1290%
+             ranges  257-284 live   253-262 purged  -> overlapping</code></pre>
+
+<p>Both figures are quoted against the purged state. Against the live state instead, the byte difference is 4.55% — the same measurement with a different denominator, which is why the denominator is now named everywhere it appears.</p>
+
+<p>Three executions per state do not establish a distribution, and the ranges overlap across five milliseconds. Combined with the cache finding, the latency figure supports <em>"no large penalty was observed on a warm read of this table"</em> and nothing stronger.</p>
+  </div>
+
+  <div class="section" id="security-cost">
+    <h2>Security and Cost</h2>
+
+<p><strong>Measured cost: $0.00.</strong> Free Edition has no billing and <code>system.billing.usage</code> returns zero rows, confirmed in Series #1. The audit itself is a single system-table query.</p>
+
+<p>This post deliberately makes <strong>no claim</strong> about how 4.76% more bytes read relates to a bill. I looked for a verbatim statement of the serverless billing basis in the current documentation and did not find one I could quote, so there is nothing here to cite — and an unsourced cost model is worse than silence. Bytes are not dollars until someone measures dollars.</p>
+
+<p>On security: <code>system.query.history</code> carries statement text and identity columns. Every figure published from it in this series passes through a redaction step before it reaches a post or a screenshot, and this audit added <code>cache_origin_statement_id</code> to that redaction list — it is a statement identifier, and the capture in the repository shows it as <code>redacted</code> on all twelve rows.</p>
+  </div>
+
+  <div class="section" id="troubleshooting">
+    <h2>Troubleshooting and Lessons</h2>
+
+<p><strong>Problem.</strong> A negative test passed against the wrong mechanism.<br>
+<strong>Root cause.</strong> Series #2 asserted "no read is served from cache" and tested <code>from_result_cache</code>. That column reports only on result caching. The disk cache is a separate mechanism with a separate column.<br>
+<strong>Resolution.</strong> Add <code>read_io_cache_percent</code>, reclassify the latency result, publish N4 as a failure.<br>
+<strong>Lesson.</strong> For every negative test, name the specific mechanism it rules out, then ask what else produces the same reading. The gap between "ruled out the result cache" and "ruled out cache" is this entire post.</p>
+
+<p><strong>Problem.</strong> <code>cache_origin_statement_id</code> was populated on all twelve rows, which reads like twelve cache hits.<br>
+<strong>Root cause.</strong> It is not a hit indicator. Per the documentation, when a result is not fetched from cache "this field contains the query's own statement ID."<br>
+<strong>Lesson.</strong> A populated column is not evidence. Reading this one without reading its definition would have produced the exact opposite of the correct conclusion.</p>
+
+<p><strong>Problem.</strong> Three attempts were needed to defeat the result cache — a nonce in a comment (normalised away), a constant comparison (folded at compile time), and finally <code>AND order_id &gt; -17</code>, which references a column and survives into the plan.<br>
+<strong>Root cause.</strong> There is a documented switch: "To disable query result caching, you can run <code>SET use_cached_result = false</code> in the SQL editor."<br>
+<strong>Caveats before reaching for it.</strong> It governs <em>result</em> caching only, so it would not have changed a single number in the table above — the disk cache is unaffected and the measured repetitions would still have been 100% local. And the Statement Execution API runs each statement in its own session, so a bare <code>SET</code> does not carry forward. The plan-changing predicate was more work than necessary, and it solved the smaller of the two problems.<br>
+<strong>Lesson.</strong> Read the caching documentation before engineering around the cache.</p>
+
+<p><strong>Problem.</strong> The warm-up worked too well.<br>
+<strong>Lesson.</strong> Discarding the first read removes compile and cold-cache cost, which is right when comparing two states and wrong when the question involves storage at all. If the cold read is the case you care about, the warm-up is not noise reduction — it is the measurement.</p>
+
+<h3>Limitations</h3>
+
+<ul>
+  <li><strong>No cold-read measurement exists.</strong> Every measured read was 100% cached. What live deletion vectors cost a reader fetching from cloud storage is unmeasured, and that is where the extra bytes would matter most.</li>
+  <li><strong>Equal answers were never verified.</strong> <code>read_rows</code> matches across <code>s2</code> and <code>s3</code>, showing the same rows were scanned. That is not proof the two states returned the same <code>COUNT</code> and <code>SUM</code>: the harness recorded metrics only and the table was dropped at cleanup. The correctness of <code>REORG</code> is a documented guarantee here, not a tested one.</li>
+  <li><strong>One table, one batch, one shape.</strong> 5,000,000 rows in two files, one correction batch, one live deletion vector, one full-scan aggregate, one 2X-Small warehouse.</li>
+  <li><strong>Unpartitioned.</strong> <code>read_partitions</code> is 0 throughout. On a partitioned table the documentation states that "<code>MERGE</code> can rewrite touched files instead of writing deletion vectors," in which case the state measured here may never arise.</li>
+</ul>
+  </div>
+
+  <div class="section" id="cleanup">
+    <h2>Cleanup and Key Takeaways</h2>
+
+<p>Nothing to tear down. The audit creates no objects and the table under test was dropped when Series #2 finished. Worth noting for anyone repeating the original lab: <code>REORG ... APPLY (PURGE)</code> does not reclaim storage. The documentation is blunt — "After running <code>APPLY (PURGE)</code>, the soft-deleted data may still exist in the old files," and "you can run <code>VACUUM</code> to physically delete the old files."</p>
+
+<p>Takeaways:</p>
+
+<ol>
+  <li><strong><code>from_result_cache = false</code> does not mean bytes crossed a network.</strong> It means a stored answer was not returned. On a serverless warehouse those are different facts reported by different columns, and only one of them is habitually checked.</li>
+  <li><strong>Select <code>read_io_cache_percent</code> in every benchmark.</strong> At 100, you are measuring local SSD. The byte counts still stand; the timings become a warm-read comparison.</li>
+  <li><strong>A test that passes on the wrong column is worse than no test</strong>, because it converts an open question into a settled one.</li>
+  <li><strong>Byte counts survived; the timing did not.</strong> 70.2× fewer bytes written and 4.76% more bytes read are both platform metrics independent of caching. The 4.13% latency figure is three warm executions per state with overlapping ranges, and is now labelled as such.</li>
+  <li><strong>Publish the failing test.</strong> N4 fails. Leaving it out would have left a cleaner table and a worse post.</li>
+</ol>
+
+<h3>References</h3>
+
+<p>Evidence, at an immutable commit:</p>
+
+<ul>
+<li><a href="https://github.com/katta698/DataPlatform/blob/3fc0a08f3461ae79a25f6f736cd4853da0c6c8d1/labs/02-deletion-vector-reads/results/cache-audit.json"><code>results/cache-audit.json</code></a> — the twelve rows above, captured 2026-12-26 UTC at commit <code>3fc0a08</code></li>
+<li><a href="https://github.com/katta698/DataPlatform/blob/3fc0a08f3461ae79a25f6f736cd4853da0c6c8d1/labs/02-deletion-vector-reads/results/read-metrics.json"><code>results/read-metrics.json</code></a> — the original capture, showing which columns were and were not selected</li>
+<li><a href="https://github.com/katta698/DataPlatform/blob/3fc0a08f3461ae79a25f6f736cd4853da0c6c8d1/labs/02-deletion-vector-reads/sql/20_cache_audit.sql"><code>sql/20_cache_audit.sql</code></a> — the audit query</li>
+<li><a href="https://github.com/katta698/DataPlatform/blob/3fc0a08f3461ae79a25f6f736cd4853da0c6c8d1/labs/02-deletion-vector-reads/TESTS.md"><code>TESTS.md</code></a> — the revised test table including N4</li>
+</ul>
+
+<p>Vendor documentation, read 2026-12-27:</p>
+
+<ul>
+<li><a href="https://docs.databricks.com/aws/en/admin/system-tables/query-history">Query history system table</a> — definitions for all four columns</li>
+<li><a href="https://docs.databricks.com/aws/en/optimizations/disk-cache">Disk cache</a> — what is cached, where, and that population is automatic on first read</li>
+<li><a href="https://docs.databricks.com/aws/en/sql/user/queries/query-caching">Query caching in Databricks SQL</a> — the caches, invalidation, and <code>use_cached_result</code></li>
+<li><a href="https://docs.databricks.com/aws/en/sql/language-manual/delta-reorg-table">REORG TABLE</a> — that <code>APPLY (PURGE)</code> rewrites without deleting</li>
+<li><a href="https://docs.databricks.com/aws/en/sql/language-manual/delta-merge-into">MERGE INTO</a> — partitioned-table behaviour with deletion vectors enabled</li>
+</ul>
+
+<p>Earlier in this series: <a href="/blog/data-01-delta-merge-write-amplification/">#1, the MERGE that rewrote 4.9 million rows to change 34,862</a>, and <a href="/blog/data-02-deletion-vector-read-cost/">#2, what deletion vectors cost a reader</a>.</p>
+  </div>
+
+</div>
