@@ -1416,6 +1416,22 @@
       rebuildDayRow();
       applyFilters();
     }
+    const defaultEmpty = emptyEl && Array.from(emptyEl.childNodes);
+    const todayButton = button(stones,'Today',()=>change(()=>{
+      const date = isoLocal(new Date());
+      open = '';
+      if (activeDay === date) {
+        chooseDate();
+      } else {
+        // A one-tap shortcut should show every post published today.
+        activeTopic = 'all';
+        searchTerm = riverSearch.value = '';
+        if (activeTag !== 'all' || activeService !== 'all') setTag('all');
+        chooseDate(date.slice(0,4),date.slice(5,7),date);
+      }
+      const top = parseFloat(getComputedStyle(builtStack).top) || 0;
+      window.scrollBy(0, grid.getBoundingClientRect().top - top - builtStack.offsetHeight);
+    }),'rock');
     for (const title of ['Topics','Date','Sort']) {
       const b = button(stones,title,()=>{
         if (open === title) return close();
@@ -1482,7 +1498,21 @@
       const focused = document.activeElement;
       const oldPos = panel.scrollTop;
       const restore = panel.contains(focused) && focused.textContent;
-      for(const b of stones.children) b.setAttribute('aria-expanded',String(open===b.textContent));
+      const todayActive = activeDay === isoLocal(new Date());
+      todayButton.setAttribute('aria-pressed',String(todayActive));
+      if (emptyEl) {
+        const noPostsToday = hydrated && todayActive && !dayCounts()[activeDay];
+        if (noPostsToday && !emptyEl.querySelector('a')) {
+          emptyEl.replaceChildren();
+          el(emptyEl,'','h3').textContent = 'No posts today.';
+          const latest = el(emptyEl,'','a');
+          latest.href = '/blog/';
+          latest.textContent = 'View latest posts →';
+        } else if (!noPostsToday && emptyEl.firstChild !== defaultEmpty[0]) {
+          emptyEl.replaceChildren(...defaultEmpty);
+        }
+      }
+      for(const b of stones.querySelectorAll('[aria-controls]')) b.setAttribute('aria-expanded',String(open===b.textContent));
       chips.replaceChildren();
       if(activeTag!=='all') button(chips,(topicSel.selectedOptions[0]?.textContent.replace(/ \(\d+\)$/,'')||activeTag)+' ×',()=>setTag('all'));
       if(activeDay!=='all'||activeYear!=='all') button(chips,(activeDay!=='all'?activeDay:((MONTH_NAMES[+activeMonth-1]||'')+' '+activeYear).trim())+' ×',()=>chooseDate());
