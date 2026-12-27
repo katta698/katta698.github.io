@@ -630,7 +630,7 @@ def build():
 
     body = []
     body.append('<div class="ev-wrap"><div class="ev-head">')
-    body.append("<h1>Cloud events</h1>")
+    body.append("<a class=\"intel-return\" href=\"/intelligence/\">&larr; Intelligence</a><h1>Cloud events</h1>")
     from intel_notes import panel
     body.append('<p class="ev-lede">Selected dates from official calendars. Confirm details with the organizer before booking.</p>')
     counts = [sum(e['cloud']==c for e in upcoming) for c in clouds]

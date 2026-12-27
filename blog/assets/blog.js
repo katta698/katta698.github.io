@@ -1364,6 +1364,26 @@
     const shortcuts = document.querySelector('#section-jumps.wood');
     if (shortcuts) dockRow.append(shortcuts);
     panel.id = 'river-panel';
+    const compact = matchMedia('(max-width:820px)');
+    let topicQuery = '';
+    function searchTopics() {
+      const query = topicSearch.value.trim().toLowerCase();
+      topicQuery = topicSearch.value;
+      let matches = 0;
+      for (const item of panel.querySelectorAll('.wide')) {
+        item.hidden = !item.textContent.toLowerCase().includes(query);
+        if (!item.hidden) matches++;
+      }
+      empty.hidden = matches > 0;
+    }
+    const topicSearch = document.createElement('input');
+    topicSearch.type = 'search';
+    topicSearch.placeholder = 'Search topics';
+    topicSearch.setAttribute('aria-label','Search topics');
+    topicSearch.addEventListener('input',searchTopics);
+    const empty = document.createElement('p');
+    empty.textContent = 'No matching topics';
+    empty.setAttribute('role','status');
     const days = Object.keys(dayCounts()).sort().reverse();
     const archiveYears = Array.from(yearSel.options, o=>o.value).filter(y=>/^\d{4}$/.test(y)).sort().reverse();
     let open = '', calendar = false;
@@ -1399,6 +1419,7 @@
     for (const title of ['Topics','Date','Sort']) {
       const b = button(stones,title,()=>{
         if (open === title) return close();
+        topicQuery = '';
         open = title;
         calendar = activeDay !== 'all';
         refreshRiver();
@@ -1407,6 +1428,21 @@
       },'rock');
       b.setAttribute('aria-controls',panel.id);
     }
+    document.addEventListener('pointerdown',e=>{
+      if (compact.matches && open && !panel.contains(e.target) && !stones.contains(e.target)) {
+        open = '';
+        refreshRiver();
+      }
+    });
+    let dragStart;
+    panel.addEventListener('touchstart', e=>{
+      dragStart = panel.scrollTop <= 0 && e.touches.length === 1 ? e.touches[0].clientY : null;
+    }, {passive:true});
+    panel.addEventListener('touchend', e=>{
+      if (compact.matches && dragStart != null && e.changedTouches[0].clientY - dragStart > 70) close();
+      dragStart = null;
+    });
+    compact.addEventListener('change',()=>{ if(open) close(); });
     root.addEventListener('keydown',e=>{
       if (e.key === 'Escape' && open) { e.stopPropagation(); close(); }
     });
@@ -1459,6 +1495,15 @@
         setTag('all'); chooseDate();
       },'clear');
       panel.replaceChildren();
+      if (open && compact.matches) {
+        const head = el(panel,'filter-title');
+        head.textContent = open;
+        button(head,'Close',close);
+        if (open === 'Topics') {
+          topicSearch.value = topicQuery;
+          panel.append(topicSearch);
+        }
+      }
       if(open==='Date') drawDate();
       if(open==='Topics') for(const o of topicSel.options) {
         button(panel,o.textContent,()=>change(()=>{setTag(o.value);close();}),'wide'+(o.value===activeTag?' on':''));
@@ -1466,6 +1511,11 @@
       if(open==='Sort') ['Newest first','Oldest first'].forEach((label,i)=>{
         button(panel,label,()=>change(()=>{if(!!i!==sortAsc)sortBtn.click();close();}),'wide'+(!!i===sortAsc?' on':''));
       });
+      if (open === 'Topics' && compact.matches) {
+        panel.append(empty);
+        searchTopics();
+        if (focused === topicSearch) topicSearch.focus({preventScroll:true});
+      }
       if(restore) Array.from(panel.querySelectorAll('button')).find(b=>b.textContent===restore)?.focus({preventScroll:true});
       panel.scrollTop = oldPos;
     };

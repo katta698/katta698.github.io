@@ -540,7 +540,7 @@ def build():
 
     body = [
         "<body>", bep.nav_html(), '<main class="cl">',
-        "<h1>Cloud economics</h1>",
+        "<a class=\"intel-return\" href=\"/intelligence/\">&larr; Intelligence</a><h1>Cloud economics</h1>",
         '<p class="cl-lede">Quarterly revenue and the regions where each cloud operates.</p>',
         '<section class="cl-sec"><h2>What they earn</h2>',
         '<p class="cl-note">Revenue from each '

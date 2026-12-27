@@ -2880,3 +2880,23 @@
     start();
   }
 })();
+
+// Some mobile keyboards shrink only the visual viewport. Keep fixed panels
+// inside it without changing the page scale or overriding pinch zoom.
+(() => {
+  const view = window.visualViewport;
+  if (!view || !document.querySelector('#stone-links, #filters, .filter-stack, article .post-body, #pn-form, #ai-q')) return;
+  function fit() {
+    const typing = document.activeElement?.matches('input,textarea') && view.scale === 1;
+    const raised = typing && innerWidth <= 820 && innerHeight - view.height > 100;
+    document.body.classList.toggle('keyboard-open', !!raised);
+    if (raised) {
+      document.body.style.setProperty('--keyboard-inset', Math.max(0, innerHeight - view.height - view.offsetTop) + 'px');
+      document.body.style.setProperty('--keyboard-height', view.height + 'px');
+    }
+  }
+  view.addEventListener('resize', fit);
+  view.addEventListener('scroll', fit);
+  document.addEventListener('focusin', fit);
+  document.addEventListener('focusout', fit);
+})();

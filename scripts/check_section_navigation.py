@@ -33,7 +33,10 @@ def check(page, base):
         if path.endswith('whats-new'):
             page.locator('#more').tap()
             expect(page.locator(selector)).to_have_count(30)
+            nav.first.tap()
+            expect(page.locator('#news-filters')).to_be_visible()
             page.locator('#f-cloud').select_option('azure')
+            page.locator('#news-filters .filter-title button').tap()
             page.locator('#q').fill('azure')
         query = page.evaluate('location.search')
         if selector:
@@ -53,6 +56,12 @@ def check(page, base):
         }""")
         for link in reversed(nav.all()):
             link.tap()
+            if link.get_attribute('href') == '#filters':
+                expect(page.locator('#news-filters')).to_be_visible()
+                expect(page.locator('#f-cloud')).to_have_value('azure')
+                page.keyboard.press('Escape')
+                expect(page.locator('#news-filters')).to_be_hidden()
+                continue
             expect(link).to_have_attribute("aria-current", "location")
             offset = link.evaluate("""el => {
                 const bar = el.parentElement;
@@ -64,6 +73,11 @@ def check(page, base):
         for a in nav.all():
             a.tap()
             target = a.get_attribute('href')
+            if target == '#filters':
+                expect(page.locator('#news-filters')).to_be_visible()
+                page.locator('#news-filters .filter-title button').tap()
+                assert page.evaluate('location.search') == query
+                continue
             button = page.locator(target+' .section-toggle').first
             if target == "#jump-sources":
                 assert page.locator(target).evaluate("el=>el.open")

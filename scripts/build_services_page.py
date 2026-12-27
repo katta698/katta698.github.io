@@ -433,7 +433,7 @@ def build():
     week_start=(datetime.date.fromisoformat(generated)-datetime.timedelta(days=6)).isoformat()
     week_total=sum(len({row[2] for row in records if row[1]==c and week_start<=row[0]<=generated}) for c in range(3))
     labels = [[r[0]]+[' / '.join(v) for v in r[1:]] for r in JOBS]
-    b = ['<main class="sv-wrap"><div class="sv-head"><h1>Cloud momentum</h1>',
+    b = ['<main class="sv-wrap"><div class="sv-head"><a class="intel-return" href="/intelligence/">&larr; Intelligence</a><h1>Cloud momentum</h1>',
          '<p class="sv-sub">Which services are getting more attention in cloud announcements?</p></div>',
          panel('services', generated, f'{week_total:,} announcements in 7 days · {len(JOBS)} workloads',
                dict(rows=records,jobs=labels,end=generated,start=start)),

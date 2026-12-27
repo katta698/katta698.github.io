@@ -985,7 +985,7 @@ def build():
     # the mark, and the sentence under it carries the words a search engine
     # and a screen reader need -- an aria-label on the mark says "j dot A I"
     # so it is not read as a word.
-    b.append('<h1 class="ai-mark" aria-label="j dot A I">'
+    b.append('<a class="intel-return" href="/intelligence/">&larr; Intelligence</a><h1 class="ai-mark" aria-label="j dot A I">'
              '<span class="jm">j</span><span class="dot">.</span>'
              '<span class="ai">AI</span></h1>')
     b.append('<p class="ai-sub">Model prices, capabilities and release notes.</p>')
