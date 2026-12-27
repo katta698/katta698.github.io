@@ -450,7 +450,27 @@
   // two readers on the same day see the same mark.
   function weekIndex() { return Math.floor(Date.now() / 86400000 / 7); }
 
+  // Fixed emblems follow the selected material, including pinned days.
+  // Connect retains its weekly marks and their original descriptions.
+  var emblems = {
+    mon: ['Open book', 'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14'],
+    tue: ['Folded map', 'M2 6l7-3 6 3 7-3v15l-7 3-6-3-7 3zM9 3v15M15 6v15'],
+    wed: ['Bound journal', 'M19 17H7a2 2 0 0 0 0 4h12V3H7a2 2 0 0 0-2 2v14M9 3v14M3 7h4M3 12h4M13 3v8l2-2 2 2V3'],
+    thu: ['Classical column', 'M3 4h18v3H3zM6 7v2h12V7M8 9v9m4-9v9m4-9v9M5 18h14v3H5z'],
+    fri: ['Compass', 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M17 7l-3 7-7 3 3-7zM10 10l4 4'],
+    sat: ['Leaf', 'M4 16C1 5 13 7 21 3c0 11-3 20-15 15M3 21 16 9M10 14v-4m0 4h5'],
+    sun: ['Archive box', 'M2 4h20v5H2zM4 9v11h16V9M9 13h6']
+  };
+
+  function emblem(day, glyph, size) {
+    if (onConnect) return glyph;
+    return '<svg aria-hidden="true" width="' + size + '" height="' + size +
+      '" viewBox="0 0 24 24" style="vertical-align:middle" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="' +
+      emblems[day][1] + '"/></svg>';
+  }
+
   function markFor(day) {
+    if (!onConnect) return emblems[day][0];
     var set = MARKS[day] || MARKS.thu;
     var i = weekIndex() % set.length;
     var m = set[i];
@@ -694,10 +714,11 @@
     if (!dot) return;
     var k = todayKey();
     var m = markFor(k);
-    dot.textContent = m;
+    dot.innerHTML = emblem(k, m, 20);
+    if (!onConnect) dot.parentNode.setAttribute('aria-label', 'Choose theme, current theme ' + GROUND[k].name);
     if (dot.parentNode) {
       dot.parentNode.title = DAY_NAMES[k] + ' — ' + GROUND[k].name +
-                             ' · ' + m + ' ' + (MARK_MEAN[m] || '');
+                             ' · ' + m + (onConnect ? ' ' + MARK_MEAN[m] : '');
     }
   }
 
@@ -710,14 +731,14 @@
     return '<div class="pal-menu-head">' +
              '<strong>' + cap(GROUND[k].name) + '</strong>' + (onConnect ? ' — ' : ' · Day · ') + GROUND[k].note +
              '<span class="pal-mean">' + (onConnect ? '' : 'Night · ') + GROUND[k].mean + '</span>' +
-             '<span class="pal-mark-line"><span class="pal-mark-glyph" aria-hidden="true">' + m + '</span> ' + (MARK_MEAN[m] || '') + '</span>' +
+             '<span class="pal-mark-line"><span class="pal-mark-glyph" aria-hidden="true">' + emblem(k, m, 16) + '</span> ' + (onConnect ? MARK_MEAN[m] : m) + '</span>' +
            '</div>' +
            DAYS.map(function (d) {
       var mk = markFor(d);
       return '<button type="button" class="pal-row' + (d === k ? ' is-on' : '') +
                    '" data-day="' + d + '" title="' + mk + '  ' + (MARK_MEAN[mk] || '') + '">' +
                '<span class="pal-chip" style="background:' + GROUND[d][dark ? 'dark' : 'light'] + '"></span>' +
-               '<span class="pal-row-mark">' + mk + '</span>' +
+               '<span class="pal-row-mark">' + emblem(d, mk, 16) + '</span>' +
                '<span class="pal-row-day">' + DAY_NAMES[d] + '</span>' +
                '<span class="pal-row-name">' + GROUND[d].name + '</span>' +
              '</button>';
