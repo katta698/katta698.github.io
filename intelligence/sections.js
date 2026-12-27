@@ -143,8 +143,7 @@
     const {link,target} = item;
     // Keep the sticky controls out of the animation, including on rapid taps.
     fadeIn?.cancel();
-    const top = parseFloat(getComputedStyle(bar).top) || 0;
-    const y = scrollY + target.getBoundingClientRect().top - top - bar.offsetHeight - 14;
+    const y = scrollY + target.getBoundingClientRect().top - headerEdge() - 14;
     if (location.hash !== link.hash) history.pushState(null, '', link.hash);
     window.scrollTo({top:y, behavior:'instant'});
     // Short final sections cannot always reach the top of the viewport.
@@ -154,11 +153,16 @@
       fadeIn = target.animate?.([{opacity:.65}, {opacity:1}], {duration:160, easing:'ease-out'});
     }
   });
+  function headerEdge() {
+    const css = getComputedStyle(bar);
+    if (css.position === 'fixed') return Math.max(0,document.querySelector('body > nav')?.getBoundingClientRect().bottom || 64);
+    return (parseFloat(css.top) || 0) + bar.offsetHeight;
+  }
   function update() {
     frame = 0;
     if (landing && Math.abs(scrollY - landing.y) < 2) return;
     landing = null;
-    const edge = bar.getBoundingClientRect().bottom + 32;
+    const edge = headerEdge() + 32;
     let next = links[0].link;
     for (const {link,target} of links) if (target.getBoundingClientRect().top <= edge) next = link;
     if (next === active) return;

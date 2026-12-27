@@ -1357,6 +1357,12 @@
     };
     root.appendChild(riverSearch);
     const stones = el(root,'stones'), chips = el(root,'chips'), panel = el(root,'panel');
+    const dockRow = document.createElement('div');
+    dockRow.className = 'river-dock';
+    stones.before(dockRow);
+    dockRow.append(stones);
+    const shortcuts = document.querySelector('#section-jumps.wood');
+    if (shortcuts) dockRow.append(shortcuts);
     panel.id = 'river-panel';
     const days = Object.keys(dayCounts()).sort().reverse();
     const archiveYears = Array.from(yearSel.options, o=>o.value).filter(y=>/^\d{4}$/.test(y)).sort().reverse();
@@ -2281,7 +2287,7 @@ function blogResume(media) {
     if (!mobile.matches) return;
     mobile.removeEventListener('change',loadShortcuts);
     const jumps = document.createElement('script');
-    jumps.src = '/blog/assets/section-jumps.js?v=1';
+    jumps.src = '/blog/assets/section-jumps.js?v=2';
     document.head.append(jumps);
   }
   if (mobile.matches) loadShortcuts();

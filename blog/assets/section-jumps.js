@@ -110,13 +110,13 @@
   function refresh() {
     queued = false;
     const height = innerHeight;
-    const long = mobile.matches && scrollY > height * .65 &&
+    const long = mobile.matches && (lab || scrollY > height * .65) &&
       (!article || (article.offsetHeight >= height*3 && article.getBoundingClientRect().bottom > 120));
     let count = 0;
     for (const {el,source} of controls) {
       const target = long && source();
       const rect = target && target.getBoundingClientRect();
-      const useful = rect && rect.height && (target===article ||
+      const useful = rect && rect.height && (lab || target===article ||
         rect.top < -height*.25 || rect.top > height*1.25);
       el.hidden = !useful;
       if (useful) count++;
@@ -128,7 +128,8 @@
     if (!queued) {queued = true;requestAnimationFrame(refresh);}
   }
   style.onload = () => {
-    document.body.append(dock);
+    const row = blog && find('#river .river-dock');
+    (row || document.body).append(dock);
     addEventListener('scroll',schedule,{passive:true});
     addEventListener('resize',schedule);
     addEventListener('pageshow',schedule);

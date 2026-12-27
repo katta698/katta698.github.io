@@ -590,7 +590,7 @@ def build():
         'Alphabet-including-ads. It moves on holiday retail. It says nothing '
         'about who leads in cloud.</li></ul>',
         "</section>",
-        '</main><link rel="stylesheet" href="/intelligence/sections.css?v=5"><script defer src="/intelligence/sections.js?v=5"></script>',
+        '</main><link rel="stylesheet" href="/intelligence/sections.css?v=5"><script defer src="/intelligence/sections.js?v=6"></script>',
         "<script>%s</script>" % GLOBE_JS,
         bep.tail_html(jsv, "intelligence-clouds"),
     ]
