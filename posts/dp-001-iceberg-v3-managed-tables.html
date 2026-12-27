@@ -1,0 +1,142 @@
+---
+title: "Data Series #1 — Iceberg v3 went GA with deletion vectors and row tracking, which ends the format argument and starts the catalog one"
+date: '2026-12-27T09:00:00'
+labels:
+- Databases & Ops
+- Data Series
+- Databricks
+- Apache Iceberg
+slug: dataplatform-architecture-iceberg-v3-managed-tables
+verified: '2026-12-27'
+verified_claims:
+  - claim: "Databricks' GA announcement, dated May 28 2026, lists Managed Iceberg as generally available: Create, read, write, optimize, govern, and share Iceberg tables directly in Unity Catalog."
+    source: https://www.databricks.com/blog/unity-catalog-and-next-era-apache-icebergtm
+  - claim: "The same announcement lists Iceberg v3 as generally available with native support for deletion vectors, row tracking, and the new VARIANT type."
+    source: https://www.databricks.com/blog/unity-catalog-and-next-era-apache-icebergtm
+  - claim: "The same announcement lists Foreign Iceberg and Credential Vending for Foreign Iceberg as generally available: Register, govern, and securely query Iceberg tables managed in external catalogs."
+    source: https://www.databricks.com/blog/unity-catalog-and-next-era-apache-icebergtm
+  - claim: "Row tracking supports more efficient incremental processing by identifying exactly which rows changed."
+    source: https://www.databricks.com/blog/unity-catalog-and-next-era-apache-icebergtm
+  - claim: "Deletion vectors accelerate updates, merges, and deletes, and mark deleted rows without rewriting data files."
+    source: https://www.databricks.com/blog/unity-catalog-and-next-era-apache-icebergtm
+  - claim: "Delta row tracking assigns stable row IDs and row commit versions to each row, exposed as _metadata.row_id, the unique identifier of the row, and _metadata.row_commit_version, the Delta log or table version at which the row was last inserted or updated."
+    source: https://docs.databricks.com/aws/en/delta/row-tracking
+  - claim: "Delta row tracking requires Databricks Runtime 14.0 or above and is enabled with the table property delta.enableRowTracking."
+    source: https://docs.databricks.com/aws/en/delta/row-tracking
+  - claim: "Disabling Delta row tracking doesn't remove the corresponding table feature, and once disabled the generated row IDs are no longer reliable for tracking unique rows."
+    source: https://docs.databricks.com/aws/en/delta/row-tracking
+  - claim: "Enabling deletion vectors upgrades the table protocol, after which clients without deletion vector support can't read the table; Databricks Runtime 16.4 LTS and above allows dropping them to restore compatibility."
+    source: https://docs.databricks.com/aws/en/delta/deletion-vectors
+  - claim: "On a partitioned table with deletion vectors enabled, MERGE can rewrite touched files instead of writing deletion vectors."
+    source: https://docs.databricks.com/aws/en/sql/language-manual/delta-merge-into
+---
+
+<div class="section">
+<h2>Business Challenge</h2>
+
+<p>A data team picked a table format in 2023. They are now being asked to justify it.</p>
+
+<p>The question arrives in a familiar shape. A new consumer — a vendor's analytics product, a partner, a machine-learning platform the company just bought — says it reads Apache Iceberg. The warehouse is Delta. Somebody proposes a migration, somebody else proposes a nightly export, and a third person points out that both of those are copies and copies drift.</p>
+
+<p>Underneath the tooling argument is a real one, and it has moved. For several years the honest answer to "Delta or Iceberg?" was that they differed in capability: one had row-level deletes that did not rewrite files, the other did not; one had stable row identity, the other did not. Those differences are what made the choice load-bearing.</p>
+
+<p>They have largely closed. Databricks' GA announcement, dated 28 May 2026, lists <strong>"Iceberg v3 (GA): Native support for deletion vectors, row tracking, and the new VARIANT type"</strong> alongside <strong>"Managed Iceberg (GA): Create, read, write, optimize, govern, and share Iceberg tables directly in Unity Catalog."</strong> The two formats now carry the same two mechanisms that mattered most.</p>
+
+<p>So the design question has changed, and most teams have not noticed. It is no longer <em>which format</em>. It is <em>who owns the catalog</em> — and unlike a format, that is genuinely hard to reverse.</p>
+</div>
+
+<div class="section">
+<h2>Architecture</h2>
+
+<img src="/blog/assets/diagrams/dp001-iceberg-v3.svg" alt="Diagram: three ways to hold an Iceberg table — managed Iceberg, where Unity Catalog owns the table and gives up catalog independence; foreign Iceberg, where another catalog owns it and you give up the write path and tuning; and self-managed Iceberg, where you own catalog and files and carry every maintenance job yourself." style="width:100%;max-width:1040px">
+
+<p class="obs-diagcap">The three paths are not three levels of maturity. They are three different answers to the question of who must be able to write the table.</p>
+
+<h3>What the two mechanisms actually do</h3>
+
+<p>Both are answers to the same physical problem: Parquet files cannot be edited in place, so changing one row has historically meant rewriting the file that holds it.</p>
+
+<p><strong>Deletion vectors</strong> break that. Databricks describes them as accelerating "updates, merges, and deletes" by marking "deleted rows without rewriting data files." A bitmap beside the file records which row positions are dead. The write becomes small; the reader takes on the job of skipping those positions until something compacts them away.</p>
+
+<p><strong>Row tracking</strong> answers a different question — not how to change a row cheaply, but how to know afterwards which rows changed. On Delta, the documentation is specific: it "assigns stable row IDs and row commit versions to each row," exposed as <code>_metadata.row_id</code>, "the unique identifier of the row," and <code>_metadata.row_commit_version</code>, "the Delta log or table version at which the row was last inserted or updated." On the Iceberg side, Databricks' framing is that "row tracking supports more efficient incremental processing by identifying exactly which rows changed."</p>
+
+<p>Put plainly: the row ID survives an update, the commit version does not. That pair is what lets a downstream consumer ask "what moved since version N" without a watermark column, a hash comparison, or a full outer join against yesterday's snapshot.</p>
+
+<h3>The three paths</h3>
+
+<p><strong>Managed Iceberg</strong> puts the table inside Unity Catalog, which creates, optimises and governs it. External engines reach it through the Iceberg REST catalog rather than by reading the storage path directly.</p>
+
+<p><strong>Foreign Iceberg</strong> inverts the ownership. Another catalog owns the table; Databricks registers and governs access to it. The GA list includes <strong>"Foreign Iceberg (GA) &amp; Credential Vending for Foreign Iceberg (GA): Register, govern, and securely query Iceberg tables managed in external catalogs."</strong> Credential vending is the interesting half — it is how a query gets short-lived access to storage it does not own, without anybody minting a long-lived key.</p>
+
+<p><strong>Self-managed Iceberg</strong> is the path most teams already have if they adopted Iceberg early: their own catalog, their own storage, their own compaction and snapshot-expiry jobs.</p>
+
+<h3>What the capability convergence does not cover</h3>
+
+<p>Two things stay asymmetric, and both are operational rather than architectural.</p>
+
+<p>First, <strong>enabling deletion vectors is close to one-way.</strong> On Delta the documentation states that enabling them "upgrades the table protocol," after which "clients without deletion vector support can't read the table." Databricks Runtime 16.4 LTS and above can drop the feature to restore compatibility; before that, there is no going back. If anything outside your platform reads the table, that is a compatibility decision wearing a performance decision's clothes.</p>
+
+<p>Second, <strong>the mechanism is not guaranteed to engage.</strong> The <code>MERGE</code> reference is explicit that "on a partitioned table with deletion vectors enabled, <code>MERGE</code> can rewrite touched files instead of writing deletion vectors." Turning the property on does not mean every write takes the cheap path, and the condition under which it does not is one many warehouses meet by default.</p>
+</div>
+
+<div class="section">
+<h2>Why This Matters</h2>
+
+<p>The format argument was never really about formats. It was about lock-in, and people used capability gaps as evidence. When one format could do cheap row-level deletes and the other could not, "pick the capable one" was an engineering argument. Now that both can, the same sentence is just a preference.</p>
+
+<p>What remains is the part that was always the real constraint: <strong>the catalog decides who can read and write, and migrating a catalog is materially harder than migrating a file format.</strong> Files can be read by anything that understands the spec. Grants, lineage, row filters, column masks, audit history and credential vending cannot be exported and re-imported. They are rebuilt by hand, per object, and the rebuild is where access mistakes happen.</p>
+
+<p>There is a second-order effect worth naming. Row tracking changes what a downstream contract can be. A consumer that previously received a full daily snapshot — because that was the only thing the producer could promise — can now be handed an incremental feed derived from the table's own metadata rather than from a pipeline that maintains a change log beside it. That removes an entire class of failure: the change log that silently stops matching the table it describes.</p>
+
+<p>Be careful about how far that goes. Databricks' own announcement says row tracking "supports more efficient incremental processing by identifying exactly which rows changed." It does not claim the table becomes a change-data-capture source on its own, and the available documentation does not describe one. The honest statement is that row tracking removes the need to invent row identity, not that it removes the need for a pipeline.</p>
+
+<p>And the disable path has a sharp edge. On Delta, the documentation warns that turning row tracking off "doesn't remove the corresponding table feature," and that afterwards "the generated row IDs are no longer reliable for tracking unique rows." A consumer that kept treating them as stable would not get an error. It would get wrong answers.</p>
+</div>
+
+<div class="section">
+<h2>Design Decisions</h2>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Decision</th><th>Choose this when</th><th>What it costs</th></tr></thead>
+<tbody>
+<tr><td><strong>Managed Iceberg in Unity Catalog</strong></td><td>Databricks is the primary writer and you want optimisation and governance handled in place</td><td>Catalog independence. One catalog decides who reads, and that is the thing you cannot export later</td></tr>
+<tr><td><strong>Foreign Iceberg</strong></td><td>Another team or product already owns the table and you need governed read access without copying</td><td>The write path and tuning. Maintenance stays with the owner, including when it is not happening</td></tr>
+<tr><td><strong>Self-managed Iceberg</strong></td><td>Multiple engines must write, or no single platform can be allowed to own the catalog</td><td>Every maintenance job is yours: compaction, snapshot expiry, orphan cleanup, and the v3 upgrade</td></tr>
+<tr><td><strong>Stay on Delta</strong></td><td>Nothing outside the platform needs to write, and the consumer list is stable</td><td>Little, now. The capability gap that justified switching has largely closed in both directions</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>Three rules that follow</h3>
+
+<p><strong>Decide by writer, not by reader.</strong> Readers are cheap to satisfy — that is what credential vending and the REST catalog are for. Writers are what force the catalog decision, because two engines writing one table is the case every architecture handles worst.</p>
+
+<p><strong>Check the protocol before enabling anything.</strong> Deletion vectors upgrade the table protocol and lock out clients that do not support them. Enumerate what reads the table — including the forgotten Spark job and the vendor connector nobody owns — before turning on a property whose reversal needs DBR 16.4 LTS or later.</p>
+
+<p><strong>Verify the mechanism engaged; do not assume it.</strong> A partitioned table can accept a <code>MERGE</code>, report success, and rewrite files anyway. The table property is a request, not a guarantee, and the only way to know which path a write took is to read the operation metrics it emitted.</p>
+</div>
+
+<div class="section">
+<h2>Closing Thought</h2>
+
+<p>When two competing technologies converge on the same capabilities, the choice between them does not disappear — it relocates. It moves to whatever did not converge.</p>
+
+<p>Here, that is the catalog. Deletion vectors and row tracking are now table stakes on both sides, which means the next few years of this decision will be argued in terms of governance surface, credential boundaries and who is permitted to write. Those are the questions a DBA would have recognised in 1998, phrased as "who owns the schema."</p>
+
+<p>The useful discipline is to notice when a technical argument has quietly become a political one, and to stop spending engineering effort on the half that is already settled. If your reason for choosing a format was a capability gap, check whether the gap still exists before you migrate anything.</p>
+</div>
+
+<div class="section">
+<h2>Official Data Platform Reference</h2>
+
+<ul>
+<li><a href="https://www.databricks.com/blog/unity-catalog-and-next-era-apache-icebergtm">Unity Catalog and the next era of Apache Iceberg</a> — the GA announcement listing Managed Iceberg, Iceberg v3 and Foreign Iceberg</li>
+<li><a href="https://docs.databricks.com/aws/en/delta/row-tracking">Row tracking for Delta Lake</a> — row IDs, commit versions, the DBR 14.0 floor, and what disabling it does not undo</li>
+<li><a href="https://docs.databricks.com/aws/en/delta/deletion-vectors">Deletion vectors</a> — the protocol upgrade and the client compatibility consequence</li>
+<li><a href="https://docs.databricks.com/aws/en/sql/language-manual/delta-merge-into">MERGE INTO</a> — when a partitioned table rewrites files instead of writing deletion vectors</li>
+<li><a href="https://iceberg.apache.org/spec/">Apache Iceberg table specification</a> — the format specification itself</li>
+</ul>
+
+<p>Measured work on these mechanisms, rather than a reading of the documentation, is in the data lab writeups: <a href="/blog/data-01-delta-merge-write-amplification/">what a MERGE actually rewrites</a> and <a href="/blog/data-02-deletion-vector-read-cost/">what deletion vectors cost a reader</a>.</p>
+</div>
