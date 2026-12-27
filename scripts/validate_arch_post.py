@@ -148,6 +148,36 @@ SERIES = {
               ('references',        r'^Repository and references$'),
           ],
     },
+    # Observability Architecture Series. The documentation-grounded daily
+    # counterpart to the Observability Series, which is lab-measured. Same
+    # challenge-card shape as the per-cloud Architecture Series, but the only
+    # cross-cloud series on the site, so doc_hosts spans all three vendors and
+    # the reference heading drops "AWS".
+    'obsarch': {
+        'label': 'Observability Architecture Series',
+        'series_label': 'Observability Architecture Series',
+        'requires_diagram': True,
+        'file_prefix': 'obsarch-',
+        'slug_glob': 'observability-architecture-*',
+        'labels': ['Observability Architecture Series'],
+        'labels_subset': True,
+        'externally_built': False,
+        'ref_heading': 'Official References',
+        'first_section': 'id="challenge"',
+        'vendor': "the cloud provider's own",
+        'doc_hosts': ('docs.aws.amazon.com', 'aws.amazon.com',
+                      'learn.microsoft.com', 'azure.microsoft.com',
+                      'cloud.google.com', 'docs.cloud.google.com'),
+        'shell_hosts': ('docs.aws.amazon.com',),
+        'headings': [
+            ('Business Challenge',  r'^Business Challenge$'),
+            ('Architecture',        r'^Architecture$'),
+            ('Why ...',             r'^Why'),
+            ('... Decisions',       r'Decisions$'),
+            ('Closing Thought',     r'^Closing Thought$'),
+            ('Official References', r'^Official References$'),
+        ],
+    },
     'arch': {
         'label': 'Architecture Series',
         'requires_diagram': True,
@@ -556,6 +586,12 @@ def series_for_slug(slug):
     if slug.startswith('week-'):
         key = lab_series_for_slug(slug)
         return (key, SERIES[key]) if key else (None, None)
+    # Longest prefix wins, not first in the dict. 'observability-architecture-'
+    # and 'observability-' both match an Observability Architecture Series
+    # slug, and first-match handed those posts to the Observability Series --
+    # whose file_prefix is obs-, so every one of them failed with "no
+    # posts/obs-*.html declares this slug" while the real series went unchecked.
+    best = (0, None, None)
     for key, spec in SERIES.items():
         # Skip only the series that genuinely share the 'week-*' glob and are
         # resolved by label above. Testing series_label alone also skipped the
@@ -563,9 +599,10 @@ def series_for_slug(slug):
         # its posts resolved to no series and were never checked.
         if spec['slug_glob'] == 'week-*' and spec.get('series_label'):
             continue
-        if slug.startswith(spec['slug_glob'].rstrip('*')):
-            return key, spec
-    return None, None
+        prefix = spec['slug_glob'].rstrip('*')
+        if slug.startswith(prefix) and len(prefix) > best[0]:
+            best = (len(prefix), key, spec)
+    return (best[1], best[2]) if best[1] else (None, None)
 
 errors = []
 warnings = []
