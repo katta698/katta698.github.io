@@ -109,7 +109,7 @@ SERIES = {
                      ('Services and Concepts', r'^(?:Cloud )?Services and Concepts\b'),
                      *MASTER_LAB_HEADINGS[2:]],
     },
-    # Observability Series. Cross-cloud and evidence-led rather than a reading
+    # Observability Lab. Cross-cloud and evidence-led rather than a reading
     # of documentation, so its shape differs from the Architecture series: it
     # opens on the operational problem, carries an incident walkthrough, and
     # ends on takeaways rather than a closing thought. Registered here so the
@@ -117,12 +117,12 @@ SERIES = {
     # and reported a green, which is the failure mode the pre-push gate exists
     # to catch.
     'obs': {
-        'label': 'Observability Series',
-        'series_label': 'Observability Series',
+        'label': 'Observability Lab',
+        'series_label': 'Observability Lab',
         'requires_diagram': True,
         'file_prefix': 'obs-',
         'slug_glob': 'observability-*',
-        'labels': ['AWS', 'Observability Series'],
+        'labels': ['AWS', 'Observability Lab'],
         'labels_subset': True,
         'externally_built': False,
         'ref_heading': 'Repository and references',
@@ -149,7 +149,7 @@ SERIES = {
           ],
     },
     # Observability Architecture Series. The documentation-grounded daily
-    # counterpart to the Observability Series, which is lab-measured. Same
+    # counterpart to the Observability Lab, which is measured. Same
     # challenge-card shape as the per-cloud Architecture Series, but the only
     # cross-cloud series on the site, so doc_hosts spans all three vendors and
     # the reference heading drops "AWS".
@@ -588,14 +588,14 @@ def series_for_slug(slug):
         return (key, SERIES[key]) if key else (None, None)
     # Longest prefix wins, not first in the dict. 'observability-architecture-'
     # and 'observability-' both match an Observability Architecture Series
-    # slug, and first-match handed those posts to the Observability Series --
+    # slug, and first-match handed those posts to the Observability Lab --
     # whose file_prefix is obs-, so every one of them failed with "no
     # posts/obs-*.html declares this slug" while the real series went unchecked.
     best = (0, None, None)
     for key, spec in SERIES.items():
         # Skip only the series that genuinely share the 'week-*' glob and are
         # resolved by label above. Testing series_label alone also skipped the
-        # Observability Series, which sets one without sharing that glob, so
+        # Observability Lab, which sets one without sharing that glob, so
         # its posts resolved to no series and were never checked.
         if spec['slug_glob'] == 'week-*' and spec.get('series_label'):
             continue
