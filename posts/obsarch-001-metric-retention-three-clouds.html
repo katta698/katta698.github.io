@@ -1,0 +1,302 @@
+---
+title: "Observability Architecture Series #1 — Your metrics outlive their resolution, and all three clouds disagree about by how much"
+date: '2026-12-27T18:00:00'
+slug: observability-architecture-metric-retention-three-clouds
+labels: ["Observability Architecture Series", "AWS", "Azure", "GCP"]
+verified: '2026-12-27'
+verified_claims:
+  - claim: "Data points with a period of less than 60 seconds are available for 3 hours. These data points are high-resolution custom metrics."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html
+  - claim: "Data points with a period of 60 seconds (1 minute) are available for 15 days"
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html
+  - claim: "Data points with a period of 300 seconds (5 minutes) are available for 63 days"
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html
+  - claim: "Data points with a period of 3600 seconds (1 hour) are available for 455 days (15 months)"
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html
+  - claim: "Data points that are initially published with a shorter period are aggregated together for long-term storage. For example, if you collect data using a period of 1 minute, the data remains available for 15 days with 1-minute resolution. After 15 days this data is still available, but is aggregated and is retrievable only with a resolution of 5 minutes. After 63 days, the data is further aggregated and is available with a resolution of 1 hour."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html
+  - claim: "Metrics exist only in the Region in which they are created. Metrics cannot be deleted, but they automatically expire after 15 months if no new data is published to them."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html
+  - claim: "Metrics that have not had any new data points in the past two weeks do not appear in the console."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html
+  - claim: "Platform and custom metrics are stored for 93 days with the following exceptions"
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/data-platform-metrics
+  - claim: "While platform and custom metrics are stored for 93 days, you can only query (in the Metrics tile) for a maximum of 30 days' worth of data on any single chart."
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/data-platform-metrics
+  - claim: "Prometheus metrics are stored for 18 months, but a PromQL query can only span a maximum of 32 days."
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/data-platform-metrics
+  - claim: "Moving or renaming an Azure Resource may result in a loss of metric history for that resource."
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/data-platform-metrics
+  - claim: "Azure Monitor collects platform metrics from Azure resources at a one-minute frequency unless the metric's definition specifies otherwise."
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/data-platform-metrics
+  - claim: "Metric data is stored for 6 weeks at its original sampling frequency, then it is down-sampled to 10-minute intervals for extended storage."
+    source: https://docs.cloud.google.com/monitoring/quotas
+  - claim: "Metric data is stored for 1 week at its original sampling frequency, then is down-sampled to 1-minute intervals for the next 5 weeks, then is down-sampled to 10-minute intervals for extended storage."
+    source: https://docs.cloud.google.com/monitoring/quotas
+problem: "Metric retention is decided once, before there is any data, and the decision is not recoverable. All three clouds publish a headline retention figure and all three qualify it: CloudWatch never deletes a metric but rolls 1-minute data to 5-minute after 15 days and 1-hour after 63 days; Azure Monitor keeps platform metrics a flat 93 days with no rollup but caps a single chart at 30 days; Cloud Monitoring keeps 6 weeks or 24 months depending on the metric's type prefix, down-sampled to 10-minute intervals after the first 6 weeks. The number that matters is not how long the data survives. It is at what resolution, and how far back a single query can reach."
+builds: "A reading of the three vendors' own retention documentation side by side: the rollup schedules, the query-span ceilings that sit underneath the storage figures, the per-prefix split in Cloud Monitoring that decides retention before a metric is ever written, and the three ways a metric can disappear from a console while still being retained."
+---
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+
+    <p>
+      Day 1 of this series starts where every observability decision starts: with how long the data lasts.
+      It is chosen before there is any data to look at, it is rarely revisited, and it is not retroactive.
+      When someone asks in March what the latency looked like in November, the answer was decided in October.
+    </p>
+
+    <p>
+      All three clouds publish a headline retention number. All three qualify it, in different places, in
+      ways that change what you can actually ask. Three qualifications are worth knowing before you design
+      anything on top of them.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>CloudWatch keeps your data and throws away its resolution</strong></div>
+      <div class="challenge-body">
+        <p>
+          Amazon CloudWatch documents four retention bands, not one.
+          <em>&ldquo;Data points with a period of less than 60 seconds are available for 3 hours&rdquo;</em>,
+          <em>&ldquo;Data points with a period of 60 seconds (1 minute) are available for 15 days&rdquo;</em>,
+          <em>&ldquo;Data points with a period of 300 seconds (5 minutes) are available for 63 days&rdquo;</em>,
+          and <em>&ldquo;Data points with a period of 3600 seconds (1 hour) are available for 455 days
+          (15 months)&rdquo;</em>.
+        </p>
+        <p>
+          Read as a list of options that is harmless. Read as a schedule applied to <em>the same data</em> it is
+          not, and the schedule is what the documentation describes:
+          <em>&ldquo;if you collect data using a period of 1 minute, the data remains available for 15 days
+          with 1-minute resolution. After 15 days this data is still available, but is aggregated and is
+          retrievable only with a resolution of 5 minutes. After 63 days, the data is further aggregated and is
+          available with a resolution of 1 hour.&rdquo;</em>
+        </p>
+        <p>
+          A one-minute spike is visible for fifteen days. On day sixteen it is one fifth of a five-minute
+          average. On day sixty-four it is one sixtieth of an hour. The incident is still in the graph; the
+          thing that made it an incident is not.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>Azure stores 93 days and shows you 30</strong></div>
+      <div class="challenge-body">
+        <p>
+          Azure Monitor does the opposite, and it is the cleaner model of the three:
+          <em>&ldquo;Platform and custom metrics are stored for 93 days&rdquo;</em>, at
+          <em>&ldquo;a one-minute frequency unless the metric's definition specifies otherwise&rdquo;</em>, with
+          no rollup. What is kept on day 93 is what was kept on day 1.
+        </p>
+        <p>
+          The ceiling is on reading, not writing:
+          <em>&ldquo;While platform and custom metrics are stored for 93 days, you can only query (in the
+          Metrics tile) for a maximum of 30 days' worth of data on any single chart.&rdquo;</em> The same split
+          appears again for Prometheus, with different numbers:
+          <em>&ldquo;Prometheus metrics are stored for 18 months, but a PromQL query can only span a maximum of
+          32 days.&rdquo;</em>
+        </p>
+        <p>
+          Eighteen months of data that no single query can cross is not eighteen months of answers. It is
+          eighteen months of material for a query you have to write seventeen times.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>Cloud Monitoring decides retention from the metric's name</strong></div>
+      <div class="challenge-body">
+        <p>
+          Google Cloud splits retention by metric type rather than by age. Custom metrics
+          (<code>custom.googleapis.com</code>), Managed Service for Prometheus and OTLP
+          (<code>prometheus.googleapis.com</code>), agent metrics (<code>agent.googleapis.com</code>) and
+          external metrics (<code>external.googleapis.com</code>) are kept for 24 months, along with a selected
+          list of Google Cloud services. Everything else &mdash; other Google Cloud metrics, Istio, AWS metrics
+          and log-based metrics &mdash; is kept for 6 weeks.
+        </p>
+        <p>
+          The 24-month tier is also down-sampled:
+          <em>&ldquo;Metric data is stored for 6 weeks at its original sampling frequency, then it is
+          down-sampled to 10-minute intervals for extended storage.&rdquo;</em> Prometheus and OTLP get a
+          third step:
+          <em>&ldquo;Metric data is stored for 1 week at its original sampling frequency, then is down-sampled
+          to 1-minute intervals for the next 5 weeks, then is down-sampled to 10-minute intervals for extended
+          storage.&rdquo;</em>
+        </p>
+        <p>
+          The consequence is the one that catches people. The prefix is fixed when the metric is written. A
+          log-based metric built to track a business event is in the 6-week tier, permanently, and no setting
+          moves it.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <p>
+      The three schedules on one axis. Every band below is what the vendor documents; nothing here is
+      measured.
+    </p>
+
+    <!-- obsarch01-retention -->
+    <img src="/blog/assets/diagrams/obsarch01-retention.svg" alt="Diagram: metric retention and resolution across three clouds on a shared time axis. Amazon CloudWatch holds 1-minute resolution to 15 days, 5-minute to 63 days and 1-hour to 455 days. Azure Monitor holds 1-minute resolution with no rollup for 93 days. Cloud Monitoring holds the original sampling frequency for 6 weeks and 10-minute intervals to 24 months." style="width:100%;max-width:1020px">
+    <!-- obsarch01-retention -->
+    <p class="obs-diagcap">The widths are illustrative and the axis is log-ish. What the picture is for is the shape: CloudWatch reaches furthest and arrives coarsest, Azure keeps one resolution and stops, Cloud Monitoring splits its population in two before anything is written.</p>
+
+    <h3>The figures, as documented</h3>
+
+    <pre><code>                  full resolution   then            then        ends
+Amazon CloudWatch 1 min / 15 days   5 min / 63 d    1 h         455 days
+                  &lt;60s / 3 hours    (high-resolution custom metrics only)
+
+Azure Monitor     1 min / 93 days   no rollup       -           93 days
+  Prometheus      as sampled        -               -           18 months
+
+Cloud Monitoring  as sampled / 6 w  10 min          -           6 w or 24 mo
+  Prometheus/OTLP as sampled / 1 w  1 min / 5 w     10 min      24 months</code></pre>
+
+    <h3>Three ways a metric disappears without being deleted</h3>
+
+    <p>
+      Retention is not the only reason a metric is not where you left it, and the other reasons are quieter.
+    </p>
+
+    <ul>
+      <li>
+        <strong>It stops being listed.</strong> CloudWatch:
+        <em>&ldquo;Metrics that have not had any new data points in the past two weeks do not appear in the
+        console.&rdquo;</em> The data is still inside its retention window and still readable through
+        <code>get-metric-data</code> or <code>get-metric-statistics</code>. It is the index that dropped it,
+        not the store &mdash; which is exactly the failure that cost me an hour reconstructing an incident in
+        <a href="/blog/observability-runbook-vs-agent-remediation/">Observability Lab #3</a>.
+      </li>
+      <li>
+        <strong>It expires from disuse.</strong> Also CloudWatch:
+        <em>&ldquo;Metrics cannot be deleted, but they automatically expire after 15 months if no new data is
+        published to them.&rdquo;</em> A metric from a decommissioned service is on a clock from its last
+        datapoint, not from when you stopped caring.
+      </li>
+      <li>
+        <strong>It is renamed out of existence.</strong> Azure:
+        <em>&ldquo;Moving or renaming an Azure Resource may result in a loss of metric history for that
+        resource.&rdquo;</em> A resource rename is routine, reversible and usually performed by someone who
+        has no idea it touches monitoring.
+      </li>
+    </ul>
+
+    <p>
+      CloudWatch adds one more boundary that is easy to design past:
+      <em>&ldquo;Metrics exist only in the Region in which they are created.&rdquo;</em> A multi-Region
+      service has a multi-Region retention problem, one copy per Region, each ageing independently.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why These Defaults Are Shaped This Way</h2>
+
+    <h3>Rollup is a storage decision presented as a retention promise</h3>
+
+    <p>
+      CloudWatch's 15 months is honest and it is also the most generous-sounding number of the three, because
+      it is the number for the coarsest band. Aggregating a one-minute series to one hour is a sixtyfold
+      reduction, which is what makes 455 days affordable. The architecture is reasonable. The way it reads on
+      a pricing page is not the way it behaves on day 64.
+    </p>
+
+    <h3>Azure's query cap is a cost control on reads, not on storage</h3>
+
+    <p>
+      Keeping 93 days at one minute and refusing to render more than 30 of them on a chart is a decision
+      about what a single interactive query may cost the service, not about what it is willing to keep. The
+      documentation says as much by pointing elsewhere for the long view:
+      <em>&ldquo;You can send platform metrics for Azure Monitor resources to a Log Analytics workspace for
+      long-term trending.&rdquo;</em> That is a different product with a different bill.
+    </p>
+
+    <h3>Google's prefix split puts the choice before the data</h3>
+
+    <p>
+      Deciding retention from the metric's type rather than its age means the decision is made at write time
+      and is visible in the metric's name. That is more predictable than a schedule, and less forgiving: by
+      the time a 6-week metric matters, the window to have made it a 24-month metric has closed.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+
+    <h3>What to decide before the first datapoint</h3>
+
+    <ul>
+      <li>
+        <strong>Name the longest question you expect to ask.</strong> &ldquo;What did this look like at the
+        same point last quarter&rdquo; is 90+ days and survives on all three only as an average. &ldquo;What
+        was the p99 during the October incident&rdquo; is a resolution question, and on CloudWatch it has an
+        answer for 15 days.
+      </li>
+      <li>
+        <strong>On Google Cloud, check the prefix.</strong> If the metric matters past 6 weeks and is not
+        already <code>custom.</code>, <code>prometheus.</code>, <code>agent.</code> or
+        <code>external.</code>, nothing downstream will fix that.
+      </li>
+      <li>
+        <strong>On Azure, separate storage from reach.</strong> 93 days of storage with a 30-day chart
+        ceiling is fine for alerting and poor for a quarterly review. Decide whether the quarterly review is
+        a real requirement before deciding it needs a Log Analytics workspace.
+      </li>
+      <li>
+        <strong>Treat long-term trending as an export problem.</strong> All three clouds answer it the same
+        way &mdash; send the data somewhere else. That is an architecture, with a cost, and it belongs in the
+        design rather than in the incident where you first need it.
+      </li>
+    </ul>
+
+    <h3>What this does not cover</h3>
+
+    <p>
+      Deliberately, three things. <strong>Logs and traces are not metrics</strong> and have their own
+      retention models, which do not match the ones above. <strong>No pricing appears here</strong>, because
+      retention and cost are separate decisions and mixing them produces the claim that a shorter retention
+      saved money, which is only true if the money was measured. And <strong>none of this is measured</strong>
+      &mdash; every figure is quoted from the vendor's current documentation, dated at the top of this page.
+      Where this series states a measured result, it will say so and link the evidence.
+    </p>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+
+    <p>
+      The useful question is not &ldquo;how long do you keep my metrics&rdquo;. All three clouds answer that
+      one willingly, and the answer is longer than you would guess. The useful question is
+      <strong>&ldquo;for how long can I still see what happened in a single minute, and how far back can one
+      query reach&rdquo;</strong>, and the three answers to that are 15 days, 30 days and 6 weeks.
+    </p>
+
+    <p>
+      Those are the numbers to design against. They are also the three that appear furthest from the headline
+      in each vendor's own page &mdash; a rollup schedule in a note, a chart ceiling in a sentence after the
+      storage figure, a prefix list in a quota table.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Cardinality &mdash; what a dimension costs you in each cloud, the limits on how many a metric may carry, and the point at which adding one stops being free.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official References</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html" target="_blank" rel="noopener">Amazon CloudWatch concepts &#8212; the four retention bands, the rollup schedule applied to shorter-period data, the 15-month expiry for metrics with no new datapoints, the two-week console listing rule, and that metrics exist only in the Region where they were created</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/data-platform-metrics" target="_blank" rel="noopener">Metrics in Azure Monitor &#8212; the 93-day retention for platform and custom metrics and its exceptions, the one-minute default collection frequency, the 30-day single-chart query ceiling, the 18-month Prometheus retention with its 32-day PromQL span limit, and the warning about losing metric history when a resource is moved or renamed</a></li>
+      <li><a href="https://docs.cloud.google.com/monitoring/quotas" target="_blank" rel="noopener">Cloud Monitoring quotas and limits &#8212; the 24-month and 6-week retention tiers and which metric prefixes fall into each, and the down-sampling schedules for both the general 24-month tier and the Prometheus and OTLP path</a></li>
+      <li><a href="/blog/observability-runbook-vs-agent-remediation/">Observability Lab #3</a> &#8212; the measured lab where a metric that was inside its retention window could not be retrieved for a destroyed instance, which is what sent me to these three pages</li>
+    </ul>
+  </div>
+
+</div>
