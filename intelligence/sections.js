@@ -31,9 +31,10 @@
     };
     set(true);
     button.onclick = () => set(button.getAttribute('aria-expanded') !== 'true');
-    link.addEventListener('click', () => {
+    link.addEventListener('click', event => {
       set(true);
-      button.focus({preventScroll:true});
+      // Move focus for keyboard and assistive activation only.
+      if (event.detail === 0) button.focus({preventScroll:true});
     });
     folds.push({target, children, set});
   }
