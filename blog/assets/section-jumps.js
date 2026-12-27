@@ -102,8 +102,11 @@
     add('Listen',()=>find('#listen'));
   } else {
     add('Evidence',()=>find('#signals')?.previousElementSibling);
-    add('Actions',()=>find('#actions')?.previousElementSibling);
-    add('Tools',()=>find('#tool')?.closest('.guide'));
+    add('Your Call',()=>find('#actions')?.previousElementSibling);
+    add('Scenarios',()=>find('#practice > summary'),summary => {
+      summary.parentElement.open = true;
+      jump(summary);
+    });
   }
 
   let queued = false;
