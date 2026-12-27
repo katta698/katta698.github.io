@@ -507,6 +507,56 @@
            sortAsc === true;
   }
 
+  // Keep a single form and status card as the archive is filtered and sorted.
+  const signup = grid && document.querySelector('.rail > .subscribe-card');
+  const cloudStatus = grid && document.querySelector('.rail > .cloud-status-card');
+  const subscribedKey = 'blog:hide-confirmed-signup';
+  if (signup) {
+    const fold = document.createElement('details');
+    fold.className = 'letters';
+    const toggle = document.createElement('summary');
+    toggle.innerHTML = `<svg aria-hidden="true" viewBox="0 0 52 38" width="46" height="36">
+      <path fill="#c59561" fill-opacity=".22" stroke="currentColor" d="M3 6L48 4L50 32L4 34Z"/>
+      <path fill="none" stroke="currentColor" stroke-linecap="round" d="M4 7L26 22L48 5M5 33L20 18M49 31L32 18M7 9L25 21"/>
+      <path fill="#a8472e" d="M22 19Q22 14 27 15Q32 15 31 20Q31 25 26 24Q21 24 22 19"/>
+      <path fill="none" stroke="#f3d8ac" d="M25 21Q25 18 29 17Q29 21 25 21"/>
+    </svg><span>Letters from Jayanth<small>Get new posts by email</small></span>`;
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.className = 'letters-dismiss';
+    dismiss.textContent = 'Already subscribed? Hide on this device';
+    dismiss.onclick = () => {
+      try { localStorage.setItem(subscribedKey, '1'); } catch (_) {}
+      signup.hidden = true;
+      positionExtras();
+    };
+    try { signup.hidden = localStorage.getItem(subscribedKey) === '1'; } catch (_) {}
+    signup.querySelector('.sidebar-title')?.remove();
+    fold.append(toggle, ...Array.from(signup.childNodes), dismiss);
+    signup.append(fold);
+  }
+
+  function positionExtras() {
+    if (!signup && !cloudStatus) return;
+    // DOM order reflects the chosen sort. The cards array retains insertion order.
+    const first = [];
+    for (const child of grid.children) {
+      if (child.classList.contains('post-card') && child.style.display !== 'none') first.push(child);
+      if (first.length === 10) break;
+    }
+    const fifth = first[Math.min(4, first.length - 1)];
+    let last = first[first.length - 1];
+    if (signup && !signup.hidden) {
+      signup.style.display = fifth ? '' : 'none';
+      if (fifth && fifth.nextElementSibling !== signup) fifth.after(signup);
+      if (last === fifth) last = signup;
+    }
+    if (cloudStatus) {
+      cloudStatus.hidden = !first.length;
+      if (first.length && last.nextElementSibling !== cloudStatus) last.after(cloudStatus);
+    }
+  }
+
   function applyFilters() {
     // Whatever changed the filters, the chosen chip should be the one you can
     // see. Cheap: it measures two boxes and usually returns immediately.
@@ -556,6 +606,7 @@
         : `${visible} of ${total} posts`;
     }
     if (emptyEl) emptyEl.style.display = visible === 0 ? '' : 'none';
+    positionExtras();
     writeUrl();
     refreshRiver();
   }
