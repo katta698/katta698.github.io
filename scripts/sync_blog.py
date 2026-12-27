@@ -1229,7 +1229,7 @@ CHATGPT_MARKERS = [
 # At 3 the series label evicted the most specific tag, and the Kubernetes pill
 # disappeared entirely because its only three posts were all in the series.
 MAX_TAGS = 4
-CATEGORY_ORDER = ["All", "AWS Architecture Series", "Azure Architecture Series", "GCP Architecture Series", "AWS Weekly Lab", "Azure Weekly Lab", "GCP Weekly Lab", "Observability Series", "AWS Daily Intelligence", "AWS Weekly Intelligence", "Azure Weekly Intelligence", "GCP Weekly Intelligence", "30 Days of AWS Terraform", "AWS", "Azure", "GCP", "Terraform", "Databases & Ops", "Kubernetes", "GitOps", "AI", "Tech", "Career", "Health", "Life"]
+CATEGORY_ORDER = ["All", "AWS Architecture Series", "Azure Architecture Series", "GCP Architecture Series", "AWS Weekly Lab", "Azure Weekly Lab", "GCP Weekly Lab", "Observability Series", "Data Series", "AWS Daily Intelligence", "AWS Weekly Intelligence", "Azure Weekly Intelligence", "GCP Weekly Intelligence", "30 Days of AWS Terraform", "AWS", "Azure", "GCP", "Terraform", "Databases & Ops", "Kubernetes", "GitOps", "AI", "Tech", "Career", "Health", "Life"]
 
 NAV_SVG = """<svg width="30" height="30" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg">
   <rect width="80" height="80" rx="16" fill="#11140F"/>
@@ -2608,6 +2608,10 @@ CLOUD_BY_LABEL = [
 # matters: the first match wins, so the more specific label is listed first.
 TOPIC_BY_LABEL = [
     ("Observability Series", "topic topic-obs"),
+    # Shares the Databases & Ops hue deliberately: a Data Series post carries
+    # both labels and the two are one family. Listed before the bare tag so the
+    # series wins the styling, the same way the cloud series beat the cloud tag.
+    ("Data Series", "topic topic-db"),
     ("30 Days of AWS Terraform", "topic topic-tf30"),
     ("Terraform", "topic topic-terraform"),
     ("GitOps", "topic topic-gitops"),

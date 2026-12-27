@@ -109,6 +109,43 @@ SERIES = {
                      ('Services and Concepts', r'^(?:Cloud )?Services and Concepts\b'),
                      *MASTER_LAB_HEADINGS[2:]],
     },
+    # Data Series. The Architecture series shape applied to data platforms:
+    # documentation-led, one design decision per post, no deployment. Distinct
+    # from 'datalab' above, which is measured lab work on the same subjects and
+    # keeps the nine-section standard.
+    #
+    # The slug deliberately does not begin 'data-'. series_for_slug matches by
+    # prefix in dict order, so 'data-series-...' would be claimed by datalab's
+    # 'data-*' and judged against the lab schema. 'dataplatform-architecture-'
+    # shares no prefix with 'data-' and cannot collide whatever the dict order.
+    #
+    # Vendor-neutral by design: these posts compare engines, so doc_hosts spans
+    # every vendor the series is allowed to cite as a primary source.
+    'dataseries': {
+        'label': 'Data Series',
+        'series_label': 'Data Series',
+        'requires_diagram': True,
+        'file_prefix': 'dp-',
+        'slug_glob': 'dataplatform-architecture-*',
+        'labels': ['Databases & Ops', 'Data Series'],
+        'labels_subset': True,
+        'externally_built': False,
+        'ref_heading': 'Official Data Platform Reference',
+        'first_section': '<h2',
+        'vendor': 'Data platform',
+        'doc_hosts': ('docs.databricks.com', 'www.databricks.com', 'docs.delta.io',
+                      'iceberg.apache.org', 'docs.snowflake.com',
+                      'www.postgresql.org', 'duckdb.org'),
+        'shell_hosts': (),
+        'headings': [
+            ('Business Challenge',               r'^Business Challenge$'),
+            ('Architecture',                     r'^Architecture$'),
+            ('Why ...',                          r'^Why\b'),
+            ('... Decisions',                    r'Decisions$'),
+            ('Closing Thought',                  r'^Closing Thought$'),
+            ('Official Data Platform Reference', r'^Official Data Platform Reference$'),
+        ],
+    },
     # Observability Series. Cross-cloud and evidence-led rather than a reading
     # of documentation, so its shape differs from the Architecture series: it
     # opens on the operational problem, carries an incident walkthrough, and
