@@ -28,6 +28,7 @@ hand instead, which is the situation the validator exists to remove.
 Adding a series means adding an entry to SERIES below. Anything absent from
 that list is not checked by anything.
 """
+import json
 import io
 import os
 import hashlib
@@ -658,10 +659,162 @@ def strip_comments(html):
     return re.sub(r'<!--.*?-->', '', html, flags=re.DOTALL)
 
 
+def published_slugs():
+    """Slugs with a card on the live index, read from the generated cards.json.
+
+    Used only to tell "never published" from "built page went missing", which
+    are the same symptom and want opposite verdicts.
+    """
+    path = os.path.join(BLOG, 'cards.json')
+    if not os.path.isfile(path):
+        return set()
+    try:
+        data = json.loads(io.open(path, encoding='utf-8').read())
+    except ValueError:
+        return set()
+    cards = data if isinstance(data, list) else data.get('posts', data.get('cards', []))
+    return {c.get('slug') for c in cards if isinstance(c, dict) and c.get('slug')}
+
+
+def source_for_slug(slug, spec):
+    """The posts/ file declaring this slug, or None."""
+    pattern = '%s*.html' % spec['file_prefix']
+    for path in sorted(glob.glob(os.path.join(POSTS, pattern))):
+        if re.search(r"""^slug:\s*['"]?%s['"]?\s*(?:#.*)?$""" % re.escape(slug),
+                     io.open(path, encoding='utf-8').read(), re.M):
+            return path
+    return None
+
+
+def check_pending_body(slug, spec):
+    """Figure checks for a post that has no served page yet.
+
+    A post being published for the first time has no blog/<slug>/index.html:
+    the workflow builds it after the checks run. check_page() therefore
+    returned at its first line, so every check inside it was skipped for
+    exactly the posts nobody had checked before -- which is how a data lab
+    post reached "ready to publish" with no diagram at all. This runs the
+    subset that needs only the post's own markup.
+
+    Site chrome, the heading schema and the cache token still wait for the
+    built page; they describe the rendered wrapper, not the source.
+    """
+    path = source_for_slug(slug, spec)
+    if path is None:
+        return
+    raw = io.open(path, encoding='utf-8').read()
+    # Drop the YAML front matter: it is not markup, and its URLs would be read
+    # as page content by the <img> and diagram checks below.
+    body = raw.split('---', 2)[2] if raw.startswith('---') else raw
+    check_figures(slug, spec, strip_comments(body), body)
+
+
+def check_figures(slug, spec, visible, html):
+    """Diagram, ToC and image-alt checks.
+
+    Split out of check_page so a post with no built page yet can still
+    be checked for them: these read the post's own markup, not the
+    rendered wrapper around it.
+    """
+    # 7. Referenced diagrams must exist and be valid XML.
+    diagrams = re.findall(r'<img[^>]+src="(/blog/assets/diagrams/[^"]+)"', visible)
+    for src in diagrams:
+        check_svg(slug, src)
+
+    # 7b. An explanatory post must HAVE a diagram, not merely have a valid one.
+    #
+    # Checks 7 and 8 validate a diagram that is present -- it parses, it has a
+    # title, its lines fit the canvas, the <img> has alt text. None of them
+    # notices a post with no diagram at all, because an absence looks like a
+    # deliberate choice. It was not: arch-023 through arch-027 shipped without
+    # one over five consecutive days, and arch-009 before them, while the Azure
+    # and GCP series stayed at 100%. Found by a person looking at a page, which
+    # is the same way the empty post-nav and the stale roadmap entries were
+    # found.
+    #
+    # Scoped to the series that explain a design. Roundups are inventories, not
+    # explanations, so the weeklies are exempt; the legacy Weekly Lab uses
+    # inline <symbol>/<use> rather than a file and would false-positive here.
+    if spec is SERIES['datalab'] and not diagrams and not re.search(
+            r'<img[^>]+src="https://raw\.githubusercontent\.com/katta698/DataPlatform/'
+            r'(?:main|[0-9a-f]{40})/labs/[a-z0-9-]+/docs/blog/diagrams/[\w-]+\.svg"', visible):
+        err(slug, 'missing data lab diagram in the post or DataPlatform repository')
+    if spec.get("requires_diagram") and not diagrams:
+        err(slug, 'no diagram. CLAUDE.md makes a standalone SVG referenced with '
+                  '<img> the standard for this series, and nothing else notices '
+                  'an absent one -- the other diagram checks only validate a '
+                  'diagram that is already there')
+
+    # 7b. Roundups need their "On this page" block.
+    #
+    # The counterpart to the diagram check above, for the series that has no
+    # diagram. Every section in a weekly has an id precisely so the ToC can link
+    # to it, so an anchor-rich page with no ToC is the signature of the block
+    # being dropped rather than deliberately omitted.
+    if spec.get("requires_toc") and 'class="toc"' not in html:
+        err(slug, 'no "On this page" block. Every other post in this series '
+                  'carries one immediately after <div class="container">, and '
+                  'a roundup is navigated rather than read straight through')
+
+    # 8. Images need alt text, and a diagram's alt text has to say something.
+    #
+    #    `'alt=' not in tag` was the entire check, which passes alt="" -- the
+    #    markup that tells a screen reader the image is decorative and should be
+    #    skipped. A diagram carrying the post's architecture is the exact
+    #    opposite of decorative, and an empty alt is indistinguishable from a
+    #    filled one unless somebody reads the tag.
+    #
+    #    THE EMPTY-ALT RULE IS SCOPED TO DIAGRAMS, and must stay that way.
+    #    alt="" is correct HTML for a genuinely decorative image, and this site
+    #    has 431 of them: the brand mark in every page header carries
+    #    alt="" aria-hidden="true" (145 pages), and the Blogger-migrated posts
+    #    carry 286 more on inline content images. Applying the rule to every
+    #    <img> reported all 431 as errors on its first run -- a validator
+    #    failing the build over correct markup, which is worse than no check.
+    #
+    #    The "Diagram:" prefix is CLAUDE.md's house standard and is deliberately
+    #    a WARNING, not an error. 9 of the 72 diagram images on the site predate
+    #    the rule and open with "Diagram showing ..." or end with "... diagram".
+    #    Making that blocking would fail the build for every window, on every
+    #    publish, over wording in six posts nobody is editing -- the validator
+    #    would be reporting history rather than the post being published.
+    for tag in re.findall(r'<img[^>]*>', visible):
+        if 'alt=' not in tag:
+            err(slug, 'an <img> is missing alt text')
+            continue
+        if '/blog/assets/diagrams/' not in tag:
+            continue
+        # Both quoting styles: a single-quoted alt is legal HTML, and matching
+        # only double quotes would silently skip the tag rather than check it.
+        m = re.search(r'''alt\s*=\s*(?:"([^"]*)"|'([^']*)')''', tag)
+        if m is None:
+            continue
+        alt = (m.group(1) if m.group(1) is not None else m.group(2)).strip()
+        if not alt:
+            err(slug, 'a diagram <img> has an empty alt="" — that marks it '
+                      'decorative and hides the post\'s architecture from '
+                      'screen readers. Describe what the diagram shows.')
+        elif not alt.startswith('Diagram:'):
+            warn(slug, 'diagram alt text should start with "Diagram:" and '
+                       'describe the content, not the picture (CLAUDE.md). '
+                       'Got: %r' % (alt[:60] + ('...' if len(alt) > 60 else '')))
+
+
+
 def check_page(slug, spec):
     path = os.path.join(BLOG, slug, 'index.html')
     if not os.path.isfile(path):
-        err(slug, 'served page missing: blog/%s/index.html' % slug)
+        # Never published and never built are the same symptom here. Only the
+        # first is a defect; the second is the normal state of a post that is
+        # about to go out, and failing it told the author nothing while hiding
+        # every check that would have.
+        if slug in published_slugs():
+            err(slug, 'served page missing: blog/%s/index.html' % slug)
+        else:
+            warn(slug, 'no served page yet — checked the posts/ markup '
+                       'instead. Site chrome, heading schema and cache token '
+                       'are checked once the page is built')
+            check_pending_body(slug, spec)
         return
     html = io.open(path, encoding='utf-8').read()
 
@@ -840,88 +993,7 @@ def check_page(slug, spec):
             warn(slug, 'first paragraph contains <code> — auto-excerpt will '
                        'run words together on the home page widget')
 
-    # 7. Referenced diagrams must exist and be valid XML.
-    diagrams = re.findall(r'<img[^>]+src="(/blog/assets/diagrams/[^"]+)"', visible)
-    for src in diagrams:
-        check_svg(slug, src)
-
-    # 7b. An explanatory post must HAVE a diagram, not merely have a valid one.
-    #
-    # Checks 7 and 8 validate a diagram that is present -- it parses, it has a
-    # title, its lines fit the canvas, the <img> has alt text. None of them
-    # notices a post with no diagram at all, because an absence looks like a
-    # deliberate choice. It was not: arch-023 through arch-027 shipped without
-    # one over five consecutive days, and arch-009 before them, while the Azure
-    # and GCP series stayed at 100%. Found by a person looking at a page, which
-    # is the same way the empty post-nav and the stale roadmap entries were
-    # found.
-    #
-    # Scoped to the series that explain a design. Roundups are inventories, not
-    # explanations, so the weeklies are exempt; the legacy Weekly Lab uses
-    # inline <symbol>/<use> rather than a file and would false-positive here.
-    if spec is SERIES['datalab'] and not diagrams and not re.search(
-            r'<img[^>]+src="https://raw\.githubusercontent\.com/katta698/DataPlatform/'
-            r'(?:main|[0-9a-f]{40})/labs/[a-z0-9-]+/docs/blog/diagrams/[\w-]+\.svg"', visible):
-        err(slug, 'missing data lab diagram in the post or DataPlatform repository')
-    if spec.get("requires_diagram") and not diagrams:
-        err(slug, 'no diagram. CLAUDE.md makes a standalone SVG referenced with '
-                  '<img> the standard for this series, and nothing else notices '
-                  'an absent one -- the other diagram checks only validate a '
-                  'diagram that is already there')
-
-    # 7b. Roundups need their "On this page" block.
-    #
-    # The counterpart to the diagram check above, for the series that has no
-    # diagram. Every section in a weekly has an id precisely so the ToC can link
-    # to it, so an anchor-rich page with no ToC is the signature of the block
-    # being dropped rather than deliberately omitted.
-    if spec.get("requires_toc") and 'class="toc"' not in html:
-        err(slug, 'no "On this page" block. Every other post in this series '
-                  'carries one immediately after <div class="container">, and '
-                  'a roundup is navigated rather than read straight through')
-
-    # 8. Images need alt text, and a diagram's alt text has to say something.
-    #
-    #    `'alt=' not in tag` was the entire check, which passes alt="" -- the
-    #    markup that tells a screen reader the image is decorative and should be
-    #    skipped. A diagram carrying the post's architecture is the exact
-    #    opposite of decorative, and an empty alt is indistinguishable from a
-    #    filled one unless somebody reads the tag.
-    #
-    #    THE EMPTY-ALT RULE IS SCOPED TO DIAGRAMS, and must stay that way.
-    #    alt="" is correct HTML for a genuinely decorative image, and this site
-    #    has 431 of them: the brand mark in every page header carries
-    #    alt="" aria-hidden="true" (145 pages), and the Blogger-migrated posts
-    #    carry 286 more on inline content images. Applying the rule to every
-    #    <img> reported all 431 as errors on its first run -- a validator
-    #    failing the build over correct markup, which is worse than no check.
-    #
-    #    The "Diagram:" prefix is CLAUDE.md's house standard and is deliberately
-    #    a WARNING, not an error. 9 of the 72 diagram images on the site predate
-    #    the rule and open with "Diagram showing ..." or end with "... diagram".
-    #    Making that blocking would fail the build for every window, on every
-    #    publish, over wording in six posts nobody is editing -- the validator
-    #    would be reporting history rather than the post being published.
-    for tag in re.findall(r'<img[^>]*>', visible):
-        if 'alt=' not in tag:
-            err(slug, 'an <img> is missing alt text')
-            continue
-        if '/blog/assets/diagrams/' not in tag:
-            continue
-        # Both quoting styles: a single-quoted alt is legal HTML, and matching
-        # only double quotes would silently skip the tag rather than check it.
-        m = re.search(r'''alt\s*=\s*(?:"([^"]*)"|'([^']*)')''', tag)
-        if m is None:
-            continue
-        alt = (m.group(1) if m.group(1) is not None else m.group(2)).strip()
-        if not alt:
-            err(slug, 'a diagram <img> has an empty alt="" — that marks it '
-                      'decorative and hides the post\'s architecture from '
-                      'screen readers. Describe what the diagram shows.')
-        elif not alt.startswith('Diagram:'):
-            warn(slug, 'diagram alt text should start with "Diagram:" and '
-                       'describe the content, not the picture (CLAUDE.md). '
-                       'Got: %r' % (alt[:60] + ('...' if len(alt) > 60 else '')))
+    check_figures(slug, spec, visible, html)
 
     # 9. The cache-busting token must match the stylesheet it claims to name.
     #    sync_blog.py stamps sync-built pages with md5(blog.css)[:8] and never
