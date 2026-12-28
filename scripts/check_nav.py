@@ -25,6 +25,7 @@ So this asserts the four things the bar has to do, on five page types at six
 widths, and fails the build when one of them stops being true.
 """
 import argparse
+import base64
 import http.server
 import os
 import re
@@ -152,6 +153,7 @@ PROBE = """() => {
   const instrument = box('.audio-toggle');
 
   const navBg = getComputedStyle(nav).backgroundColor;
+  if (cur.length) cur[0].setAttribute("data-nav-current-probe", "");
   const curColour = cur.length ? getComputedStyle(cur[0]).color : null;
   // The links you are NOT on. Three values had grown here -- pure white on two
   // pages, the warm off-white on two, a third grey on the fifth -- and the
@@ -263,6 +265,36 @@ def _rgb(text):
     if "srgb" not in text:
         v = [c / 255.0 for c in v]
     return v
+
+
+def rendered_background(page, foreground):
+    """Measure the painted bar, including gradients and material images.
+
+    A transparent CSS backgroundColor is not black. Hide only the current
+    label without changing layout and sample the pixels underneath it.
+    """
+    link = page.locator("[data-nav-current-probe]").first
+    box = link.bounding_box()
+    assert box and box["width"] and box["height"], "current link is not visible"
+    png = page.screenshot(clip=box, scale="css", style="""
+        [data-nav-current-probe] { visibility: hidden !important; }
+    """)
+    samples = page.evaluate("""async encoded => {
+        const image = new Image();
+        image.src = 'data:image/png;base64,' + encoded;
+        await image.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(image, 0, 0);
+        const pixels = ctx.getImageData(0, 0, image.width, image.height).data;
+        const colors = new Set();
+        for (let i = 0; i < pixels.length; i += 4)
+            colors.add('rgb(' + pixels.slice(i, i + 3).join(',') + ')');
+        return [...colors];
+    }""", base64.b64encode(png).decode("ascii"))
+    return min(samples, key=lambda color: contrast(foreground, color))
 
 
 def contrast(fg, bg):
@@ -418,7 +450,8 @@ def main():
                 # were both about 2:1 on cream. Nothing in the DOM was wrong;
                 # the reading was taken too early.
                 if w == 1440 and r.get("curColour"):
-                    c = contrast(r["curColour"], r.get("navBg"))
+                    r["navBg"] = rendered_background(pg, r["curColour"])
+                    c = contrast(r["curColour"], r["navBg"])
                     if c is not None and c < 4.5:
                         problems.append(
                             "%s: the current page's link is %.1f:1 on the bar "
@@ -461,6 +494,8 @@ def main():
                     hov2 = hover_look(pg)
                     if hov2:
                         marks.setdefault("switched, hovered", {})[name] = hov2
+                    if r2.get("curColour"):
+                        r2["navBg"] = rendered_background(pg, r2["curColour"])
                         c = contrast(r2["curColour"], r2.get("navBg"))
                         if c is not None and c < 4.5:
                             problems.append(
