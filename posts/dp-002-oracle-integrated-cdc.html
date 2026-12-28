@@ -1,0 +1,149 @@
+---
+title: "Data Series #2 — Oracle CDC into the lakehouse went GA, and every hard part of it is on the Oracle side"
+date: '2026-12-28T08:30:00'
+labels:
+- Databases & Ops
+- Data Series
+- Databricks
+- Oracle
+slug: dataplatform-architecture-oracle-integrated-cdc
+verified: '2026-12-28'
+verified_claims:
+  - claim: "The Oracle integrated CDC connector in Lakeflow Connect became generally available on December 22, 2026, reading changes from Oracle with LogMiner and applying them to Unity Catalog tables in one pipeline."
+    source: https://docs.databricks.com/aws/en/release-notes/product/2026/december
+  - claim: "The connector uses Oracle LogMiner in uncommitted, non-continuous mode and connects over JDBC."
+    source: https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/oracle-faq
+  - claim: "In uncommitted mode, LogMiner reads changes before they commit, which lets replication start immediately and keeps processing and memory (PGA) load on the source database low."
+    source: https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/oracle-faq
+  - claim: "The Oracle database must be in ARCHIVELOG mode: the query SELECT LOG_MODE FROM V$DATABASE; must return ARCHIVELOG."
+    source: https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/oracle-integrated-setup
+  - claim: "Primary-key supplemental logging is the minimum, and full supplemental logging is required for tables that get UPDATE statements on primary-key or unique-key columns."
+    source: https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/oracle-integrated-setup
+  - claim: "Databricks recommends retaining archive logs for at least 48 hours."
+    source: https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/oracle-integrated-setup
+  - claim: "The replication user requires CREATE SESSION to connect to the database, SELECT ANY TRANSACTION to read pending transaction state to bound LogMiner reads, SELECT ANY DICTIONARY to read data dictionary views used for schema and metadata discovery, and LOGMINING to run LogMiner to read redo and archive logs."
+    source: https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/oracle-privileges
+  - claim: "Oracle Real Application Clusters (RAC) is not supported, including Exadata in a RAC configuration; physical standby, Oracle Autonomous Database, and multi-tenant Amazon RDS are also unsupported."
+    source: https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/oracle-limits
+  - claim: "The connector skips tables containing BFILE, XMLTYPE, native JSON, BOOLEAN, VECTOR, nested tables, VARRAY collections, identity columns, and temporal validity columns."
+    source: https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/oracle-limits
+  - claim: "BLOB, CLOB, and NCLOB values are supported up to 10 MB, and some changes to large object (LOB) values aren't captured."
+    source: https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/oracle-limits
+  - claim: "Table name identifiers cannot exceed 30 characters per LogMiner requirements, Databricks recommends ingesting 250 or fewer tables per pipeline, and the connector cannot ingest two or more tables with the same name in the same pipeline."
+    source: https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/oracle-limits
+  - claim: "The connector supports Oracle versions 12c and above (12c, 18c, 19c, 21c, 23ai, and 26ai)."
+    source: https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/oracle-limits
+---
+
+<div class="section">
+<h2>Business Challenge</h2>
+
+<p>The system of record is Oracle. It has been Oracle since before anyone currently on the team joined. Analytics is somewhere else now, and the nightly extract that bridges them is the most fragile job in the estate.</p>
+
+<p>Everyone knows the shape of it. A query against production that the DBA tolerates rather than approves. A watermark column that works until a backdated correction slips in behind it. A full reload every Sunday because incremental drifted and nobody could prove by how much. And a standing argument about whether the warehouse figure and the Oracle figure disagree because of timing or because of a bug.</p>
+
+<p>On 22 December 2026 Databricks made its answer generally available: the <strong>Oracle integrated CDC connector in Lakeflow Connect</strong>, which reads changes from Oracle with LogMiner and applies them to Unity Catalog tables in one pipeline.</p>
+
+<p>Here is the thing worth saying immediately, because it determines whether this is a two-day project or a two-month one. <strong>The connector is the easy half.</strong> Everything that decides whether it works — ARCHIVELOG, supplemental logging, four system privileges, archive log retention, and a list of deployment shapes that are simply not supported — lives on the Oracle side and belongs to someone whose job is to say no to things.</p>
+</div>
+
+<div class="section">
+<h2>Architecture</h2>
+
+<img src="/blog/assets/diagrams/dp002-oracle-cdc.svg" alt="Diagram: the Oracle source must be in ARCHIVELOG mode with supplemental logging per table, four system privileges granted and archive logs retained 48 hours; LogMiner runs in uncommitted mode over JDBC, reading changes before they commit and applying a transaction only after reading its commit; Unity Catalog receives snapshot then changes in one pipeline. Unsupported deployments include RAC, Exadata in RAC, physical standby, Autonomous Database and multi-tenant Amazon RDS." style="width:100%;max-width:1040px">
+
+<p class="obs-diagcap">Three boxes, and only the middle one is Databricks'. The left box is a change-management conversation, and the bar across the bottom decides whether the conversation is worth starting.</p>
+
+<h3>What the Oracle side has to provide</h3>
+
+<p><strong>ARCHIVELOG mode.</strong> The documentation gives the test directly: <code>SELECT LOG_MODE FROM V$DATABASE;</code> "must return <code>ARCHIVELOG</code>." Most production estates already are. Some development and reporting copies are not, which is exactly where someone will try to pilot this.</p>
+
+<p><strong>Supplemental logging, and more of it than you might assume.</strong> "Primary-key supplemental logging" is the minimum. But "full supplemental logging is required for tables that get <code>UPDATE</code> statements on primary-key or unique-key columns." Redo normally records what changed, not enough to identify the row downstream — supplemental logging is what adds the identifying columns. If an application updates a business key in place, minimum-level logging will not carry enough to apply that change correctly.</p>
+
+<p><strong>Four system privileges</strong>, each with a documented reason: <code>CREATE SESSION</code> to "connect to the database," <code>SELECT ANY TRANSACTION</code> to "read pending transaction state (<code>gv$transaction</code>) to bound LogMiner reads," <code>SELECT ANY DICTIONARY</code> to "read data dictionary views used for schema and metadata discovery," and <code>LOGMINING</code> to "run LogMiner (<code>DBMS_LOGMNR.START_LOGMNR</code>) to read redo and archive logs."</p>
+
+<p>Two of those are <code>ANY</code> privileges. A security review will stop on them, and should — <code>SELECT ANY DICTIONARY</code> is a broad grant. The documentation gives the justification per privilege, which is more than most products supply, and that justification is what you take into the review.</p>
+
+<p><strong>Archive log retention.</strong> "Databricks recommends retaining archive logs for at least 48 hours." That is a storage commitment on the source, and on a busy OLTP database it is not a small one.</p>
+
+<h3>Why uncommitted mode is the interesting design choice</h3>
+
+<p>LogMiner can read committed or uncommitted. This connector reads uncommitted, and the reasoning is explicit: "In uncommitted mode, LogMiner reads changes before they commit, which lets replication start immediately and keeps processing and memory (PGA) load on the source database low."</p>
+
+<p>The alternative is worse in a way any DBA will recognise. In committed mode LogMiner buffers entire transactions in the source database's PGA, so one large transaction can exhaust it. Uncommitted mode moves that buffering off the source: the pipeline stages raw changes and applies a transaction to the destination only after it reads the corresponding commit.</p>
+
+<p>That is the correct trade for a replication tool. The thing you are most afraid of — that the feed destabilises the production database it reads from — is the thing the design is built to avoid. Correctness is preserved because nothing is applied downstream until its commit is seen.</p>
+
+<p>It also sidesteps a known dead end: Oracle deprecated <code>CONTINUOUS_MINE</code> in 12c and removed it in 19c. A connector depending on continuous mining would have a hard ceiling. This one is non-continuous and does not.</p>
+</div>
+
+<div class="section">
+<h2>Why This Matters</h2>
+
+<p>The exclusion list is the part to read first, because several entries are not configuration problems — they are your architecture.</p>
+
+<p><strong>"Oracle Real Application Clusters (RAC) is not supported, including Exadata in a RAC configuration."</strong> Also unsupported: "physical standby, Oracle Autonomous Database, and multi-tenant Amazon RDS."</p>
+
+<p>Read that against a typical enterprise Oracle estate. The important databases are often RAC. Exadata is common at the top end. And the instinct for any read-heavy integration — point it at the physical standby so production is untouched — is explicitly unavailable. That instinct is usually right and here it is ruled out, which means the CDC read happens against primary or not at all.</p>
+
+<p>None of this makes the connector a poor product. It makes it a connector with a defined target, and the target is a single-instance Oracle primary in ARCHIVELOG mode. Knowing that on day one is worth more than any throughput number.</p>
+
+<p>The type exclusions bite differently — quietly. The connector "skips tables containing" <code>BFILE</code>, <code>XMLTYPE</code>, native <code>JSON</code>, <code>BOOLEAN</code>, <code>VECTOR</code>, nested tables, <code>VARRAY</code> collections, identity columns, and temporal validity columns. Note the verb: the table is <em>skipped</em>, not the column. One <code>XMLTYPE</code> column on a wide table removes the whole table from the pipeline.</p>
+
+<p>Identity columns deserve their own sentence, because they became the normal way to generate surrogate keys from 12c onward. Any table using one is excluded. In a schema modernised in the last decade, that may be a large fraction of it.</p>
+
+<p>And the LOB rule is the one that will produce a disagreement nobody can explain for a fortnight: "<code>BLOB</code>, <code>CLOB</code>, and <code>NCLOB</code> values are supported up to 10 MB," and "some changes to large object (LOB) values aren't captured." A change that is not captured does not raise an error. It produces a destination row that looks fine and is stale.</p>
+
+<p>Two smaller constraints are easy to design around once known and painful to discover late. "Table name identifiers cannot exceed 30 characters per LogMiner requirements" — a LogMiner limit, not a Databricks one, and legacy schemas with long generated names will trip it. And "Databricks recommends ingesting 250 or fewer tables per pipeline," which makes pipeline-per-domain a sizing decision rather than a stylistic one.</p>
+
+<p>One operational note that is better than it sounds: for each CDC table, the tables list shows Snapshot and CDC columns giving the per-table status of the initial load and of applying changes. Hand-built CDC usually has one status for the whole job, which is why "the pipeline is green" and "that table is current" so often turn out to be different claims.</p>
+</div>
+
+<div class="section">
+<h2>Design Decisions</h2>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Decision</th><th>Choose this when</th><th>What it costs</th></tr></thead>
+<tbody>
+<tr><td><strong>Integrated CDC connector</strong></td><td>Single-instance Oracle 12c+ primary, ARCHIVELOG, and the excluded types are absent from the tables you need</td><td>Two <code>ANY</code> privileges, 48 hours of archive log retention, and a dependency on the DBA's change calendar</td></tr>
+<tr><td><strong>Full supplemental logging everywhere</strong></td><td>Any table permits <code>UPDATE</code> on a primary or unique key, or you cannot prove none does</td><td>More redo. Pay it rather than audit every application path for key updates</td></tr>
+<tr><td><strong>Keep the nightly extract</strong></td><td>RAC, Exadata-in-RAC, standby, Autonomous or multi-tenant RDS — the connector cannot see these</td><td>Everything wrong with it today, unchanged</td></tr>
+<tr><td><strong>Pipeline per domain</strong></td><td>More than ~250 tables, or duplicate table names across schemas</td><td>More pipelines to operate, but the limits are documented rather than discovered</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>Three rules that follow</h3>
+
+<p><strong>Audit the schema against the exclusion list before promising a date.</strong> One query over <code>DBA_TAB_COLUMNS</code> for the excluded types, and one for identity columns, tells you which tables are ineligible. Do it before the design review, not after the pipeline silently ships fewer tables than anyone expected.</p>
+
+<p><strong>Default to full supplemental logging.</strong> The minimum is primary-key level, and the condition for needing more — updates to key columns — is a property of application behaviour you probably cannot prove absent. The cost is redo volume. The cost of guessing wrong is incorrect data downstream.</p>
+
+<p><strong>Settle the deployment question first.</strong> RAC, standby, Autonomous and multi-tenant RDS are not tuning problems. If the database that matters is one of those, this connector is not the answer and no amount of configuration changes that.</p>
+</div>
+
+<div class="section">
+<h2>Closing Thought</h2>
+
+<p>Every managed CDC product is sold on the half that is managed. The pipeline is a form, the destination is governed, the status is visible per table. All true, all genuinely better than the extract job it replaces.</p>
+
+<p>And none of it is where the work is. The work is in ARCHIVELOG, supplemental logging, two <code>ANY</code> grants, 48 hours of archive logs, and a deployment topology that was decided years ago by people optimising for availability rather than for replication. The connector reached GA on 22 December. Whether you can use it was settled long before that, by how your Oracle estate is built.</p>
+
+<p>That is not a complaint about the product. It is the oldest lesson in integration work: <strong>the system of record sets the terms.</strong> A new tool on the consuming side does not change them — it just makes them explicit earlier, which is the most any tool can honestly do.</p>
+</div>
+
+<div class="section">
+<h2>Official Data Platform Reference</h2>
+
+<ul>
+<li><a href="https://docs.databricks.com/aws/en/release-notes/product/2026/december">Databricks December 2026 release notes</a> — the 22 December GA announcement</li>
+<li><a href="https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/oracle-faq">Oracle integrated CDC connector FAQs</a> — uncommitted, non-continuous LogMiner mode and why</li>
+<li><a href="https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/oracle-integrated-setup">Configure Oracle for ingestion into Databricks</a> — ARCHIVELOG, supplemental logging levels, archive log retention</li>
+<li><a href="https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/oracle-privileges">Oracle database user requirements</a> — the four system privileges, each with its documented reason</li>
+<li><a href="https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/oracle-limits">Oracle integrated CDC connector limitations</a> — unsupported deployments, skipped types, LOB and identifier limits</li>
+<li><a href="https://docs.databricks.com/aws/en/ingestion/lakeflow-connect/cdc-overview">Managed database connectors</a> — the wider Lakeflow Connect CDC picture</li>
+</ul>
+
+<p>Earlier in this series: <a href="/blog/dataplatform-architecture-iceberg-v3-managed-tables/">#1, Iceberg v3 and why the choice moved from format to catalog</a>. Measured lab work on Delta internals: <a href="/blog/data-01-delta-merge-write-amplification/">what a MERGE actually rewrites</a> and <a href="/blog/data-02-deletion-vector-read-cost/">what deletion vectors cost a reader</a>.</p>
+</div>
