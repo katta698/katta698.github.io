@@ -149,6 +149,13 @@ def deep_check(events):
                         raise TimeoutError("Timeout waiting for event page content")
                     pg.wait_for_timeout(500)
                 pg.wait_for_timeout(1200)
+                # AWS moved the venue into the first FAQ accordion. Read the
+                # visible answer just as a visitor would, then check the city.
+                if urlsplit(url).path.rstrip("/") == "/events/reinvent/faqs" and host == "aws.amazon.com":
+                    question = pg.get_by_role("button", name="What is AWS re:Invent?", exact=True)
+                    if question.get_attribute("aria-expanded", timeout=15000) == "false":
+                        question.click(timeout=10000)
+                    pg.get_by_text(want, exact=False).first.wait_for(state="visible", timeout=10000)
                 text = body.inner_text(timeout=35000)
                 final = pg.url
             except Exception as exc:                        # noqa: BLE001
