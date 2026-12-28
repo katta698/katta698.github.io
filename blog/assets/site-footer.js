@@ -364,13 +364,28 @@
     sat: { name:'Forest Cabin', light:'#e6e7d9', dark:'#20271f', note:'Botanical manuscript', mean:'Moss linen' },
     sun: { name:'Wine &amp; Velvet', light:'#f0e2de', dark:'#281a21', note:'Oxblood wax', mean:'Midnight cloth' }
   };
+  var themeNames = 'Scholar|Cartographer|Bookbinder|Philosopher|Explorer|Naturalist|Archivist|Lamplight|Rain on Glass|Wool & Oak|Limewash|Copper Hearth|Forest Cabin|Wine & Velvet|Forest Mist|Ivy & Slate|Fern Canopy|Storm Window|Candle Moss|Winter Pine|Stone Serpent|Brass Compass|Verdigris|Temple Bells|Moonlit Post|Ink & Iron|Ember Script|Wax & Twine'.split('|'),
+    themeDays = 'mon tue wed thu fri sat sun'.split(' ')
+  var themePics = 'ivory-vellum pressed-flower-atlas oat-flax handmade-rag-paper frayed-papyrus botanical-manuscript moonlit-letters lamplight rain-on-glass wool-oak limewash copper-hearth forest-cabin wine-velvet'.split(' ').map((s, i) => '/blog/assets/materials/' + s + (i < 7 ? '.webp' : '.jpg'))
+  themePics.push(...['forest-mist.webp', 'ivy-slate.webp', 'fern-canopy.webp', 'storm-window.webp', 'candle-moss.webp', 'winter-pine.webp', 'stone-serpent.webp', 'brass-compass.webp', 'verdigris.webp', 'temple-bells.webp', 'moonlit-post.webp', 'ink-iron.webp', 'ember-script.webp', 'wax-twine.webp'].map(file => '/blog/assets/materials/' + file))
+
+  function themeIndex() {
+    return 'abcd'.indexOf(document.documentElement.dataset.rotationWeek || 'a') * 7 + themeDays.indexOf(todayKey())
+  }
   function rotationWeek(date) {
     // Count local calendar days, independent of daylight-saving transitions.
     var stamp = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
-    return Math.floor((stamp - Date.UTC(2026, 11, 28)) / 604800000) % 2 === 0 ? 'b' : 'a';
+    var weeks = Math.floor((stamp - Date.UTC(2026, 11, 21)) / 604800000);
+    return 'abcd'[(weeks % 4 + 4) % 4];
   }
   function setWeek(week) {
-    if (!onConnect) document.documentElement.dataset.materialWeek = week;
+    if (onConnect) return;
+    var data = document.documentElement.dataset;
+    data.rotationWeek = week;
+    // Weeks C and D inherit the textured layout with their own materials.
+    data.materialWeek = week === 'a' ? 'a' : 'b';
+    if (themeIndex() >= 14) data.sample = themeIndex();
+    else delete data.sample;
   }
   function palette() {
     return document.documentElement.dataset.materialWeek === 'b' ? RICH : GROUND;
@@ -387,9 +402,9 @@
     var pinned = chosen();
     var choice;
     try { choice = localStorage.getItem('paletteWeek'); } catch (e) {}
-    if (override === 'a' || override === 'b') setWeek(override);
+    if (['a','b','c','d'].includes(override)) setWeek(override);
     else if (DAYS.includes(query.get('palette'))) setWeek('a');
-    else if (pinned) setWeek(choice === 'b' ? 'b' : 'a');
+    else if (pinned) setWeek(['b','c','d'].includes(choice) ? choice : 'a');
     else setWeek(rotationWeek(new Date()));
   }
   initWeek();
@@ -692,11 +707,210 @@
      for one the page shipped. It was inline in buildNavControl before, which
      is how "the button is already here" came to mean "there is nothing left to
      do". */
+  function wireRibbon(btn, wrap) {
+    const names = themeNames,
+      days = themeDays,
+      pics = themePics;
+    let bar = document.createElement('div')
+    bar.id = 'theme-ribbon';
+    bar.hidden = true;
+    bar.setAttribute('role', 'group');
+    bar.setAttribute('aria-label', 'Daily themes');
+    btn.setAttribute('aria-controls', bar.id);
+    btn.removeAttribute('aria-haspopup')
+    bar.setAttribute('data-no-swipe', '')
+    bar.innerHTML = '<div class="window"><div class="strip"></div></div><div class="line"><button aria-label="Follow the day"><i></i>Auto</button><output aria-live="polite"></output><button>Done</button></div>'
+    document.body.append(bar)
+    const strip = bar.querySelector('.strip'),
+      [auto, done] = bar.querySelectorAll('.line button')
+    // Keep all samples mounted. Wrap offscreen tiles while the strip moves.
+    const mod = v => ((v % 28) + 28) % 28
+    const near = (k, p) => p + mod(k - p + 14) - 14
+    let n = themeIndex(),
+      follow = !chosen(),
+      pos = n,
+      target = n,
+      frame = 0,
+      drag = null
+
+    function loadSamples() {
+      if (strip.firstChild) return;
+      strip.innerHTML = names.map((name, k) => '<button data-k="' + k + '" aria-label="' + name + '"><img draggable="false" src="' + pics[k] + '"></button>').join('')
+    }
+    const tiles = strip.children,
+      label = bar.querySelector('output')
+    let last = -1
+
+    function draw() {
+      const active = mod(Math.round(pos))
+      Array.from(tiles).forEach((tile, k) => {
+        const d = mod(k - pos + 14) - 14
+        tile.style.transform = 'translate3d(' + (d * 100) + '%,0,0)'
+        if (last !== active) {
+          tile.tabIndex = Math.abs(near(k, active) - active) <= 2 ? 0 : -1
+          tile.setAttribute('aria-pressed', k === active)
+        }
+      })
+      if (auto.getAttribute('aria-pressed') !== String(follow)) auto.setAttribute('aria-pressed', follow)
+      if (active === last) return
+      label.textContent = names[active]
+      label.dataset.count = ["HERITAGE", "SANCTUARY", "WILDERNESS", "ANTIQUITY"][Math.floor(active / 7)] + " · " + (active + 1) + "/28"
+      last = active
+
+    }
+
+    function glide(end) {
+      cancelAnimationFrame(frame)
+      target = Math.round(end)
+      const from = pos,
+        dist = target - from,
+        t0 = performance.now()
+      const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : Math.min(440, 165 + Math.abs(dist) * 72)
+
+      function step(t) {
+        const u = duration ? Math.max(0, Math.min(1, (t - t0) / duration)) : 1
+        pos = target - dist * (1 - u) ** 3
+        draw()
+        if (u < 1) frame = requestAnimationFrame(step)
+      }
+      step(t0)
+    }
+
+    function set(k) {
+      follow = k === null
+      applyDay(follow ? null : days[mod(k) % 7], true, follow ? null : 'abcd'[Math.floor(mod(k) / 7)])
+      n = themeIndex()
+      glide(near(n, pos))
+    }
+
+    function place() {
+      if (bar.hidden) return
+      const nav = btn.closest('nav,.resume-back-nav') || btn
+      const box = nav.getBoundingClientRect()
+      bar.style.top = Math.max(0, box.bottom) + 'px'
+      bar.style.left = Math.max(0, Math.min(innerWidth - bar.offsetWidth, btn.getBoundingClientRect().left - 180)) + 'px'
+      bar.style.transform = 'none'
+    }
+
+    function show(open) {
+      bar.hidden = !open
+      btn.setAttribute('aria-expanded', String(open))
+      if (open) {
+        loadSamples();
+        place();
+        draw()
+        if (window.JKPanels) window.JKPanels.opened('palette')
+      }
+    }
+    strip.onclick = e => {
+      if (e.detail === 0 && e.target.closest('button')) set(+e.target.closest('button').dataset.k)
+    }
+    strip.onpointerdown = e => {
+      if (!e.isPrimary || e.button !== 0) return
+      cancelAnimationFrame(frame)
+      drag = {
+        id: e.pointerId,
+        x: e.clientX,
+        p: pos,
+        t: e.timeStamp,
+        v: 0,
+        unit: strip.clientWidth / 5,
+        k: e.target.closest('button')?.dataset.k,
+        moved: false
+      }
+      strip.setPointerCapture(e.pointerId)
+    }
+    strip.onpointermove = e => {
+      if (!drag || drag.id !== e.pointerId) return
+      const dx = drag.x - e.clientX
+      if (!drag.moved && Math.abs(dx) < 5) return
+      drag.moved = true
+      const next = drag.p + dx / drag.unit,
+        dt = e.timeStamp - drag.t
+      if (dt > 0) drag.v = .4 * drag.v + .6 * (next - pos) / dt
+      drag.t = e.timeStamp;
+      pos = next;
+      draw()
+    }
+    strip.onpointerup = e => {
+      if (!drag || drag.id !== e.pointerId) return
+      const d = drag;
+      drag = null
+      if (!d.moved) {
+        if (d.k != null) set(+d.k);
+        else glide(target);
+        return
+      }
+      const coast = e.timeStamp - d.t > 80 ? 0 : Math.max(-2, Math.min(2, d.v * 90))
+      const end = Math.round(pos + coast)
+      if (end === target) glide(target);
+      else set(end)
+    }
+    strip.onpointercancel = strip.onlostpointercapture = e => {
+      if (drag && drag.id === e.pointerId) {
+        drag = null;
+        glide(target)
+      }
+    }
+    auto.onclick = () => set(follow ? n : null);
+    done.onclick = () => {
+      show(false);
+      btn.focus()
+    }
+
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      show(bar.hidden);
+      if (!e.detail && !bar.hidden) tiles[n].focus({
+        preventScroll: true
+      })
+    })
+    if (window.JKPanels) window.JKPanels.onOther('palette', () => show(false))
+    document.addEventListener('click', e => {
+      if (!bar.hidden && !wrap.contains(e.target) && !bar.contains(e.target) && !e.target.closest('.theme-toggle')) show(false)
+    })
+    document.addEventListener('keydown', e => {
+      if (bar.hidden) return
+      if (e.key === 'Escape') {
+        show(false);
+        btn.focus();
+        return
+      }
+      if (!bar.contains(e.target) && e.target !== btn) return
+      if (['ArrowRight', 'ArrowLeft'].includes(e.key)) {
+        e.preventDefault();
+        set(n + (e.key === 'ArrowRight' ? 1 : -1));
+        tiles[n].focus({
+          preventScroll: true
+        })
+      }
+    })
+    // Refresh a tab left open overnight, including suspended mobile tabs.
+    let calendarDate = new Date().toDateString()
+    function checkDate() {
+      const today = new Date().toDateString()
+      if (today === calendarDate || drag || document.hidden) return
+      calendarDate = today
+      if (!follow || chosen() || new URLSearchParams(location.search).has('palette')) return
+      applyDay(null, false)
+      n = themeIndex()
+      if (!bar.hidden) glide(near(n, pos))
+      else pos = target = n
+    }
+    setInterval(checkDate, 60000)
+    document.addEventListener('visibilitychange', checkDate)
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, {
+      passive: true
+    })
+  }
+
   function wireNavControl(wrap) {
     var btn  = wrap.querySelector('.pal-nav-btn');
     var menu = wrap.querySelector('.pal-menu');
     if (!btn || !menu) return;
     paintNavDot();
+    if (!onConnect) { wireRibbon(btn,wrap); return; }
 
     btn.addEventListener('click', function (e) {
       e.stopPropagation();
@@ -743,9 +957,9 @@
     var k = todayKey();
     var m = markFor(k);
     dot.innerHTML = emblem(k, m, 20);
-    if (!onConnect) dot.parentNode.setAttribute('aria-label', 'Choose theme, current theme ' + palette()[k].name.replace('&amp;', '&'));
+    if (!onConnect) dot.parentNode.setAttribute('aria-label', 'Choose theme, current theme ' + (onConnect ? GROUND[k].name : themeNames[themeIndex()]));
     if (dot.parentNode) {
-      dot.parentNode.title = DAY_NAMES[k] + ' — ' + palette()[k].name.replace('&amp;', '&') +
+      dot.parentNode.title = DAY_NAMES[k] + ' — ' + (onConnect ? GROUND[k].name : themeNames[themeIndex()]) +
                              ' · ' + m + (onConnect ? ' ' + MARK_MEAN[m] : '');
     }
   }
@@ -785,9 +999,9 @@
   // One place changes the palette, so the nav menu, the footer panel and the
   // stored preference cannot drift apart. d === null means "follow the weekday".
   function applyDay(d, persist, week) {
-    setWeek(d ? week : rotationWeek(new Date()));
     var day = d || DAYS[new Date().getDay()];
     document.documentElement.setAttribute('data-palette', day);
+    setWeek(d ? week : rotationWeek(new Date()));
     if (persist) {
       try {
         if (!onConnect) {

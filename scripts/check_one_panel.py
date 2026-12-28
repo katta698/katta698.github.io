@@ -40,7 +40,7 @@ PAGES = [("/blog/", "the blog index"),
 # name, the button that opens it, how to tell it is open
 PANELS = [
     ("palette", ".pal-nav-btn",
-     "() => { const m = document.querySelector('.pal-menu');"
+     "() => { const m = document.querySelector('#theme-ribbon');"
      " return !!m && !m.hidden; }"),
     ("menu", ".ck-btn",
      "() => { const s = document.querySelector('.ck-sheet');"
@@ -98,7 +98,7 @@ def main():
                     pg.keyboard.press("Escape")
                     pg.wait_for_timeout(300)
                     pg.evaluate("""() => {
-                      const m = document.querySelector('.pal-menu');
+                      const m = document.querySelector('#theme-ribbon');
                       const b = document.querySelector('.pal-nav-btn');
                       if (m) m.hidden = true;
                       if (b) b.setAttribute('aria-expanded', 'false');
