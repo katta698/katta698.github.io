@@ -1495,7 +1495,8 @@
       var action = document.createElement('button');
       action.type = 'button';
       action.className = 'menu-feedback';
-      action.textContent = '☆  Give feedback';
+      action.innerHTML = '<span><b>Leave a note</b>' +
+        '<small>Your feedback helps shape this space.</small></span>';
       action.addEventListener('click', function () {
         close();
         btn.focus({preventScroll:true});
