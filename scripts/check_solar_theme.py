@@ -98,7 +98,7 @@ def main():
                                "says %s" % (label, got, local, want))
                 ctx.close()
 
-            # ---- a tap wins, and keeps winning --------------------------
+            # ---- a tap holds until the next solar change --------------------------
             ctx = b.new_context(viewport={"width": 402, "height": 874},
                                 device_scale_factor=2, is_mobile=True,
                                 has_touch=True, timezone_id="America/Chicago")
@@ -128,15 +128,21 @@ def main():
                 bad.append("tapping the orb did not change the sheet")
             if kept != after:
                 bad.append("the tapped choice did not survive a reload")
-            # A tap is a decision and holds until the next tap. This was
-            # the opposite for a day -- kept only until the next sunrise or
-            # sunset -- and the assertion is inverted with it, deliberately,
-            # so nobody "fixes" it back by accident.
-            if stored is None or stored.get("t") != after:
+            # A manual choice survives reload and yields only at the next
+            # local solar boundary. Test the actual transition as well as storage.
+            if not stored or stored.get("t") != after:
                 bad.append("the tapped choice was not recorded")
-            if stored and stored.get("until"):
-                bad.append("the tapped choice carries an expiry; it is meant "
-                           "to hold until the reader taps again")
+            boundary = pg.evaluate("() => window.JKSolar().next")
+            if not boundary or not stored or abs((stored.get("until") or 0) - boundary) > 1000:
+                bad.append("manual override does not expire at the next solar change")
+            else:
+                pg.clock.fast_forward(int(boundary - pg.evaluate("Date.now()") - 2000))
+                if pg.evaluate("window.connectTheme().theme") != after:
+                    bad.append("override expired before the solar change")
+                pg.clock.fast_forward(5000)
+                if not pg.evaluate("""() => document.documentElement.dataset.theme ===
+                        window.JKSolar().theme && !localStorage.getItem('connect.theme')"""):
+                    bad.append("automatic solar changes did not resume after a tap")
             ctx.close()
             b.close()
     finally:
@@ -149,7 +155,7 @@ def main():
             print("   -", line)
         return 1
     print("  The card is light where the sun is up and dark where it is not,")
-    print("  in nine places, and a tap holds until the reader taps again.")
+    print("  in nine places, and a tap holds until the next solar change.")
     return 0
 
 

@@ -304,10 +304,10 @@ SCENE_CSS = """
 
   .cf-arch-svg .at { fill: currentColor; font-family: 'DM Sans', system-ui,
                      sans-serif; font-size: 13px; font-weight: 500; }
-  .cf-arch-svg .as { fill: var(--mut, var(--text-muted, #9C9A94));
+  .cf-arch-svg .as { fill: currentColor;
                      font-family: 'DM Mono', ui-monospace, monospace;
                      font-size: 9.5px; }
-  .cf-arch-svg .ah { fill: var(--mut, var(--text-muted, #9C9A94));
+  .cf-arch-svg .ah { fill: currentColor;
                      font-family: 'DM Mono', ui-monospace, monospace;
                      font-size: 9px; letter-spacing: .12em; }
   .cf-arch-svg .ar { font-size: 12px; }

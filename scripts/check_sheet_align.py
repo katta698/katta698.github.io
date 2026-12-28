@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Every row in the phone menu starts its text in the same column.
+"""Each phone menu column aligns its labels and pebbles.
 
     python scripts/check_sheet_align.py
     python scripts/check_sheet_align.py --live
@@ -31,10 +31,8 @@ Three separate faults, one of which nobody had reported:
     Contact, Tools) carry no stone and so sat at x=21, a second list that
     looked like it had lost its indent.
 
-The check is one property and it is the one a reader sees: take every row in
-the open sheet and require the x of its label to be identical. That needs no
-list of which rows should have a stone and no per-page expectations, and it
-catches a new row added later that forgets the column.
+The phone menu now has two columns. Group rows by their position in
+the grid, including the full-width subscribe action in the left column.
 
 Opening the sheet is part of it. Everything here is inside a max-width:1080px
 block behind a button, so nothing that only loads a page can see any of it.
@@ -67,6 +65,7 @@ ROWS = r"""() => {
       return {
         text: ((lab || e).textContent || '').trim().slice(0, 18),
         labelX: Math.round(t.x),
+        primary: e.closest('ul') === sheet.firstElementChild,
         dotX: dot ? Math.round(dot.getBoundingClientRect().x) : null
       };
     });
@@ -150,24 +149,16 @@ def main():
                     problems.append("%s: the menu opened with no rows in it"
                                     % name)
                     continue
-                cols = sorted({r["labelX"] for r in rows})
-                dots = sorted({r["dotX"] for r in rows if r["dotX"] is not None})
-                if len(cols) > 1:
-                    worst = max(cols) - min(cols)
-                    problems.append(
-                        "%s: %d text columns in one menu, %dpx apart -- %s"
-                        % (name, len(cols), worst,
-                           "; ".join("%s at %d" % (r["text"], r["labelX"])
-                                     for r in rows
-                                     if r["labelX"] != cols[0])[:110]))
-                    print("     FAIL %-11s labels at %s" % (name, cols))
-                elif len(dots) > 1:
-                    problems.append("%s: stones at %s, which should share an "
-                                    "edge too" % (name, dots))
-                    print("     FAIL %-11s stones at %s" % (name, dots))
-                else:
-                    print("     ok   %-11s %d row(s), all text at x=%d"
-                          % (name, len(rows), cols[0]))
+                primary = [row for row in rows if row["primary"]]
+                columns = [primary[::2], primary[1::2]]
+                if not all(columns) or columns[0][0]["labelX"] >= columns[1][0]["labelX"]:
+                    problems.append(f"{name}: missing two-column navigation")
+                columns[0].extend(row for row in rows if not row["primary"])
+                for col in columns:
+                    for key in ("labelX", "dotX"):
+                        edges = {r[key] for r in col if r[key] is not None}
+                        if len(edges) > 1:
+                            problems.append(f"{name}: misaligned {key} edges {edges}")
             b.close()
     finally:
         if srv:
@@ -181,7 +172,7 @@ def main():
         print("\n  A row that starts 38px left of the ones above it reads as")
         print("  loose text, not as another line of the same list.")
         return 1
-    print("  Every row in the menu shares one text column, on %d pages."
+    print("  Labels and stones align within each menu column, on %d pages."
           % len(PAGES))
     return 0
 

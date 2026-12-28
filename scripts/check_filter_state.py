@@ -199,7 +199,13 @@ def main():
                             "%s: no %s control to click (%s) -- this check "
                             "cannot exercise it" % (spec["name"], label, sel))
                         continue
-                    if choice and isinstance(choice[0], int):
+                    if sel in ("#f-year", ".sort-btn"):
+                        import archive_controls as archive
+                        if sel == "#f-year":
+                            archive.year(pg, el.evaluate("(e, i) => e.options[i].value", choice[0]))
+                        else:
+                            archive.oldest(pg)
+                    elif choice and isinstance(choice[0], int):
                         el.select_option(index=choice[0])
                     elif choice:
                         el.select_option(choice[0])

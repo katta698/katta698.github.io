@@ -151,6 +151,8 @@ def rendered():
                                 "catch(e){}" % theme)
             pg = ctx.new_page()
             pg.goto(url, wait_until="load", timeout=60000)
+            from story_regression import mount_walkthrough
+            mount_walkthrough(pg)
             pg.wait_for_timeout(1400)
             r = pg.evaluate(probe)
             ctx.close()

@@ -12,17 +12,24 @@ import threading
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SPEAKER = "🔊"
+SPEAKER = "playing:"
 
 PAGES = [("portfolio", "/"), ("blog", "/blog/"), ("hub", "/intelligence/"),
          ("whats-new", "/intelligence/whats-new/"),
          ("status", "/intelligence/status/")]
 
 WATCH = """window.__v = [];
+window.__audioGlyph = b => {
+  const icon = getComputedStyle(b, '::before');
+  const bars = getComputedStyle(b, '::after');
+  const playing = bars.content !== 'none' && bars.display !== 'none'
+      && bars.backgroundImage.includes('gradient') && parseFloat(bars.width) > 0;
+  return (playing ? 'playing:' : '') + icon.backgroundImage;
+};
 (function sample() {
   var b = document.getElementById('audio-toggle');
   if (b) {
-    var g = getComputedStyle(b, '::before').content;
+    var g = window.__audioGlyph(b);
     if (!window.__v.length || window.__v[window.__v.length - 1] !== g) {
       window.__v.push(g);
     }
@@ -135,7 +142,7 @@ def main():
                     seq = pg.evaluate("""() => {
                       const seq = window.__v.slice();
                       const b = document.querySelector('#audio-toggle');
-                      const last = b && getComputedStyle(b, '::before').content;
+                      const last = b && window.__audioGlyph(b);
                       if (last && seq[seq.length-1] !== last) seq.push(last);
                       return seq;
                     }""")
@@ -156,6 +163,8 @@ def main():
                     if not seq:
                         problems.append("%s (sound %s): no music button"
                                         % (name, want))
+                    elif any('violin.webp' not in glyph for glyph in seq):
+                        problems.append(f"{name}: missing violin {seq}")
                     elif len(quiet) > 1:
                         problems.append(
                             "%s (sound %s): the instrument changes while "
@@ -199,9 +208,8 @@ def main():
                 pg.goto(url, wait_until="domcontentloaded", timeout=90000)
                 pg.wait_for_timeout(3000)
                 st = pg.evaluate(STATE)
-                g = pg.evaluate("() => getComputedStyle("
-                                "document.getElementById('audio-toggle'),"
-                                "'::before').content")
+                pg.evaluate(WATCH)
+                g = pg.evaluate("() => window.__audioGlyph(document.getElementById('audio-toggle'))")
                 ctx.close()
                 if SPEAKER in g and not st["playing"]:
                     problems.append(

@@ -185,6 +185,8 @@ def main():
                                          is_mobile=width < 500)
                     pg = ctx.new_page()
                     pg.goto(base + PAGE, wait_until="load", timeout=90000)
+                    from story_regression import mount_walkthrough
+                    mount_walkthrough(pg)
                     pg.wait_for_timeout(1500)
                     pg.locator(".cf-player").scroll_into_view_if_needed()
                     pg.wait_for_timeout(300)

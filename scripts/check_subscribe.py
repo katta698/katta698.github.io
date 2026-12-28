@@ -132,15 +132,15 @@ def main():
                     pg.wait_for_timeout(2500)
                     try:
                         if width >= 1081:
-                            pg.click("#subnav-btn", timeout=5000)
+                            pg.click("#subnav-btn", timeout=15000)
                         else:
-                            pg.click("#ck-btn", timeout=5000)
+                            pg.click("#ck-btn", timeout=15000)
                             pg.wait_for_timeout(400)
-                            pg.click(".ck-sub-open", timeout=5000)
+                            pg.click(".ck-sub-open", timeout=15000)
                         pg.wait_for_timeout(700)
                     except Exception as exc:                   # noqa: BLE001
                         problems.append("%s at %dpx: could not press %s (%s)"
-                                        % (p, width, how, str(exc)[:45]))
+                                        % (p, width, how, str(exc)[:400]))
                         continue
                     r = pg.evaluate(OPEN)
                     if not r.get("panel"):

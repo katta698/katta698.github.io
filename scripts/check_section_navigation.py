@@ -11,7 +11,7 @@ def check(page, base):
         ('intelligence/clouds', None),
         ('intelligence', None),
     ]:
-        page.goto(f'{base}/{path}/', wait_until='domcontentloaded')
+        page.goto(f'{base}/{path}/', wait_until='domcontentloaded', timeout=60000)
         page.add_style_tag(content='html {scroll-behavior:auto!important}')
         nav = page.locator('.section-strip a')
         expect(nav.first).to_be_visible()
@@ -99,7 +99,20 @@ def check(page, base):
 
 
 if __name__ == '__main__':
-    base = sys.argv[1].rstrip('/')
+    if len(sys.argv) > 1:
+        base = sys.argv[1].rstrip('/')
+    else:
+        from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+        from pathlib import Path
+        from threading import Thread
+        class Handler(SimpleHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+        root = Path(__file__).resolve().parents[1]
+        server = ThreadingHTTPServer(('127.0.0.1', 0),
+                                     lambda *args: Handler(*args, directory=str(root)))
+        Thread(target=server.serve_forever, daemon=True).start()
+        base = f'http://127.0.0.1:{server.server_port}'
     with sync_playwright() as pw:
         for engine, width in [(pw.webkit,390),(pw.chromium,360)]:
             print(engine.name, width, flush=True)

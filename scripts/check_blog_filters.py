@@ -97,6 +97,7 @@ def main():
     from playwright.sync_api import sync_playwright
 
     problems = []
+    import archive_controls as archive
     with sync_playwright() as pw:
         b = pw.chromium.launch()
         pg = b.new_page(viewport={"width": 1280, "height": 900})
@@ -119,7 +120,7 @@ def main():
         if not topic.count():
             problems.append("missing topic selector")
         else:
-            topic.select_option("aws architecture series")
+            archive.topic(pg, "aws architecture series")
             pg.wait_for_timeout(3000)
             built = pg.eval_on_selector_all(".post-card", "els => els.length")
             shown = pg.evaluate(
@@ -138,16 +139,16 @@ def main():
             if value == "all":
                 continue
             expected = int(opt.inner_text().rsplit("(", 1)[1].rstrip(")"))
-            topic.select_option(value)
+            archive.topic(pg, value)
             shown = pg.locator(".post-card:visible").count()
             if shown != expected:
                 problems.append(f"{value}: label promises {expected}, got {shown}")
         # 3. Sorting oldest-first has to reach the actual oldest post.
-        topic.select_option("all")
+        archive.topic(pg, "all")
         pg.wait_for_timeout(800)
         sort = pg.query_selector(".sort-btn")
         if sort:
-            sort.click()
+            archive.oldest(pg)
             pg.wait_for_timeout(3000)
             first = pg.evaluate(
                 """() => {
@@ -203,7 +204,7 @@ def main():
             print("  year pills: %s" % ", ".join(years))
             counts = {}
             for y in years:
-                pg3.select_option("#f-year", y)
+                archive.year(pg3, y)
                 pg3.wait_for_timeout(1200)
                 state = pg3.evaluate(
                     "() => ({lit: [document.querySelector('#f-year').value], shown: [].slice.call("
@@ -245,16 +246,16 @@ def main():
         if not big:
             print("  no year to test the month row against")
         else:
-            pg4.select_option("#f-year", big)
+            archive.year(pg4, big)
             pg4.wait_for_timeout(3000)
             m = pg4.evaluate(
                 """() => {
-                     const r = document.querySelector('.month-filters');
+                     const r = document.querySelector('#river-panel .choices');
                      if (!r) return {row: false};
                      return {row: true,
                              shown: getComputedStyle(r).display !== 'none',
-                             pills: [...r.querySelectorAll('.filter-pill')]
-                                      .map(p => p.dataset.month)};
+                             pills: [...r.querySelectorAll('button:enabled')]
+                                      .map(p => p.textContent)};
                    }""")
             print("  year %s -> month row %s, pills: %s"
                   % (big, "visible" if m.get("shown") else "HIDDEN",
@@ -269,8 +270,7 @@ def main():
                     % (big, counts[big], len(m.get("pills") or [])))
             else:
                 one = [x for x in m["pills"] if x != "all"][0]
-                pg4.click(".month-filters .filter-pill[data-month='%s']" % one,
-                          timeout=8000)
+                pg4.locator('#river-panel .choices').get_by_text(one, exact=True).click(timeout=8000)
                 pg4.wait_for_timeout(1500)
                 narrowed = pg4.evaluate(
                     "() => [...document.querySelectorAll('.post-card')]"

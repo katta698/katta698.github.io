@@ -232,6 +232,7 @@
   }
 
   function initFooter() {
+    if (document.body.hasAttribute('data-feed-reader')) return;
     tameScrollRestoration();
     smoothAnchors();
     scrollDebug();

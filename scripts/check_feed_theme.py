@@ -6,11 +6,8 @@ some browsers no longer apply XSL stylesheets. Test both saved themes and
 the default in Chromium and WebKit.
 """
 import argparse
-import datetime as dt
 import http.server
-import io
 import os
-import re
 import socketserver
 import sys
 import threading
@@ -25,52 +22,19 @@ FEEDS = ["/intelligence/status/feed.xml", "/intelligence/status/feed-aws.xml",
 # (saved value, expected body class, expected to be the light ground)
 CASES = [("light", "light", True), ("dark", "", False), (None, "", False)]
 
-# The ground colour is not a constant. Every page on this site, the feeds
-# included, shifts its background with the DAY OF THE WEEK, taken from the
-# reader's own clock -- seven dark values and six light ones, in
-# status.css and blog.css.
-#
-# This check was written with two of them hard-coded, so it asserted a
-# Tuesday. It passed on the Tuesday it was written and has been reporting
-# five feeds x three cases wrong on the other six days ever since, with a
-# message about the site contradicting itself that was describing the
-# check.
-#
-# So the expected colour is read out of the stylesheet that defines it,
-# for whichever day it is now. That keeps every failure this check was
-# built for -- a feed that ignores the saved theme, or whose stylesheet
-# never ran -- and drops the one it invented.
-_CSS = os.path.join(ROOT, "intelligence", "status", "status.css")
-# JavaScript's getDay() is Sunday=0, which is what the feed's own script
-# indexes with; Python's weekday() is Monday=0.
-_DAY = ["sun", "mon", "tue", "wed", "thu", "fri",
-        "sat"][dt.date.today().isoweekday() % 7]
+# Compare the rendered 28-day palette, including the material layer that
+# overrides status.css. Each engine must also distinguish light and dark.
+def reference(browser, base, saved):
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    try:
+        page.add_init_script("localStorage.setItem('theme', '%s')" % saved)
+        page.goto(base + "/intelligence/status/", wait_until="domcontentloaded")
+        page.wait_for_selector("html[data-material-week]", state="attached")
+        page.wait_for_timeout(1500)
+        return page.evaluate("getComputedStyle(document.body).backgroundColor")
+    finally:
+        page.close()
 
-
-def _rgb(hexcolour):
-    h = hexcolour.lstrip("#")
-    return "rgb(%d, %d, %d)" % tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
-
-
-def _ground(day, light):
-    """The --bg the stylesheet gives this day, or the base when it has none.
-
-    Six of the seven days override the light ground and all seven override
-    the dark one, so a missing entry is normal and means the base value.
-    """
-    css = io.open(_CSS, encoding="utf-8", errors="replace").read()
-    pat = (r'html\[data-palette="%s"\]%s\{--bg:(#[0-9A-Fa-f]{6})'
-           % (day, r" body\.light" if light else ""))
-    m = re.search(pat, css)
-    if m:
-        return _rgb(m.group(1))
-    base = re.search(r"body\.light\{--bg:(#[0-9A-Fa-f]{6})" if light
-                     else r"^:root\{--bg:(#[0-9A-Fa-f]{6})", css, re.M)
-    return _rgb(base.group(1)) if base else "(no value in status.css)"
-
-
-LIGHT_BG = _ground(_DAY, True)
-DARK_BG = _ground(_DAY, False)
 
 STATE = """() => ({
   transformed: !!document.querySelector('#intro h1') && !!document.querySelector('#source[href]'),
@@ -145,6 +109,10 @@ def main():
             for engine in ("chromium", "webkit"):
                 b = getattr(pw, engine).launch()
                 print("  %s" % engine)
+                light_bg = reference(b, base, "light")
+                dark_bg = reference(b, base, "dark")
+                if light_bg == dark_bg:
+                    problems.append(f"{engine}: identical light and dark reference colours")
                 for saved, want_cls, want_light in CASES:
                     bad = []
                     for f in FEEDS:
@@ -186,7 +154,7 @@ def main():
                                 "the XML feed" % (engine, f))
                             bad.append(f)
                             continue
-                        want_bg = LIGHT_BG if want_light else DARK_BG
+                        want_bg = light_bg if want_light else dark_bg
                         if s["cls"] != want_cls or s["bg"] != want_bg:
                             problems.append(
                                 "%s %s (saved=%s): body class %r on %s, wanted "

@@ -32,6 +32,7 @@ for attempt in 1 2 3; do
     python scripts/fetch_status.py
     python scripts/fetch_postmortems.py || echo "::warning::Keeping previous postmortems"
     python scripts/build_status_page.py
+    python scripts/build_status_feed.py
     python scripts/build_clouds_page.py
     git add intelligence/
     if ! git diff --cached --quiet; then
