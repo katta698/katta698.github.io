@@ -18,6 +18,10 @@ verified_claims:
     source: "https://learn.microsoft.com/en-us/azure/storage/blobs/access-tiers-overview"
   - claim: "Hot block blob storage on a general purpose v2 account with locally-redundant storage is priced at 0.0184 per GB per month for the first 50 TB in South Central US"
     source: "https://prices.azure.com/api/retail/prices"
+  - claim: "A container with a container-level WORM policy set must be empty before the container can be deleted"
+    source: "https://learn.microsoft.com/en-us/azure/storage/blobs/immutable-container-level-worm-policies"
+  - claim: "You can delete a container that has a container-level WORM policy only by using control plane operations; the Azure CLI command az storage container-rm delete uses a control plane operation, whereas az storage container delete relies on a data plane operation"
+    source: "https://learn.microsoft.com/en-us/azure/storage/blobs/immutable-container-level-worm-policies"
 ---
 
 <div class="meta">
@@ -342,10 +346,35 @@ immutability policy protects. The rule still evaluates, the delete is still
 refused, and nothing reports it &mdash; so data keeps billing in a tier you
 believed it had left.</p>
 
-<p><strong>Measured cost: pending.</strong> Read from the bill after every
-calendar day the deployment touched has closed. Week 16 of this lab read its
-cost one day after teardown and published a figure less than half the real
-one, so this section stays honest and empty until the charges settle.</p>
+<p><strong>Measured cost: $0.000267</strong>, read 2026-12-28 after every
+calendar day the deployment touched had closed. Under a third of a cent.</p>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Meter</th><th>Cost</th></tr></thead>
+<tbody>
+<tr><td>LRS List and Create Container Operations</td><td>$0.000125</td></tr>
+<tr><td>All Other Operations</td><td>$0.000113</td></tr>
+<tr><td>Hot LRS Write Operations</td><td>$0.000025</td></tr>
+<tr><td>Read Operations</td><td>$0.0000026</td></tr>
+<tr><td>Hot Read Operations</td><td>$0.0000016</td></tr>
+<tr><td><strong>Total</strong></td><td><strong>$0.000267</strong></td></tr>
+</tbody>
+</table>
+</div>
+
+<p><strong>There is no "Data Stored" line at all.</strong> In a week about
+storage, the storage registered nothing and every cent came from API calls.
+The prediction in <code>meters.json</code> said "under $0.01" &mdash; correct,
+but loose by more than an order of magnitude.</p>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-18-immutable-storage/docs/blog/screenshots/12-cost.png" alt="Azure Cost Management for December 2026. Callout 1 marks the week's resource group at less than one cent. Callout 2 marks Storage as a service, also less than one cent." style="width:100%;max-width:900px" />
+  <figcaption><strong>1</strong> the week's resource group: <em>&lt;$0.01</em>.
+  <strong>2</strong> Storage as a service, the same. The portal cannot express
+  a figure this small; the number above comes from the Cost Management query
+  API.</figcaption>
+</figure>
 
 <h2 id="troubleshooting">Troubleshooting and Lessons</h2>
 
@@ -378,13 +407,59 @@ resource you assume exists.</p>
 
 <h2 id="cleanup">Cleanup and Key Takeaways</h2>
 
-<p><strong>Cleanup: pending, by design.</strong> A locked policy cannot be
-deleted, so the container cannot, so the storage account cannot, so the
-resource group cannot &mdash; until the retention period expires. With the
-one-day minimum that is a one-day tail, and <code>cleanup.sh</code> is written
-to run twice: once to remove everything it can and name what it cannot, and
-once more the next day. The teardown evidence and the measured cost will be
-added here when they exist.</p>
+<p><strong>Cleanup: still not finished, five days later.</strong> I planned
+for a one-day tail. What actually happened is the most useful thing in the
+week.</p>
+
+<figure class="screenshot">
+  <img src="https://raw.githubusercontent.com/katta698/Azure-Platform-Engineering-Lab/main/week-18-immutable-storage/docs/blog/screenshots/11-teardown.png" alt="The storage account's Containers blade after teardown. Callout 1 marks the container named locked, which could not be deleted. Callout 2 marks dollar-logs, a container Azure creates itself. The other two containers the lab created are gone." style="width:100%;max-width:900px" />
+  <figcaption><strong>1</strong> the container that would not go.
+  <strong>2</strong> <code>$logs</code> is Azure's own. Everything else this
+  lab created has been removed.</figcaption>
+</figure>
+
+<p><strong>Four things blocked it, in order:</strong></p>
+
+<ol>
+  <li><strong><code>terraform destroy</code> failed at plan.</strong> The
+      configuration said <code>locked = false</code> and the real policy was
+      locked, so the provider refused the transition before attempting
+      anything: <em>"unable to set `locked = false` &mdash; once an
+      immutability policy locked it cannot be unlocked."</em> A configuration
+      that denies what was done to a resource cannot even be asked to destroy
+      it. Observed.</li>
+  <li><strong>The data plane cannot delete the container at all.</strong>
+      Microsoft documents this: <em>"You can delete a container that has a
+      container-level WORM policy only by using control plane operations...
+      <code>az storage container-rm delete</code> uses a control plane
+      operation, whereas <code>az storage container delete</code> relies on a
+      data plane operation."</em> Documented, and it matches what I saw.</li>
+  <li><strong>The container must be empty</strong> &mdash; also documented:
+      <em>"A container with a container-level WORM policy set must be empty
+      before the container can be deleted."</em></li>
+  <li><strong>It cannot be made empty.</strong> Deleting the blob leaves a
+      non-current <em>version</em>, because versioning is on. Deleting that
+      version directly returns HTTP 403
+      <code>OperationNotAllowedOnAutomaticSnapshot</code>, and a lifecycle
+      rule targeting non-current versions did not remove it either. Observed
+      over five days.</li>
+</ol>
+
+<p><strong>So versioning &mdash; switched on in step one to make immutability
+meaningful &mdash; is what keeps the container alive.</strong> The two
+features are both correct and, together, leave a resource this subscription
+cannot remove through any path I have found.</p>
+
+<p><strong>One of those five days was my own fault and is worth admitting.</strong>
+A <code>terraform apply</code> I ran to add the lifecycle rule also recreated
+the deleted blob, restarting its one-day retention from scratch. I spent two
+days waiting on a wall I had rebuilt. Applying anything to a half-torn-down
+week is how you extend it.</p>
+
+<p><strong>What is left:</strong> one storage account and one container
+holding one blob version. It bills nothing &mdash; there is no data-stored
+charge at this size and no per-hour meter on the account. A support request
+is the remaining route.</p>
 
 <p><strong>Takeaways</strong></p>
 
@@ -403,6 +478,10 @@ added here when they exist.</p>
       interaction is invisible until the bill arrives.</li>
   <li><strong>Terraform cannot set a legal hold.</strong> Know which parts of
       a control live outside source control before you promise otherwise.</li>
+  <li><strong>Immutability plus versioning can outlive your intent to delete.</strong>
+      Both are correct settings. Together they left this lab a container it
+      cannot remove. Decide the retention period as if you cannot undo
+      it &mdash; because you cannot.</li>
 </ol>
 
 <p><strong>References</strong></p>
@@ -410,6 +489,7 @@ added here when they exist.</p>
   <li><a href="https://learn.microsoft.com/en-us/azure/storage/blobs/immutable-storage-overview">Store business-critical blob data with immutable storage</a></li>
   <li><a href="https://learn.microsoft.com/en-us/azure/storage/blobs/immutable-time-based-retention-policy-overview">Time-based retention policies for immutable blob data</a></li>
   <li><a href="https://learn.microsoft.com/en-us/azure/storage/blobs/access-tiers-overview">Access tiers for blob data</a> &mdash; the tier minimums</li>
+  <li><a href="https://learn.microsoft.com/en-us/azure/storage/blobs/immutable-container-level-worm-policies">Container-level WORM policies</a> &mdash; why the container must be empty, and why only the control plane can delete it</li>
   <li><a href="https://prices.azure.com/api/retail/prices">Azure Retail Prices API</a> &mdash; where the per-GB price was read</li>
   <li><a href="https://github.com/katta698/Azure-Platform-Engineering-Lab/tree/main/week-18-immutable-storage">The full lab: Terraform, scripts and figure plan</a></li>
 </ul>
