@@ -6,7 +6,7 @@
     var links = document.currentScript.dataset;
     var start = null;
     var passive = { passive: true, capture: true };
-    var mobile = matchMedia('(max-width: 900px)');
+    var mobile = matchMedia('(max-width: 900px), (any-pointer: coarse)');
     // Only request neighboring HTML. Never start another page's scripts or media.
     function warmNeighbors() {
       var network = navigator.connection;

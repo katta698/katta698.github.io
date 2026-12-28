@@ -375,7 +375,7 @@ def build():
     b.append('<script src="/blog/assets/site-footer.js?v=%s" data-site-footer></script>'
              '<audio id="beach-audio" loop preload="none"></audio>'
              '<script src="/blog/assets/hero-media.js?v=%s"></script>'
-             '<script defer src="/blog/assets/section-jumps.js?v=3"></script>'
+             '<script defer src="/blog/assets/section-jumps.js?v=4"></script>'
              '%s</body></html>' % (JS_VERSION, JS_VERSION, star_html('observability')))
     html = "".join(b)
 

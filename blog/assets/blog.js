@@ -1364,7 +1364,7 @@
     const shortcuts = document.querySelector('#section-jumps.wood');
     if (shortcuts) dockRow.append(shortcuts);
     panel.id = 'river-panel';
-    const compact = matchMedia('(max-width:820px)');
+    const compact = matchMedia('(max-width:820px), (any-pointer:coarse)');
     let topicQuery = '';
     function searchTopics() {
       const query = topicSearch.value.trim().toLowerCase();
@@ -2346,12 +2346,12 @@ function blogResume(media) {
 (() => {
   if (!/^\/blog\/(index\.html)?$/.test(location.pathname) &&
       !document.querySelector('article .post-body')) return;
-  const mobile = matchMedia('(max-width:820px)');
+  const mobile = matchMedia('(max-width:820px), (any-pointer:coarse)');
   function loadShortcuts() {
     if (!mobile.matches) return;
     mobile.removeEventListener('change',loadShortcuts);
     const jumps = document.createElement('script');
-    jumps.src = '/blog/assets/section-jumps.js?v=2';
+    jumps.src = '/blog/assets/section-jumps.js?v=4';
     document.head.append(jumps);
   }
   if (mobile.matches) loadShortcuts();

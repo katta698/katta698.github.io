@@ -3178,7 +3178,7 @@
   if (!view || !document.querySelector('#stone-links, #filters, .filter-stack, article .post-body, #pn-form, #ai-q')) return;
   function fit() {
     const typing = document.activeElement?.matches('input,textarea') && view.scale === 1;
-    const raised = typing && innerWidth <= 820 && innerHeight - view.height > 100;
+    const raised = typing && (innerWidth <= 820 || matchMedia("(any-pointer: coarse)").matches) && innerHeight - view.height > 100;
     document.body.classList.toggle('keyboard-open', !!raised);
     if (raised) {
       document.body.style.setProperty('--keyboard-inset', Math.max(0, innerHeight - view.height - view.offsetTop) + 'px');

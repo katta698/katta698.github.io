@@ -12,16 +12,8 @@
  *   ?theme=rain&audio=3    a particular track
  * Out-of-range values are ignored, so a bad number cannot blank the hero.
  */
-// HERO MEDIA — theme by week of year, clip by day of week.
-//
-// Two dimensions so nothing repeats quickly: the week picks one of six
-// themes, the day picks one of that theme's seven clips. A daily visitor
-// sees a new clip each day; a weekly visitor sees a new theme each week.
-// 42 files, 52 distinct clip-weeks a year.
-//
-// Files are /blog/assets/videos/<theme>-<1..7>.mp4 and the matching .mp3.
-// Themes without their own clips yet fall back to ocean, so the hero is
-// never blank while a theme is still being filled in.
+// Normal portfolio visits use local calendar days for video.
+// The weekly plan and palette mappings remain for previews and audio.
 (function () {
   // Only Portfolio opts into loading video, posters and sound.
   if (!document.documentElement.hasAttribute("data-portfolio")) return;
@@ -89,28 +81,29 @@
   // hero would go blank for a week, once every five or six years.
   var theme = PLAN[(isoWeek(now) - 1) % PLAN.length];
 
-  // A dated season, not a plan entry. ISO week 53 straddles the new year, so a
-  // week-based festive theme would still be running on 2 January; these dates
-  // stop on the 31st and the plan resumes by itself with no edit to undo.
-  var SEASON = { theme: 'christmas', from: '2026-11-26', to: '2026-12-31' };
-  var today = now.getFullYear() + '-'
-            + String(now.getMonth() + 1).padStart(2, '0') + '-'
-            + String(now.getDate()).padStart(2, '0');
-  var inSeason = today >= SEASON.from && today <= SEASON.to;
-  if (inSeason && COUNTS[SEASON.theme]) theme = SEASON.theme;
+  // Count local dates as UTC day numbers so daylight saving never skips a clip.
+  // Both collections resume where they left off across calendar years.
+  var regular = [];
+  Object.keys(COUNTS).forEach(function (name) {
+    if (name === 'christmas') return;
+    for (var i = 1; i <= COUNTS[name]; i++) {
+      regular.push({theme:name, clip:i, position:(i - 1) / COUNTS[name]});
+    }
+  });
+  regular.sort(function (a, b) { return a.position - b.position; });
 
-  // There was a dusk rule here: between 17:00 and 21:00 local, sunset took the
-  // evening whatever the week said. The intent was variety for someone
-  // visiting morning and evening.
-  //
-  // It did the opposite for anyone whose habit is evening browsing. Four hours
-  // is 17% of the day and 100% of their visits, so they saw sunset every
-  // single time and never learned the other five themes existed. Removed: the
-  // week picks the theme and the day picks the clip, at any hour.
-  //
-  // If something like it comes back, it must not be able to swallow a whole
-  // audience's entire experience. A rule that fires for everyone briefly is
-  // not the same as a rule that fires for some people always.
+  function dailyVideo(date) {
+    var year = date.getFullYear();
+    var day = Date.UTC(year, date.getMonth(), date.getDate());
+    var sinceStart = (day - Date.UTC(2026, 0, 1)) / 86400000;
+    var festiveDays = (year - 2026) * 35;
+    var offset = (day - Date.UTC(year, 10, 27)) / 86400000;
+    function wrap(n, size) { return ((n % size) + size) % size; }
+    if (offset >= 0) {
+      return {theme:'christmas', clip:1 + wrap(festiveDays + offset, COUNTS.christmas)};
+    }
+    return regular[wrap(sinceStart - festiveDays, regular.length)];
+  }
 
   // ?theme=forest forces a theme, for previewing without waiting for the
   // calendar. Ignored unless it names a theme that actually has clips.
@@ -121,15 +114,6 @@
   var count = COUNTS[theme] || 1;
   var n = (now.getDay() % count) + 1;              // wraps on the real count
 
-  // Day-of-week only ever reaches seven clips. A season with more than that
-  // needs a counter that keeps climbing, so every clip gets a turn before any
-  // repeats - 36 days over 24 clips means the first twelve come round twice.
-  if (inSeason && theme === SEASON.theme) {
-    var dayOne = new Date(SEASON.from + 'T00:00:00');
-    var elapsed = Math.floor((now - dayOne) / 86400000);
-    n = ((elapsed % count) + count) % count + 1;
-  }
-
   // ?clip=5 forces a particular clip, so any of a theme's clips can be seen
   // without waiting for the day of week to come round. Out-of-range values are
   // ignored rather than clamped — a wrong number should show the normal clip,
@@ -137,8 +121,7 @@
   var forcedClip = parseInt((location.search.match(/[?&]clip=(\d+)/) || [])[1], 10);
   if (forcedClip >= 1 && forcedClip <= count) n = forcedClip;
 
-  // Normal visits follow the same day as the material picker. Explicit
-  // media previews still use the existing clip and soundtrack controls.
+  // Keep the original soundtrack choices when the reader changes materials.
   var scenes = {
     mon: ['christmas', 1, 'scholar'],
     tue: ['ocean', 2, 'cartographer'],
@@ -151,13 +134,15 @@
   var preview = (forced && COUNTS[forced]) || forcedClip || /[?&]audio=/.test(location.search);
   var scene = !preview && scenes[document.documentElement.dataset.palette];
   if (scene) { theme = scene[0]; n = scene[1]; }
-  function videoSources() {
+  function videoSources(date) {
+    var selected = preview ? {theme:theme, clip:n} : dailyVideo(date);
+    window.__heroTheme = {theme:selected.theme, clip:selected.clip, week:isoWeek(date)};
     // The fallback index wraps on ocean's own count. Without this, a theme
     // with more clips than ocean (forest has 13) could ask for ocean-12,
     // which does not exist, and the fallback would fail too.
-    var fn = (now.getDay() % COUNTS[FALLBACK]) + 1;
+    var fn = (date.getDay() % COUNTS[FALLBACK]) + 1;
     return {
-      themed:   '/blog/assets/videos/' + theme + '-' + n + '.mp4',
+      themed:   '/blog/assets/videos/' + selected.theme + '-' + selected.clip + '.mp4',
       fallback: '/blog/assets/videos/' + FALLBACK + '-' + fn + '.mp4'
     };
   }
@@ -195,11 +180,25 @@
 
   var v = document.getElementById('hero-video');
   if (v) {
-    var vs = videoSources();
-    // Only select a smaller clip where a matching rendition exists.
-    var mobileClip = vs.themed === '/blog/assets/videos/christmas-18.mp4' &&
-                     window.matchMedia('(max-width: 600px)').matches;
-    var triedFallback = false;
+    var vs, mobileClip, triedFallback, midnightTimer;
+    function updateVideo() {
+      clearTimeout(midnightTimer);
+      var date = new Date();
+      var next = videoSources(date);
+      if (!preview) {
+        var midnight = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1);
+        midnightTimer = setTimeout(updateVideo, midnight - date);
+      }
+      if (vs && vs.themed === next.themed) return;
+      vs = next;
+      triedFallback = false;
+      mobileClip = vs.themed === '/blog/assets/videos/christmas-18.mp4' &&
+                   window.matchMedia('(max-width: 600px)').matches;
+      v.poster = vs.themed.replace('/videos/', '/videos/posters/').replace('.mp4', '.webp');
+      var still = document.getElementById('hero-still');
+      if (still) still.src = v.poster;
+      else v.src = mobileClip ? vs.themed.replace('/videos/', '/videos/mobile/') : vs.themed;
+    }
     v.addEventListener('error', function () {
       if (mobileClip) {
         mobileClip = false;
@@ -213,25 +212,11 @@
         v.load();
       }
     });
-    // The poster goes on BEFORE the src, and it is the whole point.
-    //
-    // The <video> ships with no src and no poster, so until video data
-    // arrived the hero was a flat #1D2322 block -- 414px of it on the blog,
-    // 890px on the portfolio -- and then the clip appeared. Reported, many
-    // times, as the blog and the portfolio "refreshing" while Intelligence,
-    // What's New and Live status are seamless. Those three simply have no
-    // hero video, so nothing about them arrives late.
-    //
-    // A poster is one still from the same clip, about 20KB against 1.4MB of
-    // mp4, so it paints almost immediately and the video fades in over an
-    // image of itself rather than over a dark rectangle. Set first, because
-    // assigning src starts the load and the poster is what covers that gap.
-    //
-    // Generated from the clips themselves by scripts/make_hero_posters.py, so
-    // a new clip cannot end up with someone else's still.
-    v.poster = vs.themed.replace('/videos/', '/videos/posters/')
-                        .replace('.mp4', '.webp');
-    v.src = mobileClip ? vs.themed.replace("/videos/", "/videos/mobile/") : vs.themed;
+    updateVideo();
+    window.addEventListener('pageshow', updateVideo);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) updateVideo();
+    });
 
     // Coming back to the tab must not need a refresh.
     //
@@ -422,15 +407,6 @@
       scene = next;
       theme = scene[0];
       n = scene[1];
-      window.__heroTheme = {theme:theme, clip:n, week:isoWeek(now)};
-      if (v) {
-        vs = videoSources();
-        mobileClip = triedFallback = false;
-        v.poster = vs.themed.replace('/videos/', '/videos/posters/').replace('.mp4', '.webp');
-        var still = document.getElementById('hero-still');
-        if (still) still.src = v.poster;
-        else v.src = vs.themed;
-      }
       var playing = !a.paused;
       as = audioSources();
       audioFellBack = false;
@@ -450,7 +426,4 @@
     wireAudio();
   }
 
-  // Exposed so scripts/validate_hero_media.py and manual checks can see what
-  // today resolves to without reading the clock by hand.
-  window.__heroTheme = { theme: theme, clip: n, week: isoWeek(now) };
 })();

@@ -1,5 +1,5 @@
 (() => {
-  const mobile = matchMedia('(max-width:820px)');
+  const mobile = matchMedia('(max-width:820px), (any-pointer:coarse)');
   const article = document.querySelector('article .post-body');
   const blog = /^\/blog\/(index\.html)?$/.test(location.pathname);
   const lab = /^\/observability\/(index\.html)?$/.test(location.pathname);
@@ -9,7 +9,7 @@
 
   const style = document.createElement('link');
   style.rel = 'stylesheet';
-  style.href = '/blog/assets/section-jumps.css?v=1';
+  style.href = '/blog/assets/section-jumps.css?v=2';
   const dock = document.createElement('div');
   dock.hidden = true;
   dock.id = 'section-jumps';
