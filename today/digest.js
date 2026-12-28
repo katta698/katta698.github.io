@@ -1,0 +1,100 @@
+(() => {
+  'use strict';
+  const el = id => document.getElementById(id);
+  const central = () => new Date().toLocaleDateString('sv-SE', {timeZone:'America/Chicago'});
+  const requested = new URLSearchParams(location.search).get('date');
+  const iso = d => d.toISOString().slice(0,10);
+  const format = (date, options) => new Date(date).toLocaleDateString('en-US', {timeZone:'UTC', ...options});
+  const valid = /^\d{4}-\d\d-\d\d$/.test(requested) && isFinite(Date.parse(requested)) && iso(new Date(requested)) === requested;
+  function link(parent, href, text) {
+    const a = document.createElement('a');
+    a.href = href;
+    a.textContent = text;
+    parent.append(a);
+    return a;
+  }
+  function row(parent, href, label, title) {
+    const a = link(parent, href, '');
+    a.innerHTML = '<div><small></small><strong></strong></div><span aria-hidden="true">›</span>';
+    a.querySelector('small').textContent = label;
+    a.querySelector('strong').textContent = title;
+  }
+  async function read(path, key) {
+    try {
+      const r = await fetch(path, {cache:'no-cache'});
+      if (!r.ok) return null;
+      const data = await r.json();
+      const list = key ? data[key] : data;
+      return Array.isArray(list) ? list : null;
+    } catch { return null; }
+  }
+  let busy = false;
+  async function refresh() {
+    if (busy || document.hidden) return;
+    busy = true;
+    try {
+      const now = central();
+      const date = valid && requested < now ? requested : now;
+      const past = date !== now;
+      const shift = n => iso(new Date(Date.parse(date) + n*86400000));
+      el('day').textContent = format(date,{weekday:'long',month:'short',day:'numeric',year:'numeric'});
+      const nav = el('dates');
+      nav.replaceChildren();
+      link(nav, '?date='+shift(-1), past ? '← Previous' : '← Yesterday');
+      if (past) {
+        nav.append(' · ');
+        link(nav,shift(1) === now ? './' : '?date='+shift(1),shift(1) === now ? 'Today →' : 'Next →');
+      }
+      el('heading').textContent = past ? 'Published that day' : 'Published today';
+      const [cards,cloud,ai] = await Promise.all([
+        read('/blog/cards.json'), read('/intelligence/news.json','items'), read('/intelligence/ai.json','releases')
+      ]);
+      const posts = el('posts'), feeds = el('feeds');
+      const summary = [];
+      posts.replaceChildren();
+      feeds.replaceChildren();
+      const items = (cards || []).filter(x => x.date === date);
+      if (!cards || !items.length) {
+        link(posts,'/blog/',cards ? 'No posts for this date. Browse all posts →' : 'Posts unavailable. Open the blog →');
+      }
+      summary.push(cards ? items.length + (items.length === 1 ? ' post' : ' posts') : 'Posts unavailable');
+      for (const item of items) {
+        const parts = item.title.split(' — ');
+        const series = parts.length > 1 && parts[0].length < 48 ? parts.shift() : item.tag1 || 'Blog';
+        row(posts, '/blog/'+encodeURIComponent(item.slug)+'/', series+' · '+item.read_time+' min', parts.join(' — '));
+      }
+      function group(list, name, key, title, url, page, noun) {
+        const entries = (list || []).filter(x => x[key] && x[key] <= date)
+          .sort((a,b) => b[key].localeCompare(a[key]));
+        const matches = entries.filter(x => x[key] === date);
+        summary.push(!list ? name+' feed unavailable' : matches.length+' '+noun+(matches.length === 1 ? '' : 's'));
+        if (!entries.length) {
+          link(feeds,page,list ? 'No '+name+' entries in this feed for this period →' : name+' feed unavailable →');
+          return;
+        }
+        const add = x => row(feeds, /^https:\/\//.test(x[url]) ? x[url] : page,
+          name+' · '+format(x[key],{month:'short',day:'numeric'}),x[title]);
+        add(entries[0]);
+        if (matches.length > 1) {
+          const more = document.createElement('details');
+          const toggle = document.createElement('summary');
+          toggle.textContent = 'Show '+(matches.length-1)+' more';
+          more.append(toggle);
+          toggle.style.cssText = 'cursor:pointer;padding:12px 0';
+          more.addEventListener('toggle', () => {
+            if (more.open && !more.querySelector('a')) {
+              for (const x of matches.slice(1)) row(more, /^https:\/\//.test(x[url]) ? x[url] : page, name, x[title]);
+            }
+          });
+          feeds.append(more);
+        }
+      }
+      group(cloud,'Cloud','d','t','u','/intelligence/whats-new/','cloud update');
+      group(ai,'AI','date','title','url','/intelligence/ai/','AI release');
+      el('brief').textContent = summary.join(' · ')+'.';
+    } finally { busy = false; }
+  }
+  refresh();
+  document.addEventListener('visibilitychange', refresh);
+  setInterval(refresh, 300000);
+})();

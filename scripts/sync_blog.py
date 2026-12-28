@@ -380,6 +380,7 @@ def stamp_static_pages():
     # assets had moved to bf6a32ba. Same fault as the three above, and the
     # fourth time this list has been short: stamp them here as well, so
     # being out of date no longer depends on remembering to rebuild.
+    targets.append(REPO_ROOT / "today" / "index.html")
     targets.append(REPO_ROOT / "data" / "index.html")
     # /observability/ joins them on the day it is created rather than
     # the day check_asset_stamps catches it. Every other page written

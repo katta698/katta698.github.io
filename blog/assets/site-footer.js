@@ -1086,6 +1086,7 @@
 
   var PAGES = [
     { href: '/',                          label: 'Portfolio' },
+    { href: '/today/',                    label: 'Today' },
     { href: '/blog/',                     label: 'Blog' },
     { href: '/data/',                     label: 'Data' },
     { href: '/observability/',            label: 'Observability' },
@@ -1099,13 +1100,14 @@
   // and nested Intelligence tools, where horizontal movement belongs to the page.
   (function () {
     var path = location.pathname.replace(/index\.html$/, '').replace(/\/?$/, '/');
-    var index = PAGES.findIndex(function (page) { return page.href === path; });
+    var order = PAGES.filter(function (p) { return p.href !== "/today/"; });
+    var index = order.findIndex(function (page) { return page.href === path; });
     if (index < 0 || document.querySelector('script[src*="/section-swipe.js"]')) return;
     if (!('ontouchstart' in window || navigator.maxTouchPoints)) return;
     var swipe = document.createElement('script');
     swipe.src = '/blog/assets/section-swipe.js';
-    swipe.dataset.previous = PAGES[(index + PAGES.length - 1) % PAGES.length].href;
-    swipe.dataset.next = PAGES[(index + 1) % PAGES.length].href;
+    swipe.dataset.previous = order[(index + order.length - 1) % order.length].href;
+    swipe.dataset.next = order[(index + 1) % order.length].href;
     document.head.appendChild(swipe);
   })();
 
