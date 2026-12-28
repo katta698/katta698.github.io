@@ -39,7 +39,8 @@
     } catch { return null; }
   }
   let busy = false;
-  async function refresh() {
+  let latest;
+  async function refresh(fromLink = false) {
     if (busy || document.hidden) return;
     busy = true;
     try {
@@ -50,13 +51,18 @@
       el('day').textContent = format(date,{weekday:'long',month:'short',day:'numeric',year:'numeric'});
       const nav = el('dates');
       nav.replaceChildren();
-      link(nav, '?date='+shift(-1), past ? '← Previous' : '← Yesterday');
-      if (past) {
-        nav.append(' · ');
-        link(nav,shift(1) === now ? './' : '?date='+shift(1),shift(1) === now ? 'Today →' : 'Next →');
+      if (home) {
+        if (past) link(nav, './', 'Back to today →');
+        else link(nav, '?date='+shift(-1), '← Read yesterday’s updates');
+      } else {
+        link(nav, '?date='+shift(-1), past ? '← Previous' : '← Yesterday');
+        if (past) {
+          nav.append(' · ');
+          link(nav,shift(1) === now ? './' : '?date='+shift(1),shift(1) === now ? 'Today →' : 'Next →');
+        }
       }
       if (home) {
-        el('title').innerHTML = (past ? 'Earlier' : 'Today') + ' <em>on</em> Jayanth Katta';
+        el('title').innerHTML = (past ? (shift(1) === now ? 'Yesterday' : 'Earlier') : 'Today') + ' <em>on</em> Jayanth Katta';
         el('day').dateTime = date;
         el('share').href = '/today/' + (past ? '?date='+date : '');
         for (const a of nav.children) {
@@ -66,14 +72,20 @@
             if (event.ctrlKey || event.metaKey || event.shiftKey) return;
             event.preventDefault();
             if (busy) return;
+            if (home.classList.contains('expanded')) el('toggle').click();
             requested = target;
-            refresh();
+            refresh(true);
           };
         }
       } else el('heading').textContent = past ? 'Published that day' : 'Published today';
-      const [cards,cloud,ai] = await Promise.all([
+      const [cards,cloud,ai] = fromLink === true && latest ? latest : await Promise.all([
         read('/blog/cards.json'), read('/intelligence/news.json','items'), read('/intelligence/ai.json','releases')
       ]);
+      latest = cards && cloud && ai ? [cards,cloud,ai] : null;
+      if (fromLink === true && home) {
+        nav.firstElementChild.focus({preventScroll:true});
+        if (home.getBoundingClientRect().top < 65) home.scrollIntoView();
+      }
       const posts = el('posts'), feeds = el('feeds');
       const summary = [];
       posts.replaceChildren();
@@ -116,7 +128,21 @@
       }
       group(cloud,'Cloud','d','t','u','/intelligence/whats-new/','cloud update');
       group(ai,'AI','date','title','url','/intelligence/ai/','AI release');
-      if (home) el('toggle').hidden = false;
+      if (home) {
+        const quiet = cards && cloud && ai && !items.length &&
+          !cloud.some(x => x.d === date) && !ai.some(x => x.date === date);
+        home.classList.toggle('quiet', Boolean(quiet));
+        el('toggle').hidden = false;
+        if (quiet) {
+          posts.replaceChildren();
+          el('extra').hidden = true;
+          home.classList.remove('expanded');
+          el('toggle').setAttribute('aria-expanded', 'false');
+          el('toggle').textContent = 'Explore all updates ↓';
+          el('brief').textContent = past ? 'No posts or updates for this date.' : 'No new posts or updates yet today.';
+          return;
+        }
+      }
       el('brief').textContent = summary.join(' · ')+'.';
     } finally { busy = false; }
   }

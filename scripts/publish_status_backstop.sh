@@ -3,9 +3,9 @@
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true ]] || exit 2
 inputs=(intelligence/gcp-history.json intelligence/status/regions.json)
-patch=$(mktemp)
-trap 'rm -f "$patch"' EXIT
-git diff --binary HEAD -- "${inputs[@]}" > "$patch"
+sources=(fetch_gcp_history.py fetch_regions.py)
+source_tree=$PWD
+base=$(git rev-parse HEAD)
 git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
@@ -17,9 +17,18 @@ for attempt in 1 2 3; do
   git worktree add --quiet --detach "$work" FETCH_HEAD
   (
     cd "$work"
-    if [[ -s "$patch" ]]; then
-      git apply "$patch"
-    fi
+    # Reuse a fetch only while its input is unchanged. Rebuild on top of
+    # concurrent daily updates rather than overwriting newer JSON history.
+    for i in "${!inputs[@]}"; do
+      file=${inputs[i]}
+      if git diff --quiet "$base" HEAD -- "$file"; then
+        cp "$source_tree/$file" "$file"
+      elif ! python "scripts/${sources[i]}"; then
+        echo "::warning::Keeping current main's $file after a failed refresh"
+        git restore --source=HEAD -- "$file"
+      fi
+    done
+    python scripts/check_region_places.py
     python scripts/fetch_status.py
     python scripts/fetch_postmortems.py || echo "::warning::Keeping previous postmortems"
     python scripts/build_status_page.py
