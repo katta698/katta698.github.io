@@ -27,7 +27,7 @@ background and border and found all five pages identical -- which they were.
 The one thing nobody asked was whether pressing it did anything.
 
 So this presses it. On the desktop it presses the glyph in the bar; on a phone
-it opens the menu and presses the row inside, because the glyph is hidden at
+it presses the letter invitation outside the menu, because the glyph is hidden at
 that width. It then requires the panel to be open AND to contain the email
 field, because an empty panel would satisfy a weaker test and is the failure
 mode this has already had once.
@@ -124,7 +124,7 @@ def main():
         with sync_playwright() as pw:
             b = pw.chromium.launch()
             for width, how in ((1440, "the glyph in the bar"),
-                               (390, "the row in the menu")):
+                               (390, "the letter invitation")):
                 ctx = b.new_context(viewport={"width": width, "height": 900})
                 pg = ctx.new_page()
                 for p in PAGES:
@@ -134,9 +134,12 @@ def main():
                         if width >= 1081:
                             pg.click("#subnav-btn", timeout=15000)
                         else:
-                            pg.click("#ck-btn", timeout=15000)
-                            pg.wait_for_timeout(400)
-                            pg.click(".ck-sub-open", timeout=15000)
+                            if pg.locator("#ck-sheet .ck-subscribe").count():
+                                raise AssertionError("duplicate Subscribe in the menu")
+                            if p == "/blog/":
+                                pg.click(".letters summary", timeout=15000)
+                                pg.wait_for_selector("#bd-email", state="visible")
+                            pg.click(".jay-letter", timeout=15000)
                         pg.wait_for_timeout(700)
                     except Exception as exc:                   # noqa: BLE001
                         problems.append("%s at %dpx: could not press %s (%s)"

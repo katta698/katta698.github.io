@@ -520,7 +520,7 @@
       <path fill="none" stroke="currentColor" stroke-linecap="round" d="M4 7L26 22L48 5M5 33L20 18M49 31L32 18M7 9L25 21"/>
       <path fill="#a8472e" d="M22 19Q22 14 27 15Q32 15 31 20Q31 25 26 24Q21 24 22 19"/>
       <path fill="none" stroke="#f3d8ac" d="M25 21Q25 18 29 17Q29 21 25 21"/>
-    </svg><span>Letters from Jayanth<small>Get new posts by email</small></span>`;
+    </svg><span>A letter from Jay<small>Cloud, experiments and lessons learned.</small><small><u>Subscribe to my writing →</u></small></span>`;
     const dismiss = document.createElement('button');
     dismiss.type = 'button';
     dismiss.className = 'letters-dismiss';
@@ -534,6 +534,7 @@
     signup.querySelector('.sidebar-title')?.remove();
     fold.append(toggle, ...Array.from(signup.childNodes), dismiss);
     signup.append(fold);
+    (document.getElementById('pagination') || grid).after(signup);
   }
 
   function positionExtras() {
@@ -544,13 +545,7 @@
       if (child.classList.contains('post-card') && child.style.display !== 'none') first.push(child);
       if (first.length === 10) break;
     }
-    const fifth = first[Math.min(4, first.length - 1)];
-    let last = first[first.length - 1];
-    if (signup && !signup.hidden) {
-      signup.style.display = fifth ? '' : 'none';
-      if (fifth && fifth.nextElementSibling !== signup) fifth.after(signup);
-      if (last === fifth) last = signup;
-    }
+    const last = first[first.length - 1];
     if (cloudStatus) {
       cloudStatus.hidden = !first.length;
       if (first.length && last.nextElementSibling !== cloudStatus) last.after(cloudStatus);

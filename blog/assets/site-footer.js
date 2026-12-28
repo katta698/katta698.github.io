@@ -507,25 +507,58 @@
 
   // Fixed emblems follow the selected material, including pinned days.
   // Connect retains its weekly marks and their original descriptions.
-  var emblems = {
-    mon: ['Open book', 'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14'],
-    tue: ['Folded map', 'M2 6l7-3 6 3 7-3v15l-7 3-6-3-7 3zM9 3v15M15 6v15'],
-    wed: ['Bound journal', 'M19 17H7a2 2 0 0 0 0 4h12V3H7a2 2 0 0 0-2 2v14M9 3v14M3 7h4M3 12h4M13 3v8l2-2 2 2V3'],
-    thu: ['Classical column', 'M3 4h18v3H3zM6 7v2h12V7M8 9v9m4-9v9m4-9v9M5 18h14v3H5z'],
-    fri: ['Compass', 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M17 7l-3 7-7 3 3-7zM10 10l4 4'],
-    sat: ['Leaf', 'M4 16C1 5 13 7 21 3c0 11-3 20-15 15M3 21 16 9M10 14v-4m0 4h5'],
-    sun: ['Archive box', 'M2 4h20v5H2zM4 9v11h16V9M9 13h6']
-  };
-
+  // Silhouette and inset cuts for each material, in rotation order.
+  const carvings = [
+    ['Book','M2 5Q7 3 12 6Q17 3 22 5V20Q17 18 12 21Q7 18 2 20Z','M12 6V20M5 9L9 10M15 10L19 9M5 13L9 14'],
+    ['Map','M2 6L9 3L15 6L22 3V18L15 21L9 18L2 21Z','M9 3V18M15 6V21M4 13Q10 7 14 12T20 9'],
+    ['Journal','M6 2H20V22H6Q3 22 3 19V5Q3 2 6 2Z','M8 3V17M4 19Q4 17 8 17H20M13 3V12L15 10L17 12V3'],
+    ['Pillar','M2 3H22L20 7H18V17L21 19V21H3V19L6 17V7H4Z','M5 7H19M6 17H18M10 9V15M14 9V15'],
+    ['Mountain','M1 20L10 3L15 12L18 8L23 20Z','M6 11L10 13L13 9M10 20L15 12'],
+    ['Leaf','M4 19Q0 6 21 2Q22 22 4 19Z','M2 22L17 7M9 15V10M12 12H17'],
+    ['Archive','M2 4H22V9H20V21H4V9H2Z','M4 9H20M9 13H15V16H9Z'],
+    ['Lantern','M9 6V4Q12 0 15 4V6L20 9L18 18L20 21H4L6 18L4 9Z','M5 9H19M6 18H18M12 11Q7 17 12 17T12 11'],
+    ['Raindrop','M12 2Q20 11 20 14A8 8 0 1 1 4 14Q4 11 12 2Z','M8 12Q6 17 11 18'],
+    ['Acorn','M4 10Q2 4 12 5Q22 4 20 10L18 17L12 22L6 17Z','M4 10H20M12 5L15 2M8 13L10 17'],
+    ['Trowel','M3 20L8 7H16L21 20Z M10 7V2H14V7Z','M12 7V15M7 17H16'],
+    ['Hearth','M12 22Q1 21 5 9L9 12Q13 8 11 2Q23 10 19 18Q17 22 12 22Z','M11 21Q8 18 14 13Q17 18 14 21'],
+    ['Cabin','M1 11L12 2L23 11H20V21H4V11Z','M4 11L12 5L20 11M10 21V14H14V21'],
+    ['Goblet','M5 3H19Q21 14 13 15V20L18 22H6L11 20V15Q3 14 5 3Z','M6 8Q10 6 14 8T19 8'],
+    ['Mist','M2 16L8 4L12 11L16 5L22 16Z','M5 13H12M2 19H16M10 22H21'],
+    ['Ivy','M12 22L2 9L8 10L12 2L16 10L22 9Z','M12 20V8M8 13L12 16L16 13'],
+    ['Fern','M4 21L4 14L8 15L6 9L12 11L11 5L20 2L19 11L14 10L16 16L10 15L11 20Z','M2 22L17 6'],
+    ['Window','M4 21V9A8 7 0 0 1 20 9V21Z','M12 2V21M4 11H20M7 18L9 15'],
+    ['Candle','M6 21V10H18V21Z M12 9Q6 7 13 1Q18 8 12 9Z','M7 13Q10 11 12 14T17 13M3 22H21'],
+    ['Pine','M12 2L19 10H16L21 15H17L22 20H2L7 15H3L8 10H5Z','M12 8V23M8 15L12 17L16 15'],
+    ['Serpent','M3 7Q4 1 15 3L21 7L15 10L12 7Q4 6 10 10Q24 13 19 19Q15 24 3 19Q16 20 14 16Q1 13 3 7Z','M16 6L17 7'],
+    ['Compass','M12 2A10 10 0 1 0 12 22A10 10 0 1 0 12 2Z','M17 7L14 14L7 17L10 10ZM10 10L14 14'],
+    ['Urn','M6 3H18L15 8Q24 15 15 21H9Q0 15 9 8Z','M8 8H16M6 13Q12 16 18 13M8 18H16'],
+    ['Bell','M3 18Q6 15 6 10Q6 5 10 5Q12 0 14 5Q18 5 18 10Q18 15 21 18Z','M6 15H18M10 21H14'],
+    ['Letter','M2 5H22V20H2Z','M2 6L12 14L22 6M3 19L9 12M21 19L15 12'],
+    ['Pen nib','M3 21L6 9L15 3L21 9L15 18Z','M3 21L12 12M10 12A2 2 0 1 0 14 12A2 2 0 1 0 10 12M11 6L18 13'],
+    ['Quill','M5 18Q4 4 22 2L19 10L14 11L17 13Q14 19 5 18Z','M2 22L17 7'],
+    ['Wax seal','M12 2L17 4L21 8L22 14L18 20L12 22L5 20L2 15L3 8L7 4Z','M16 7Q15 17 10 17Q7 17 7 14M11 7H18']
+  ];
   function emblem(day, glyph, size) {
     if (onConnect) return glyph;
-    return '<svg aria-hidden="true" width="' + size + '" height="' + size +
-      '" viewBox="0 0 24 24" style="vertical-align:middle" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="' +
-      emblems[day][1] + '"/></svg>';
+    const i = themeIndex(), [name, shape, cut] = carvings[i];
+    const [rim, light, face, shadow] = [
+      ['#4a2919','#ffe0a0','#ab6031','#57301c'],
+      ['#51311a','#fff2b5','#cb9140','#6f421d'],
+      ['#532b20','#ffd1a1','#c66d49','#793822'],
+      ['#273731','#d5e4b4','#699383','#304e49']
+    ][i % 4];
+    return `<svg aria-hidden="true" data-carving="${name}" width="${size}" height="${size}" viewBox="0 0 24 24" stroke-linejoin="round" stroke-linecap="round">
+      <defs><linearGradient id="jk-carving-${i}" x2=".4" y2="1">
+        <stop stop-color="${light}"/><stop offset=".42" stop-color="${face}"/><stop offset=".55" stop-color="${light}"/><stop offset="1" stop-color="${shadow}"/>
+      </linearGradient></defs>
+      <path d="${shape}" fill="url(#jk-carving-${i})" stroke="currentColor" stroke-width="1.45"/>
+      <path d="${cut}" fill="none" stroke="${light}" transform="translate(0 .75)" stroke-width="1.6"/>
+      <path d="${cut}" fill="none" stroke="${rim}" stroke-width="1.4"/>
+    </svg>`;
   }
 
   function markFor(day) {
-    if (!onConnect) return emblems[day][0];
+    if (!onConnect) return carvings[themeIndex()][0];
     var set = MARKS[day] || MARKS.thu;
     var i = weekIndex() % set.length;
     var m = set[i];
@@ -957,7 +990,7 @@
     if (!dot) return;
     var k = todayKey();
     var m = markFor(k);
-    dot.innerHTML = emblem(k, m, 20);
+    dot.innerHTML = emblem(k, m, onConnect ? 20 : 23);
     if (!onConnect) dot.parentNode.setAttribute('aria-label', 'Choose theme, current theme ' + (onConnect ? GROUND[k].name : themeNames[themeIndex()]));
     if (dot.parentNode) {
       dot.parentNode.title = DAY_NAMES[k] + ' — ' + (onConnect ? GROUND[k].name : themeNames[themeIndex()]) +
@@ -2662,44 +2695,44 @@
       }
     });
 
-    // And a row in the cairn, for the widths where the bar has no room.
-    // The cairn row OPENS THE PANEL. It used to be two links straight to the
-    // feed files.
-    //
-    // On a phone that was wrong three times over: tapping one left the site
-    // for a page of raw XML, the email signup -- the thing most people
-    // actually want -- was not offered at all because it lives in the panel,
-    // and coming back landed on the home page rather than where the reader
-    // was. Reported as "it goes to a different blog... when I do back it
-    // completely goes back".
-    //
-    // One row, same panel, same email field as the desktop. Nothing
-    // navigates.
-    var sheet = document.getElementById('ck-sheet');
-    if (sheet && !sheet.querySelector('.ck-subscribe')) {
-      var wrap = document.createElement('div');
-      wrap.className = 'ck-subscribe';
-      wrap.innerHTML = '<p class="ck-sub">Subscribe</p>' +
-        '<ul class="ck-sections"><li>' +
-        '<button type="button" class="ck-sub-open">' +
-        '<span class="ck-label">Email or a feed</span></button></li></ul>';
-      sheet.appendChild(wrap);
-      wrap.addEventListener('click', function (ev) {
-        if (!ev.target.closest('.ck-sub-open')) return;
-        // Stop here, or the document-level "a click outside closes it"
-        // handler sees this same click, finds it outside the panel, and shuts
-        // the panel a moment after this opens it. It looked like the row did
-        // nothing at all.
-        ev.stopPropagation();
-        var ck = document.getElementById('ck-btn');
-        if (ck && ck.getAttribute('aria-expanded') === 'true') ck.click();
-        p.hidden = false;
-        btn.setAttribute('aria-expanded', 'true');
-        if (window.JKPanels) window.JKPanels.opened('subscribe');
-        var f = p.querySelector('.subnav-input');
-        if (f) setTimeout(function () { f.focus(); }, 80);
-      });
+    if (location.pathname.startsWith('/connect/')) return;
+    const blogCard = document.querySelector('.subscribe-card #sub-form');
+    const letter = document.createElement('button');
+    letter.type = 'button';
+    letter.className = 'jay-letter';
+    letter.setAttribute('aria-controls', p.id);
+    if (blogCard) {
+      // Preserve the inline email form. Give phone readers the full feed list too.
+      letter.classList.add('jay-feeds');
+      letter.textContent = 'Explore all feeds →';
+      blogCard.closest('.subscribe-card').querySelector('.svc-foot').append(letter);
+    } else {
+      letter.innerHTML = '<svg aria-hidden="true" viewBox="0 0 52 38" width="44" height="34" fill="none" stroke="currentColor" stroke-linejoin="round">' +
+        '<path d="M3 6L48 4L50 32L4 34Z" fill="#c5956138"/><path d="M4 7L26 22L48 5M5 33L20 18M49 31L32 18"/>' +
+        '<path fill="#a8472e" stroke="none" d="M22 19Q22 14 27 15Q32 15 31 20Q31 25 26 24Q21 24 22 19"/></svg>' +
+        '<span><strong>A letter from Jay</strong><small>Cloud, experiments and lessons learned.</small>' +
+        '<span class="jay-action">Subscribe to my writing →</span></span>';
+      const writing = document.querySelector('#writing #posts-grid');
+      const footer = document.querySelector('.site-footer, footer');
+      if (writing) writing.after(letter);
+      else if (footer) footer.before(letter);
+      else document.body.append(letter);
     }
+    const syncLetter = () => letter.setAttribute('aria-expanded', String(!p.hidden));
+    syncLetter();
+    new MutationObserver(syncLetter).observe(p, {attributes:true, attributeFilter:['hidden']});
+    letter.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      btn.click();
+      if (!p.hidden) {
+        if (window.JKPanels) window.JKPanels.opened('subscribe');
+        p.querySelector(blogCard ? '.sub-list a' : '.subnav-input').focus();
+      }
+    });
+    p.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape' && letter.getAttribute('aria-expanded') === 'true' &&
+          !btn.offsetWidth) letter.focus({preventScroll:true});
+    });
   }
 
   if (document.readyState === 'loading') {
