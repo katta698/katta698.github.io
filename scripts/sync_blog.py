@@ -4832,6 +4832,7 @@ def main():
         _series_entry("GCP Weekly Lab", "GCP Weekly Lab", "gcp+weekly+lab", total=58),
         _series_entry("Observability Series", "Observability", "observability+series"),
         _series_entry("Observability Architecture Series", "Observability Architecture", "observability+architecture+series"),
+        _series_entry("Data Series", "Data Series", "data+series"),
         _series_entry("AWS Daily Intelligence", "AWS Daily", "aws+daily+intelligence"),
         _series_entry("AWS Weekly Intelligence", "AWS Weekly", "aws+weekly+intelligence"),
         # Azure and GCP weekly were publishing but absent from this list, so the
