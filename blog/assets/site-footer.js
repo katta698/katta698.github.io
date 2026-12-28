@@ -286,6 +286,7 @@
     // undefined, and the collision guard silently never fires -- which is worse
     // than not having it, because the code reads as though it is protected.
     paintInstrument();
+    if (!document.documentElement.dataset.materialWeek) initWeek();
     buildNavControl();
     scheduleMidnightRefresh();
   }
@@ -351,6 +352,47 @@
   };
 
   function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
+
+  // Keep data-palette as the seven weekday keys used by hero-media.js.
+  // The second week only changes materials and colours.
+  var RICH = {
+    mon: { name:'Lamplight', light:'#f2e5d0', dark:'#251a14', note:'Honey parchment', mean:'Weathered walnut' },
+    tue: { name:'Rain on Glass', light:'#e4e5df', dark:'#202827', note:'Misted glass', mean:'Rain-darkened stone' },
+    wed: { name:'Wool &amp; Oak', light:'#efe4d6', dark:'#30251e', note:'Oat flax', mean:'Wood and linen' },
+    thu: { name:'Limewash', light:'#f3ebde', dark:'#302d28', note:'Handmade paper', mean:'Charcoal slate' },
+    fri: { name:'Copper Hearth', light:'#f1dfd1', dark:'#301c18', note:'Burnished copper', mean:'Scorched parchment' },
+    sat: { name:'Forest Cabin', light:'#e6e7d9', dark:'#20271f', note:'Botanical manuscript', mean:'Moss linen' },
+    sun: { name:'Wine &amp; Velvet', light:'#f0e2de', dark:'#281a21', note:'Oxblood wax', mean:'Midnight cloth' }
+  };
+  function rotationWeek(date) {
+    // Count local calendar days, independent of daylight-saving transitions.
+    var stamp = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+    return Math.floor((stamp - Date.UTC(2026, 11, 28)) / 604800000) % 2 === 0 ? 'b' : 'a';
+  }
+  function setWeek(week) {
+    if (!onConnect) document.documentElement.dataset.materialWeek = week;
+  }
+  function palette() {
+    return document.documentElement.dataset.materialWeek === 'b' ? RICH : GROUND;
+  }
+  function initWeek() {
+    if (onConnect || !todayKey()) return;
+    var query = new URLSearchParams(location.search);
+    // Blog filters may have cleaned the address before deferred scripts run.
+    if (!query.has("week") && !query.has("palette") && window.performance && performance.getEntriesByType) {
+      var entry = performance.getEntriesByType("navigation")[0];
+      if (entry) query = new URL(entry.name).searchParams;
+    }
+    var override = query.get('week');
+    var pinned = chosen();
+    var choice;
+    try { choice = localStorage.getItem('paletteWeek'); } catch (e) {}
+    if (override === 'a' || override === 'b') setWeek(override);
+    else if (DAYS.includes(query.get('palette'))) setWeek('a');
+    else if (pinned) setWeek(choice === 'b' ? 'b' : 'a');
+    else setWeek(rotationWeek(new Date()));
+  }
+  initWeek();
 
   // Has the reader pinned a colour? The <head> setter on every page already
   // reads localStorage.paletteDay before first paint, so writing that key is
@@ -662,6 +704,10 @@
       if (!open) menu.innerHTML = menuMarkup();
       btn.setAttribute('aria-expanded', open ? 'false' : 'true');
       menu.hidden = open;
+      if (!open && !onConnect) {
+        var selected = menu.querySelector('.is-on');
+        if (selected) menu.scrollTop = Math.max(0, selected.offsetTop - menu.clientHeight / 2);
+      }
       if (!open && window.JKPanels) window.JKPanels.opened('palette');
     });
 
@@ -675,7 +721,7 @@
 
     menu.addEventListener('click', function (e) {
       var row = e.target.closest && e.target.closest('[data-day]');
-      if (row) { applyDay(row.getAttribute('data-day'), true); }
+      if (row) { applyDay(row.dataset.day, true, row.dataset.week); }
       else if (e.target.closest && e.target.closest('.pal-menu-reset')) { applyDay(null, true); }
       else { return; }
       menu.innerHTML = menuMarkup();
@@ -697,9 +743,9 @@
     var k = todayKey();
     var m = markFor(k);
     dot.innerHTML = emblem(k, m, 20);
-    if (!onConnect) dot.parentNode.setAttribute('aria-label', 'Choose theme, current theme ' + GROUND[k].name);
+    if (!onConnect) dot.parentNode.setAttribute('aria-label', 'Choose theme, current theme ' + palette()[k].name.replace('&amp;', '&'));
     if (dot.parentNode) {
-      dot.parentNode.title = DAY_NAMES[k] + ' — ' + GROUND[k].name +
+      dot.parentNode.title = DAY_NAMES[k] + ' — ' + palette()[k].name.replace('&amp;', '&') +
                              ' · ' + m + (onConnect ? ' ' + MARK_MEAN[m] : '');
     }
   }
@@ -707,24 +753,29 @@
   function menuMarkup() {
     var k = todayKey(), dark = pageIsDark(), pinned = chosen();
     var m = markFor(k);
+    function rows(week, options) {
+      return (onConnect ? DAYS : DAYS.slice(1).concat('sun')).map(function (d) {
+        var mk = markFor(d);
+        return '<button type="button" class="pal-row' + (d === k && (onConnect || options === palette()) ? ' is-on' : '') +
+                     '" data-week="' + week + '" data-day="' + d + '" title="' + mk + '  ' + (MARK_MEAN[mk] || '') + '">' +
+                 '<span class="pal-chip" style="background:' + options[d][dark ? 'dark' : 'light'] + '"></span>' +
+                 '<span class="pal-row-mark">' + emblem(d, mk, 16) + '</span>' +
+                 '<span class="pal-row-day">' + DAY_NAMES[d] + '</span>' +
+                 '<span class="pal-row-name">' + options[d].name + '</span>' +
+               '</button>';
+      }).join('');
+    }
     // The head of the menu carries what the footer panel used to say: the
     // colour, what it means, and what today's mark is. Three lines, each a step
     // dimmer than the last.
     return '<div class="pal-menu-head">' +
-             '<strong>' + cap(GROUND[k].name) + '</strong>' + (onConnect ? ' — ' : ' · Day · ') + GROUND[k].note +
-             '<span class="pal-mean">' + (onConnect ? '' : 'Night · ') + GROUND[k].mean + '</span>' +
+             '<strong>' + cap(palette()[k].name) + '</strong>' + (onConnect ? ' — ' : ' · Day · ') + palette()[k].note +
+             '<span class="pal-mean">' + (onConnect ? '' : 'Night · ') + palette()[k].mean + '</span>' +
              '<span class="pal-mark-line"><span class="pal-mark-glyph" aria-hidden="true">' + emblem(k, m, 16) + '</span> ' + (onConnect ? MARK_MEAN[m] : m) + '</span>' +
            '</div>' +
-           DAYS.map(function (d) {
-      var mk = markFor(d);
-      return '<button type="button" class="pal-row' + (d === k ? ' is-on' : '') +
-                   '" data-day="' + d + '" title="' + mk + '  ' + (MARK_MEAN[mk] || '') + '">' +
-               '<span class="pal-chip" style="background:' + GROUND[d][dark ? 'dark' : 'light'] + '"></span>' +
-               '<span class="pal-row-mark">' + emblem(d, mk, 16) + '</span>' +
-               '<span class="pal-row-day">' + DAY_NAMES[d] + '</span>' +
-               '<span class="pal-row-name">' + GROUND[d].name + '</span>' +
-             '</button>';
-    }).join('') +
+           (onConnect ? rows('a', GROUND) :
+             '<div class="pal-week">Week A</div>' + rows('a', GROUND) +
+             '<div class="pal-week">Week B</div>' + rows('b', RICH)) +
     '<div class="pal-menu-foot">' +
       (pinned ? '<button type="button" class="pal-menu-reset">Follow the day</button>'
               : '<span>Following the day</span>') +
@@ -733,11 +784,16 @@
 
   // One place changes the palette, so the nav menu, the footer panel and the
   // stored preference cannot drift apart. d === null means "follow the weekday".
-  function applyDay(d, persist) {
+  function applyDay(d, persist, week) {
+    setWeek(d ? week : rotationWeek(new Date()));
     var day = d || DAYS[new Date().getDay()];
     document.documentElement.setAttribute('data-palette', day);
     if (persist) {
       try {
+        if (!onConnect) {
+          if (d) localStorage.setItem('paletteWeek', week);
+          else localStorage.removeItem('paletteWeek');
+        }
         if (d) localStorage.setItem('paletteDay', d);
         else   localStorage.removeItem('paletteDay');
       } catch (e) {}
