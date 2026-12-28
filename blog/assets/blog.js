@@ -1619,7 +1619,7 @@
   }
 
   imgs.forEach(function (img) {
-    addTrigger(img, function () { openImg(img.currentSrc || img.src, img.alt); });
+    addTrigger(img, function () { openImg(img.srcset ? img.src : (img.currentSrc || img.src), img.alt); });
   });
   svgs.forEach(function (svg) {
     addTrigger(svg, function () { openSvg(svg); });
@@ -2486,4 +2486,73 @@ function blogResume(media) {
   }
   restore();
   window.addEventListener('pageshow',e=>{if(e.persisted) restore();});
+})();
+
+// Keep the full Iceberg diagram and lightbox. A focused view lets readers
+// compare its three columns without shrinking their labels to phone width.
+(function () {
+  const diagram = document.querySelector('#jk-post img[src$="/dp001-iceberg-v3.svg"]');
+  if (!diagram) return;
+  const paths = [
+    ['Managed Iceberg', 'Unity Catalog owns the table. You give up catalog independence.'],
+    ['Foreign Iceberg', 'The external catalog owns the table. Its owner controls writes and maintenance.'],
+    ['Self-managed Iceberg', 'You own the catalog and files, including maintenance and upgrades.']
+  ];
+  const details = document.createElement('details');
+  details.className = 'iceberg-detail';
+  details.innerHTML = '<summary>Read diagram by path</summary>' +
+    '<div class="iceberg-frame"></div><div class="iceberg-controls">' +
+    '<button type="button">Previous</button><strong aria-live="polite"></strong>' +
+    '<button type="button">Next</button></div><p></p>';
+  const picture = document.createElement('img');
+  picture.src = diagram.src;
+  picture.alt = '';
+  const frame = details.querySelector('.iceberg-frame');
+  frame.append(picture);
+  const [prev, next] = details.querySelectorAll('button');
+  let current = 0;
+  function show(index) {
+    current = (index + paths.length) % paths.length;
+    // These offsets refer to the 1040 × 470 source viewBox.
+    picture.style.left = -(26 + current * 334) / 320 * 100 + '%';
+    details.querySelector('strong').textContent = (current + 1) + ' / 3';
+    details.querySelector('p').textContent = paths[current].join(' — ');
+  }
+  prev.onclick = () => show(current - 1);
+  next.onclick = () => show(current + 1);
+  let start;
+  frame.addEventListener('touchstart', e => {
+    start = e.touches.length === 1 ? e.touches[0] : null;
+  }, {passive:true});
+  frame.addEventListener('touchend', e => {
+    if (!start) return;
+    const dx = e.changedTouches[0].clientX - start.clientX;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(e.changedTouches[0].clientY - start.clientY))
+      show(current + (dx < 0 ? 1 : -1));
+    start = null;
+  });
+  show(0);
+  details.open = matchMedia('(max-width: 600px)').matches;
+  (diagram.closest('.zoomable-img') || diagram).after(details);
+
+  const table = document.querySelector('#jk-post .table-scroll table');
+  if (!table || !table.tHead || !table.tBodies.length) return;
+  const headings = Array.from(table.tHead.rows[0].cells, cell => cell.textContent.trim());
+  if (headings.join('|') !== 'Decision|Choose this when|What it costs') return;
+  const cards = document.createElement('div');
+  cards.className = 'iceberg-cards';
+  for (const row of table.tBodies[0].rows) {
+    const item = document.createElement('dl');
+    Array.from(row.cells).forEach((cell,i) => {
+      const label = document.createElement('dt');
+      label.textContent = headings[i];
+      const value = document.createElement('dd');
+      value.textContent = cell.textContent;
+      item.append(label,value);
+    });
+    cards.append(item);
+  }
+  const container = table.closest('.table-scroll');
+  container.after(cards);
+  container.classList.add('iceberg-grid');
 })();

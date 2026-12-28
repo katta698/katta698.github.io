@@ -163,14 +163,14 @@ human.style.marginLeft='5px';
 model.style.marginLeft='-5px';
 const turnSheet=new Image(),botSheet=new Image();
 if(!art)turnSheet.src='/wednesday/turn.png';
-botSheet.src='/wednesday/robot.png';
+botSheet.src='/wednesday/robot.webp';
 const robot=document.createElement('canvas');
 robot.width=210;robot.height=210;
 robot.style.cssText='display:block;width:21px;height:21px;background:none';
 robot.className='bot';
 const rc=robot.getContext('2d');
 const rear=new Image();
-rear.src='/wednesday/rear.png';
+rear.src='/wednesday/rear.webp';
 function drawBot(facing,turn,reply,distance,pose){
  if(pose>0 && pose<6){
    const col=Math.min(pose,6-pose)-1;

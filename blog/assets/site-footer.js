@@ -1218,6 +1218,25 @@
           }).join('') + '</ul>'
         : '');
 
+    // Keep feedback available without floating over the reading column.
+    function addFeedback() {
+      var feedback = document.getElementById('fb-btn');
+      if (!feedback || sheet.querySelector('.menu-feedback')) return;
+      var action = document.createElement('button');
+      action.type = 'button';
+      action.className = 'menu-feedback';
+      action.textContent = '☆  Give feedback';
+      action.addEventListener('click', function () {
+        close();
+        btn.focus({preventScroll:true});
+        feedback.click();
+      });
+      sheet.appendChild(action);
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', addFeedback, {once:true});
+    } else addFeedback();
+
     // Collapse exactly the site's own links, wherever the page keeps them.
     //
     // The first version hid `.nav-links > li` and that was wrong on the

@@ -2143,6 +2143,28 @@ def back_top_html():
 
 
 # ── Build individual post page ────────────────────────────────
+def article_media(body):
+    """Offer smaller lab screenshots where a reviewed mobile copy exists."""
+    def responsive(match):
+        tag, src = match.group(0), match.group(1)
+        if 'srcset=' in tag:
+            return tag
+        png = REPO_ROOT / src.lstrip('/')
+        if not png.with_suffix('.480.webp').is_file() or not png.is_file():
+            return tag
+        with png.open('rb') as stream:
+            header = stream.read(24)
+        width = int.from_bytes(header[16:20], 'big')
+        height = int.from_bytes(header[20:24], 'big')
+        attrs = (f'srcset="{src[:-4]}.480.webp 480w, {src} {width}w" '
+                 'sizes="(max-width: 728px) calc(100vw - 32px), 696px" ')
+        if f'width="{width}"' in tag and 'height=' not in tag:
+            attrs += f'height="{height}" '
+        return '<img ' + attrs + tag[5:]
+
+    return re.sub(r'<img [^>]*?\bsrc="(/blog/assets/screenshots/[\w/-]+\.png)"[^>]*>', responsive, body)
+
+
 def build_post_page(post, prev_post, next_post):
     slug          = post["slug"]
     title         = post["title"]
@@ -2268,7 +2290,7 @@ document.documentElement.setAttribute('data-palette',p);}})();</script>
     {verified_badge}
     {quick_summary}{language_bar}
     <div class="post-divider"></div>
-    <div class="post-body">{post["body_html"]}</div>
+    <div class="post-body">{article_media(post["body_html"])}</div>
     {whats_new_html}
     <div class="post-tags">
       <span class="post-tags-label">Topics:</span>
