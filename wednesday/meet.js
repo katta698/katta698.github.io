@@ -286,6 +286,11 @@ function begin(){
  // Measure once per layout. The leading walker changes at each end.
  const center=el=>el.offsetLeft+el.offsetWidth/2;
  const targets=teams.map(team=>team.reduce((x,el)=>x+center(el),0)/team.length);
+ // Map foot positions onto the 244-unit perspective road artwork.
+ const roadOffset = left => {
+   const x = left * 244 / width;
+   return 36 + 15 * (1 - x / 245) ** 2 - 1.35 * Math.sin(x * .045) - 40;
+ };
  const clearance=23;
  const azure=(targets[0]+clearance+31.5)*100/width;
  const gcp=(targets[2]-clearance+2)*100/width;
@@ -314,6 +319,9 @@ function begin(){
    const distance=speed*(x<ramp?x*x/(2*ramp):end<ramp?duration-ramp-end*end/(2*ramp):x-ramp/2);
    const pos=rest>=0?to:from+direction*distance*100/width;
    road.style.setProperty('--visitor',pos+'%');
+   const lead = pos * width / 100;
+   human.style.translate = '0 ' + roadOffset(lead - 2) + 'px';
+   model.style.translate = '0 ' + roadOffset(lead - 31.5) + 'px';
    weight=ease(t/ramp)*ease(end/ramp);
    const phase=fraction(distance/23.2+.04);
    settle=rest>0?6*Math.sin(8*rest)*Math.exp(-3*rest):0;
