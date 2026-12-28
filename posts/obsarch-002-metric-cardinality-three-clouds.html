@@ -1,0 +1,317 @@
+---
+title: "Observability Architecture Series #2 — One metric, 20,000 time series: cardinality is a bill in AWS, a wall in Azure, and a byte count in Google Cloud"
+date: '2026-12-28T18:00:00'
+slug: observability-architecture-metric-cardinality-three-clouds
+labels: ["Observability Architecture Series", "AWS", "Azure", "GCP"]
+verified: '2026-12-28'
+verified_claims:
+  - claim: "CloudWatch treats each unique combination of dimensions as a separate metric, even if the metrics have the same metric name."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html
+  - claim: "You can assign up to 30 dimensions to a metric."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html
+  - claim: "CloudWatch custom metrics are charged at $0.30 per metric per month for the first 10,000 metrics, $0.10 for 10,001 to 250,000, and $0.05 above that."
+    source: https://aws.amazon.com/cloudwatch/pricing/
+    derive: 10000 * 0.30
+    expect: 3000
+  - claim: "In addition to the metric storage charge, metrics published via the PutMetricData service incur an additional charge of $0.01/M requests."
+    source: https://aws.amazon.com/cloudwatch/pricing/
+  - claim: "Azure Monitor limits total active time series in a subscription per region to 50,000, and dimension keys per metric to 10."
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/metrics-custom-overview
+  - claim: "An active time series is any unique combination of metric, dimension key, or dimension value that has metric values published in the past 12 hours."
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/metrics-custom-overview
+  - claim: "With a Server response time metric carrying Region, Department and CustomerID dimensions, 10 regions, 20 departments and 100 customers gives you 10 x 20 x 100 = 20,000 time series."
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/metrics-custom-overview
+    derive: 10 * 20 * 100
+    expect: 20000
+  - claim: "If you have 100 regions, 200 departments, and 2,000 customers, the result is 100 x 200 x 2,000 = 40 million time series. This number is far over the limit for a single metric."
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/metrics-custom-overview
+    derive: 100 * 200 * 2000
+    expect: 40000000
+  - claim: "A best practice is to keep it to fewer than 100 valid values. Up to 300 is a gray area. If you need to go over this amount, use Azure Monitor custom logs instead."
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/metrics-custom-overview
+  - claim: "Ingesting standard metrics (platform metrics) into an Azure Monitor metrics store is free. Native custom metrics are also free during the preview. Queries to the metrics API incur costs."
+    source: https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/metrics-custom-overview
+  - claim: "Cloud Monitoring allows 30 labels per custom, external and workload metric descriptor, and 200 labels per Prometheus metric descriptor."
+    source: https://docs.cloud.google.com/monitoring/quotas
+  - claim: "Cloud Monitoring allows 200,000 active time series from custom metrics per monitored resource, and 1,000,000 from Prometheus."
+    source: https://docs.cloud.google.com/monitoring/quotas
+  - claim: "A time series is active if you have written data points to it within the previous 24 hours."
+    source: https://docs.cloud.google.com/monitoring/quotas
+  - claim: "Cloud Monitoring charges metrics by bytes ingested, at $0.2580 per MiB for the first 150 to 100,000 MiB, with the first 150 MiB per billing account free."
+    source: https://cloud.google.com/stackdriver/pricing
+problem: "A dimension looks free when you add it. It is not: it multiplies. One metric carrying three dimensions with 10, 20 and 100 values is 20,000 time series, and each cloud does something different with that number. CloudWatch bills each one as a separate custom metric. Azure Monitor counts it against a hard 50,000 active series ceiling per subscription and region, shared with everything else, and throttles rather than charges. Cloud Monitoring counts it against 200,000 per monitored resource and bills by bytes ingested, so the same mistake arrives as an ingest line nobody attributes to a dimension."
+builds: "A reading of the three vendors' own cardinality limits and billing units side by side: what counts as a time series in each, the documented ceilings on dimensions and active series, the three different units the bill is denominated in, and Microsoft's own worked example of how fast the multiplication runs away."
+---
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+
+    <p>
+      Day 1 was about how long a metric lasts. This one is about how many of them you have created without
+      meaning to, which is the other decision made at instrumentation time and never revisited.
+    </p>
+
+    <p>
+      Adding a dimension feels free. You already emit the metric; you are only labelling it. What actually
+      happens is multiplication, and the three clouds respond to the product in three incompatible ways —
+      one sends an invoice, one refuses the writes, and one buries it in a line item that names no dimension
+      at all.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>In CloudWatch a dimension combination is a metric, and a metric is a line item</strong></div>
+      <div class="challenge-body">
+        <p>
+          The rule is stated plainly:
+          <em>&ldquo;CloudWatch treats each unique combination of dimensions as a separate metric, even if
+          the metrics have the same metric name.&rdquo;</em> And the pricing page uses the same word it does:
+          custom metrics are charged <strong>$0.30 per metric per month</strong> for the first 10,000, $0.10
+          from 10,001 to 250,000, and $0.05 above that.
+        </p>
+        <p>
+          Put those two sentences next to each other and the cost model is visible. Ten thousand dimension
+          combinations is <strong>$3,000 a month</strong> before a single query. The ceiling on how far this
+          can run is generous rather than protective: <em>&ldquo;You can assign up to 30 dimensions to a
+          metric.&rdquo;</em>
+        </p>
+        <p>
+          Publishing is charged separately —
+          <em>&ldquo;metrics published via the PutMetricData service incur an additional charge of $0.01/M
+          requests&rdquo;</em> — so a high-cardinality metric is billed twice over: once for existing, once
+          for being written to.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>In Azure it is a wall, and the wall is shared</strong></div>
+      <div class="challenge-body">
+        <p>
+          Azure Monitor does not bill custom metrics at all today:
+          <em>&ldquo;Ingesting standard metrics (platform metrics) into an Azure Monitor metrics store is
+          free. Native custom metrics are also free during the preview. Queries to the metrics API incur
+          costs.&rdquo;</em> What it has instead is a hard ceiling — <strong>50,000 active time series in a
+          subscription per region</strong>, and <strong>10 dimension keys per metric</strong>.
+        </p>
+        <p>
+          Two details make that ceiling sharper than it looks. It counts generously:
+          <em>&ldquo;An active time series is any unique combination of metric, dimension key, or dimension
+          value that has metric values published in the past 12 hours.&rdquo;</em> And it is not yours alone
+          — it is the sum across every custom metric in that subscription and region, so one team's
+          instrumentation exhausts another team's headroom.
+        </p>
+        <p>
+          Microsoft's own worked example is the clearest statement of the problem anyone has published.
+          A <em>Server response time</em> metric with <em>Region</em>, <em>Department</em> and
+          <em>CustomerID</em>: ten regions, twenty departments and a hundred customers is
+          <strong>20,000</strong> time series. Scale each one and
+          <em>&ldquo;100 x 200 x 2,000 = 40 million time series. This number is far over the limit for a
+          single metric.&rdquo;</em>
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>In Cloud Monitoring the ceiling is per resource and the bill is per byte</strong></div>
+      <div class="challenge-body">
+        <p>
+          Google Cloud is the most permissive of the three on structure and the least legible on cost.
+          <strong>30 labels</strong> per custom, external and workload metric descriptor — 200 for Prometheus
+          — and <strong>200,000 active time series per monitored resource</strong>, a million for Prometheus.
+          Active is wider here too: <em>&ldquo;A time series is active if you have written data points to it
+          within the previous 24 hours.&rdquo;</em>
+        </p>
+        <p>
+          The ceiling is per <em>monitored resource</em> rather than per project or subscription, so the
+          headroom scales with your fleet instead of being shared across it. That is the friendliest of the
+          three models, and it is why the cost arrives differently.
+        </p>
+        <p>
+          Metrics are billed <strong>by bytes ingested</strong> — $0.2580 per MiB for the first 150 to
+          100,000 MiB, with the first 150 MiB per billing account free. A dimension does not appear anywhere
+          in that sentence. Its cost is real and it is denominated in a unit that names neither the metric
+          nor the label that caused it.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <p>
+      One metric, three dimensions, against each cloud's unit. The worked example is Microsoft's, so the
+      arithmetic can be checked against its documentation rather than taken from me.
+    </p>
+
+    <!-- obsarch02-cardinality -->
+    <img src="/blog/assets/diagrams/obsarch02-cardinality.svg" alt="Diagram: one metric with three dimensions of ten, twenty and a hundred values makes twenty thousand time series. CloudWatch bills that as twenty thousand separate custom metrics, Azure Monitor counts it as forty percent of a subscription and region's fifty thousand active series limit, and Cloud Monitoring counts it as ten percent of one monitored resource's two hundred thousand while billing by bytes ingested." style="width:100%;max-width:1020px">
+    <!-- obsarch02-cardinality -->
+    <p class="obs-diagcap">The same instrumentation decision, read three ways. Nothing on the left changes between clouds; everything on the right does.</p>
+
+    <h3>The limits, as documented</h3>
+
+    <pre><code>                       dimensions   active series ceiling        billed by
+Amazon CloudWatch      30 / metric  none documented              the metric
+                                                                 $0.30 to 10,000
+
+Azure Monitor          10 / metric  50,000 per subscription      nothing today
+                                    and region, shared           (queries are billed)
+
+Cloud Monitoring       30 / metric  200,000 per monitored        bytes ingested
+  Prometheus          200 / metric  resource (1,000,000)         $0.2580 / MiB</code></pre>
+
+    <h3>"Active" is not the same word in two places</h3>
+
+    <p>
+      Both clouds that publish a ceiling also publish what they count against it, and the windows differ.
+      Azure counts anything written <strong>in the past 12 hours</strong>; Google Cloud, anything written
+      <strong>within the previous 24 hours</strong>. A series you stopped writing to this morning is still
+      occupying headroom in both, for different lengths of time.
+    </p>
+
+    <p>
+      That matters for the failure mode nobody plans for: a deployment that changes a label value. Roll a
+      new version with <code>version</code> as a dimension and you have not replaced the old series, you
+      have added a parallel set alongside it for the rest of the window. Deploy often enough and the
+      ceiling is reached by the deployments rather than by the fleet.
+    </p>
+
+    <h3>The one piece of explicit guidance any vendor gives</h3>
+
+    <p>
+      Microsoft is the only one of the three that publishes a number for what a sensible dimension looks
+      like, and it is lower than most people guess:
+      <em>&ldquo;A best practice is to keep it to fewer than 100 valid values. Up to 300 is a gray area. If
+      you need to go over this amount, use Azure Monitor custom logs instead.&rdquo;</em>
+    </p>
+
+    <p>
+      That is a recommendation rather than a limit, and it is Azure's rather than universal. It is quoted
+      here because no equivalent sentence exists in the AWS or Google documentation, not because it
+      transfers.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why Each Cloud Chose Its Unit</h2>
+
+    <h3>Billing the metric makes the cost visible and the mistake expensive</h3>
+
+    <p>
+      CloudWatch's unit is the one a reader can reason about: you can count your dimension combinations and
+      multiply by $0.30. It is also the one that punishes a mistake hardest, because nothing stops the
+      multiplication before the invoice. There is no documented ceiling on custom metrics per account — the
+      30-dimension limit caps the width of a single metric, not the number of metrics a label explosion
+      creates.
+    </p>
+
+    <h3>A ceiling instead of a bill trades one surprise for another</h3>
+
+    <p>
+      Azure's model cannot produce a shock invoice for ingestion, because ingestion is free. It can produce
+      something arguably worse: throttled writes and, as its own documentation warns, metrics that
+      <em>&ldquo;become unreliable because of throttling&rdquo;</em> and alerting that becomes
+      <em>&ldquo;unpredictable&rdquo;</em>. A bill is noticed at the end of the month. A silently
+      incomplete metric is noticed during an incident.
+    </p>
+
+    <p>
+      Note also what is in preview and what is not. Custom metrics
+      <em>&ldquo;won't be made generally available&rdquo;</em>; Microsoft points new work at the
+      OpenTelemetry path instead. Designing against the preview's free ingestion is designing against a
+      price that has not been set yet.
+    </p>
+
+    <h3>Billing by bytes decouples cost from structure, and from blame</h3>
+
+    <p>
+      Google Cloud's unit is the most honest about what actually costs the provider money and the least
+      useful for attribution. Bytes ingested rises with cardinality, with sampling frequency and with label
+      length — <em>a label value may be 1,024 characters</em> — and the bill distinguishes none of them. You
+      cannot read a Cloud Monitoring invoice and tell whether the cause was a new dimension, a shorter
+      scrape interval or a verbose label.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+
+    <h3>Before you add the dimension</h3>
+
+    <ul>
+      <li>
+        <strong>Multiply it out first.</strong> Write down each dimension's realistic value count and
+        multiply. If the product has more digits than you expected, that is the finding — it does not
+        require any cloud-specific knowledge to act on.
+      </li>
+      <li>
+        <strong>Never dimension on something unbounded.</strong> Request ID, trace ID, timestamp, full URL,
+        user ID on a consumer product. The test is not "is this useful" but "does this have a ceiling I can
+        name".
+      </li>
+      <li>
+        <strong>Treat deployment identifiers as cardinality.</strong> Version, build number, container ID
+        and pod name all turn over on a schedule, and the active-series window means the old ones are still
+        counted for 12 or 24 hours after they stop existing.
+      </li>
+      <li>
+        <strong>Know which failure your cloud gives you.</strong> On AWS the symptom is the bill, on Azure
+        it is throttling and unreliable alerts, on Google Cloud it is an ingest line you cannot
+        decompose. Each wants watching in a different place.
+      </li>
+      <li>
+        <strong>If cardinality is genuinely the point, stop using metrics.</strong> This is the one thing
+        all three vendors agree on, and Azure says it outright: go to logs, where every entry is stored and
+        nothing is pre-aggregated, and pay the different price that implies.
+      </li>
+    </ul>
+
+    <h3>What this does not cover</h3>
+
+    <p>
+      Three things, deliberately. <strong>Logs and traces have their own cardinality economics</strong> and
+      the numbers above do not transfer to them. <strong>None of this is measured</strong> — every figure is
+      quoted from the vendor's current documentation, dated at the top of this page, and no bill was
+      generated to confirm it. And <strong>a cardinality reduction is not a saving until it is measured as
+      one</strong>: on Azure today it changes no invoice at all, and on Google Cloud the relationship
+      between a dropped label and a byte count is not one you can calculate in advance.
+    </p>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+
+    <p>
+      The useful question is not "how many dimensions am I allowed". All three clouds answer that generously
+      — 30, 10, 30 — and the answer is never the binding constraint. The binding constraint is the product,
+      and the product is set by the widest dimension you were not thinking about when you added it.
+    </p>
+
+    <p>
+      What is worth internalising is that the <em>same</em> design error has three different symptoms. It is
+      an invoice on AWS, a throttle on Azure, and an unattributable byte count on Google Cloud. Only one of
+      those three announces itself, and it is the one that arrives thirty days late.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Percentiles — what p99 means in each implementation, why CloudWatch cannot compute one from a statistic set except under two narrow conditions, and how the same request stream gives three different answers.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official References</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html" target="_blank" rel="noopener">Amazon CloudWatch concepts &#8212; that each unique dimension combination is treated as a separate metric, the 30-dimension limit per metric, and the 150-label limit for OpenTelemetry metrics</a></li>
+      <li><a href="https://aws.amazon.com/cloudwatch/pricing/" target="_blank" rel="noopener">Amazon CloudWatch pricing &#8212; the $0.30, $0.10 and $0.05 custom metric tiers, and the separate $0.01 per million PutMetricData requests</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/metrics-custom-overview" target="_blank" rel="noopener">Custom metrics in Azure Monitor &#8212; the 50,000 active time series limit per subscription and region, the 10 dimension keys per metric, the 12-hour definition of active, the worked multiplication example, the fewer-than-100-values guidance, and that custom metrics are free in preview and will not become generally available</a></li>
+      <li><a href="https://docs.cloud.google.com/monitoring/quotas" target="_blank" rel="noopener">Cloud Monitoring quotas and limits &#8212; 30 labels per custom metric descriptor and 200 for Prometheus, 200,000 active time series per monitored resource and 1,000,000 for Prometheus, the 24-hour definition of active, and the label key and value length limits</a></li>
+      <li><a href="https://cloud.google.com/stackdriver/pricing" target="_blank" rel="noopener">Google Cloud Observability pricing &#8212; metrics charged by bytes ingested at $0.2580 per MiB in the first tier, with the first 150 MiB per billing account free</a></li>
+      <li><a href="/blog/observability-architecture-metric-retention-three-clouds/">Observability Architecture Series #1</a> &#8212; how long each cloud keeps a metric, and at what resolution</li>
+    </ul>
+  </div>
+
+</div>
