@@ -2517,6 +2517,9 @@
     var el = document.createElement('div');
     el.className = 'sub-panel';
     el.id = 'sub-panel';
+    el.setAttribute('data-no-swipe', '');
+    el.setAttribute('role', 'region');
+    el.setAttribute('aria-label', 'Subscribe');
     el.hidden = true;
     el.innerHTML =
     // Email FIRST, then the feeds.
@@ -2540,7 +2543,7 @@
       //
       // The three per-cloud feeds have no email equivalent, so the second
       // group is not just an alternative to the first.
-      '<div class="sub-head">Subscribe</div>' +
+      '<div class="sub-head">Subscribe<button type="button" class="sub-close" aria-label="Close subscription panel">×</button></div>' +
       '<div class="sub-group">By email</div>' +
       '<form class="subnav-form" method="post" target="_blank" ' +
         'action="https://buttondown.com/api/emails/embed-subscribe/katta698">' +
@@ -2663,20 +2666,40 @@
     wire(p);
 
     let trigger = btn;
-    function toggleSubscribe(source) {
-      trigger = source;
-      p.hidden = !p.hidden;
-      btn.setAttribute('aria-expanded', String(!p.hidden));
-      if (!p.hidden && window.JKPanels) window.JKPanels.opened('subscribe');
+    function closeSubscribe(restoreFocus = false) {
+      if (p.hidden) return;
+      p.hidden = true;
+      btn.setAttribute('aria-expanded', 'false');
+      if (restoreFocus) trigger.focus({preventScroll:true});
     }
+    function toggleSubscribe(source) {
+      if (!p.hidden) return closeSubscribe();
+      trigger = source;
+      p.hidden = false;
+      p.scrollTop = 0;
+      btn.setAttribute('aria-expanded', 'true');
+      if (window.JKPanels) window.JKPanels.opened('subscribe');
+    }
+    const handle = p.querySelector('.sub-head');
+    handle.querySelector('button').onclick = () => closeSubscribe(true);
+    let origin;
+    handle.addEventListener('pointerdown', e => {
+      if (e.target !== handle || !e.isPrimary || e.pointerType === 'mouse') return;
+      origin = e;
+      handle.setPointerCapture(e.pointerId);
+    });
+    handle.addEventListener('pointercancel', () => { origin = null; });
+    handle.addEventListener('pointerup', e => {
+      if (!origin || origin.pointerId !== e.pointerId) return;
+      const dy = e.clientY - origin.clientY;
+      if (dy > 48 && dy > Math.abs(e.clientX - origin.clientX) * 1.5) closeSubscribe(true);
+      origin = null;
+    });
     btn.addEventListener('click', function (ev) {
       toggleSubscribe(btn);
       if (!p.hidden && ev.detail === 0) p.querySelector('.subnav-input').focus();
     });
-    if (window.JKPanels) window.JKPanels.onOther('subscribe', function () {
-      p.hidden = true;
-      btn.setAttribute('aria-expanded', 'false');
-    });
+    if (window.JKPanels) window.JKPanels.onOther('subscribe', () => closeSubscribe());
     document.addEventListener('click', function (ev) {
       if (p.hidden) return;
       if (p.contains(ev.target) || btn.contains(ev.target)) return;
@@ -2693,12 +2716,11 @@
       // away what the other has open. A nav LINK closes it by navigating,
       // which needs no help from here.
       if (nav.contains(ev.target)) return;
-      p.hidden = true; btn.setAttribute('aria-expanded', 'false');
+      closeSubscribe();
     });
     document.addEventListener('keydown', function (ev) {
       if (ev.key === 'Escape' && !p.hidden) {
-        trigger.focus({preventScroll:true});
-        p.hidden = true; btn.setAttribute('aria-expanded', 'false');
+        closeSubscribe(true);
       }
     });
 
@@ -3197,7 +3219,18 @@
     var d = details();
     if (!d.url) return;
     styles();
-    header.appendChild(buildRow(d));
+    const more = document.createElement('details');
+    more.className = 'article-more';
+    more.innerHTML = '<summary>More<span class="sr-only"> article actions</span></summary>';
+    const actions = header.querySelector('.pa-line');
+    if (actions) more.append(actions);
+    more.append(buildRow(d));
+    header.append(more);
+    more.addEventListener('keydown', e => {
+      if (e.key !== 'Escape' || more.querySelector('.pa-menu.open')) return;
+      more.open = false;
+      more.querySelector('summary').focus();
+    });
   }
 
   if (document.readyState === 'loading') {
@@ -3211,7 +3244,7 @@
 // inside it without changing the page scale or overriding pinch zoom.
 (() => {
   const view = window.visualViewport;
-  if (!view || !document.querySelector('#stone-links, #filters, .filter-stack, article .post-body, #pn-form, #ai-q')) return;
+  if (!view) return;
   function fit() {
     const typing = document.activeElement?.matches('input,textarea') && view.scale === 1;
     const raised = typing && (innerWidth <= 820 || matchMedia("(any-pointer: coarse)").matches) && innerHeight - view.height > 100;
@@ -3226,3 +3259,85 @@
   document.addEventListener('focusin', fit);
   document.addEventListener('focusout', fit);
 })();
+
+// Move the assistant only when it covers an actionable control. Measure from
+// its original resting position so scrolling back cannot cause oscillation.
+(() => {
+  function start() {
+    const launcher = document.querySelector('.ask-launcher');
+    if (!launcher || !('IntersectionObserver' in window)) return;
+    const visible = new Set();
+    let shift = 0, frame;
+    function layout() {
+      frame = 0;
+      const box = launcher.getBoundingClientRect();
+      if (!box.width) return;
+      const base = box.top + shift;
+      let y = base;
+      const obstacles = [];
+      for (const el of visible) {
+        if (!el.isConnected) { visible.delete(el); continue; }
+        const r = el.getBoundingClientRect();
+        if (r.height && r.height <= 150 && r.right > box.left - 5 && r.left < box.right + 5)
+          obstacles.push(r);
+      }
+      obstacles.sort((a,b) => b.bottom - a.bottom);
+      for (const r of obstacles) {
+        if (r.bottom > y-5 && r.top < y+box.height+5) y = r.top-box.height-6;
+      }
+      const next = y > 80 ? Math.round(base-y) : 0;
+      if (next !== shift) {
+        shift = next;
+        launcher.style.translate = shift ? '0 -' + shift + 'px' : '';
+      }
+    }
+    function schedule() { if (!frame) frame = requestAnimationFrame(layout); }
+    const watch = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) visible.add(entry.target);
+        else visible.delete(entry.target);
+      }
+      schedule();
+    });
+    const selector = 'button,summary,input,textarea,select,[role="button"],.jk-share a,.pa-line a,.post-body a,.post-info a,.post-nav a,.jay-letter';
+    function register(node) {
+      if (node.matches(selector) && !launcher.contains(node)) watch.observe(node);
+      node.querySelectorAll(selector).forEach(el => { if (!launcher.contains(el)) watch.observe(el); });
+    }
+    register(document.body);
+    new MutationObserver(records => {
+      for (const record of records) {
+        for (const el of record.addedNodes) if (el.nodeType === 1) register(el);
+        for (const el of record.removedNodes) if (el.nodeType === 1 && !el.isConnected) {
+          watch.unobserve(el);
+          el.querySelectorAll(selector).forEach(child => watch.unobserve(child));
+        }
+      }
+      schedule();
+    }).observe(document.body, {childList:true,subtree:true});
+    addEventListener('scroll',schedule,{passive:true});
+    addEventListener('resize',schedule);
+    document.addEventListener('toggle',schedule,true);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded',start,{once:true});
+  else start();
+})();
+
+// Keep keyboard focus above fixed section shortcuts, including the two-row
+// Data layout. Leave touch scrolling and focus inside the bars alone.
+document.addEventListener('focusin', ({target}) => {
+  const docks = '.section-strip,#stone-links,.river-dock,#section-jumps';
+  if (!target.closest('main,article,section') || target.closest(docks)) return;
+  requestAnimationFrame(() => {
+    if (document.activeElement !== target || !target.matches(':focus-visible')) return;
+    const r = target.getBoundingClientRect();
+    let edge = innerHeight;
+    for (const dock of document.querySelectorAll(docks)) {
+      const box = dock.getBoundingClientRect();
+      if (box.height && box.top > innerHeight/2 && getComputedStyle(dock).visibility === 'visible')
+        edge = Math.min(edge,box.top);
+    }
+    if (edge < innerHeight && r.bottom > edge-8 && r.top < innerHeight && r.height < edge-90)
+      window.scrollBy({top:r.bottom-edge+8,behavior:'instant'});
+  });
+});

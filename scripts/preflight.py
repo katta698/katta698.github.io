@@ -57,6 +57,7 @@ SCRIPTS = os.path.join(ROOT, "scripts")
 # Checks that drive a browser. Slow, and the only ones that can see what a
 # reader sees, so --fast names them rather than guessing.
 BROWSER = {
+    "check_reading_ui",
     "check_section_navigation",
     "check_brand", "check_shell_consistency", "check_page_settle",
     # Sits beside check_page_settle deliberately: that one watches the page's

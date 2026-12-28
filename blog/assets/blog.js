@@ -101,6 +101,11 @@
    * so the page is parsed and painted by the time it does; 800ms after that is
    * enough that the typing reads as deliberate rather than as part of the
    * load. */
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    show(lines[0]);
+    if (host) host.style.visibility = "visible";
+    return;
+  }
   window.setTimeout(type, 800);
 })();
 
@@ -1919,7 +1924,10 @@
     setTimeout(restore, 600000);
   });
 
-  if (meta) {
+  const more = document.querySelector('header.post-header .article-more');
+  if (more) {
+    more.querySelector('summary').after(wrap);
+  } else if (meta) {
     // After the date line, which closes the header block -- so the row belongs
     // to the header rather than interrupting the title-to-body run.
     meta.parentNode.insertBefore(wrap, meta.nextSibling);
@@ -2346,7 +2354,7 @@ function blogResume(media) {
     if (!mobile.matches) return;
     mobile.removeEventListener('change',loadShortcuts);
     const jumps = document.createElement('script');
-    jumps.src = '/blog/assets/section-jumps.js?v=4';
+    jumps.src = '/blog/assets/section-jumps.js?v=5';
     document.head.append(jumps);
   }
   if (mobile.matches) loadShortcuts();
@@ -2550,4 +2558,32 @@ function blogResume(media) {
   const container = table.closest('.table-scroll');
   container.after(cards);
   container.classList.add('iceberg-grid');
+})();
+
+
+// The archive and its paginated copies share this script.
+(() => {
+  const stats = document.querySelector('section.hero .hero-stats');
+  if (!stats) return;
+  for (const label of stats.querySelectorAll('.hero-stat-l')) {
+    if (label.textContent.trim() !== 'Min of reading') continue;
+    const number = label.previousElementSibling;
+    const minutes = Number(number.textContent);
+    if (minutes >= 60) {
+      number.textContent = Math.round(minutes / 60);
+      label.textContent = Number(number.textContent) === 1 ? 'Hour of reading' : 'Hours of reading';
+      number.parentNode.title = minutes.toLocaleString() + ' minutes of reading';
+    }
+  }
+  const ticker = document.querySelector('#wn-ticker');
+  if (!ticker) return;
+  const news = document.createElement('details');
+  news.className = 'archive-news';
+  news.innerHTML = '<summary>Latest cloud announcements</summary>';
+  ticker.before(news);
+  news.append(ticker);
+  news.addEventListener('toggle', () => {
+    const track = ticker.querySelector('.wn-ticker-track');
+    if (news.open && track) track.style.animationDuration = Math.max(1, track.scrollWidth / 120) + 's';
+  });
 })();

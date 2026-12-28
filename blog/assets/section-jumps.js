@@ -95,7 +95,10 @@
   if (article) {
     add('Contents',()=>article,contents);
     add('Listen',()=>find('#bella-summary'));
-    add('Share',()=>find('.post-header .jk-share'));
+    add('Share',()=>find('.post-header .article-more, .post-header > .jk-share'),target=>{
+      if (target.matches('details')) target.open = true;
+      jump(target.querySelector('.jk-share') || target);
+    });
   } else if (blog) {
     add('Posts',()=>find('#posts-grid'));
     add('Topics',()=>find('#f-topic'));
