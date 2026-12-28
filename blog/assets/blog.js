@@ -1417,21 +1417,6 @@
       applyFilters();
     }
     const defaultEmpty = emptyEl && Array.from(emptyEl.childNodes);
-    const todayButton = button(stones,'Today',()=>change(()=>{
-      const date = isoLocal(new Date());
-      open = '';
-      if (activeDay === date) {
-        chooseDate();
-      } else {
-        // A one-tap shortcut should show every post published today.
-        activeTopic = 'all';
-        searchTerm = riverSearch.value = '';
-        if (activeTag !== 'all' || activeService !== 'all') setTag('all');
-        chooseDate(date.slice(0,4),date.slice(5,7),date);
-      }
-      const top = parseFloat(getComputedStyle(builtStack).top) || 0;
-      window.scrollBy(0, grid.getBoundingClientRect().top - top - builtStack.offsetHeight);
-    }),'rock');
     for (const title of ['Topics','Date','Sort']) {
       const b = button(stones,title,()=>{
         if (open === title) return close();
@@ -1499,7 +1484,6 @@
       const oldPos = panel.scrollTop;
       const restore = panel.contains(focused) && focused.textContent;
       const todayActive = activeDay === isoLocal(new Date());
-      todayButton.setAttribute('aria-pressed',String(todayActive));
       if (emptyEl) {
         const noPostsToday = hydrated && todayActive && !dayCounts()[activeDay];
         if (noPostsToday && !emptyEl.querySelector('a')) {
