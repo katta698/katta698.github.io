@@ -2583,7 +2583,7 @@
   }
 
   function start() {
-    var nav = document.querySelector('nav');
+    var nav = document.querySelector('nav, .resume-back-nav');
     // Skip only if the PANEL is already built, not if the button exists.
     //
     // This used to return whenever a .subnav-btn was found, which was right
@@ -2603,23 +2603,19 @@
     if (!btn) {
       btn = document.createElement('button');
       btn.type = 'button';
-    btn.className = 'subnav-btn';
-    btn.id = 'subnav-btn';
-    btn.setAttribute('aria-label', 'Subscribe');
-    btn.setAttribute('title', 'Subscribe');
-    btn.setAttribute('aria-expanded', 'false');
-    // The standard feed mark: a dot and two arcs. Drawn rather than an image
-    // so it takes the bar's colour like every other control.
-    btn.innerHTML =
-      '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">' +
-      '<circle cx="3.5" cy="12.5" r="1.8" fill="currentColor"/>' +
-      '<path d="M2 7.5a6.5 6.5 0 0 1 6.5 6.5" fill="none" stroke="currentColor" stroke-width="2"/>' +
-      '<path d="M2 3a11 11 0 0 1 11 11" fill="none" stroke="currentColor" stroke-width="2"/>' +
-      '</svg>';
-
+      btn.className = 'subnav-btn';
+      btn.id = 'subnav-btn';
     }
+    btn.setAttribute('aria-label', 'Subscribe');
+    btn.title = 'Subscribe';
+    btn.setAttribute('aria-expanded', 'false');
+    btn.setAttribute('aria-controls', 'sub-panel');
+    btn.innerHTML =
+      '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="m3 6 9 7 9-7M3 18l6-7m12 7-6-7"/>' +
+      '<circle cx="12" cy="12.5" r="2.1" stroke="none" fill="currentColor"/></svg>';
 
-        // Anchored on the AUDIO control, not the theme one.
+    // Anchored on the AUDIO control, not the theme one.
     //
     // Anchoring on theme put this before audio on the portfolio and the blog,
     // where the controls are siblings, but AFTER it on the Intelligence pages,
@@ -2627,7 +2623,7 @@
     // pages and 1301 on three. The audio toggle is the first of the run on
     // every page, so going in front of it lands in the same place everywhere
     // whatever the wrapper is.
-    var anchor = nav.querySelector('#audio-toggle, .audio-toggle') ||
+    var anchor = nav.querySelector('#audio-toggle, .audio-toggle, .resume-back-nav .pal-nav') ||
                  nav.querySelector('.theme-toggle, #nav-theme-btn');
     // Place it ONLY if this script made it.
     //
@@ -2666,10 +2662,20 @@
     document.body.appendChild(p);
     wire(p);
 
-    btn.addEventListener('click', function () {
-      var open = !p.hidden;
-      p.hidden = open;
-      btn.setAttribute('aria-expanded', String(!open));
+    let trigger = btn;
+    function toggleSubscribe(source) {
+      trigger = source;
+      p.hidden = !p.hidden;
+      btn.setAttribute('aria-expanded', String(!p.hidden));
+      if (!p.hidden && window.JKPanels) window.JKPanels.opened('subscribe');
+    }
+    btn.addEventListener('click', function (ev) {
+      toggleSubscribe(btn);
+      if (!p.hidden && ev.detail === 0) p.querySelector('.subnav-input').focus();
+    });
+    if (window.JKPanels) window.JKPanels.onOther('subscribe', function () {
+      p.hidden = true;
+      btn.setAttribute('aria-expanded', 'false');
     });
     document.addEventListener('click', function (ev) {
       if (p.hidden) return;
@@ -2686,16 +2692,17 @@
       // panel: theme, palette, the instrument. Pressing one should not throw
       // away what the other has open. A nav LINK closes it by navigating,
       // which needs no help from here.
-      if (ev.target.closest && ev.target.closest('nav')) return;
+      if (nav.contains(ev.target)) return;
       p.hidden = true; btn.setAttribute('aria-expanded', 'false');
     });
     document.addEventListener('keydown', function (ev) {
       if (ev.key === 'Escape' && !p.hidden) {
+        trigger.focus({preventScroll:true});
         p.hidden = true; btn.setAttribute('aria-expanded', 'false');
       }
     });
 
-    if (location.pathname.startsWith('/connect/')) return;
+    if (nav.matches('.resume-back-nav') || location.pathname.startsWith('/connect/')) return;
     const blogCard = document.querySelector('.subscribe-card #sub-form');
     const letter = document.createElement('button');
     letter.type = 'button';
@@ -2723,15 +2730,10 @@
     new MutationObserver(syncLetter).observe(p, {attributes:true, attributeFilter:['hidden']});
     letter.addEventListener('click', function (ev) {
       ev.stopPropagation();
-      btn.click();
+      toggleSubscribe(letter);
       if (!p.hidden) {
-        if (window.JKPanels) window.JKPanels.opened('subscribe');
         p.querySelector(blogCard ? '.sub-list a' : '.subnav-input').focus();
       }
-    });
-    p.addEventListener('keydown', function (ev) {
-      if (ev.key === 'Escape' && letter.getAttribute('aria-expanded') === 'true' &&
-          !btn.offsetWidth) letter.focus({preventScroll:true});
     });
   }
 
