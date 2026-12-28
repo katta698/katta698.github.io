@@ -234,6 +234,7 @@ def human(n):
 
 def build():
     from asset_version import JS_VERSION
+    from feedback_star import star_html
     import build_news_page as bnp
 
     today = datetime.date.today()
@@ -375,7 +376,7 @@ def build():
              '<audio id="beach-audio" loop preload="none"></audio>'
              '<script src="/blog/assets/hero-media.js?v=%s"></script>'
              '<script defer src="/blog/assets/section-jumps.js?v=3"></script>'
-             '</body></html>' % (JS_VERSION, JS_VERSION))
+             '%s</body></html>' % (JS_VERSION, JS_VERSION, star_html('observability')))
     html = "".join(b)
 
     os.makedirs(os.path.dirname(OUT), exist_ok=True)

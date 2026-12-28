@@ -53,7 +53,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SAMPLE = 12
 CONTROLS = [(".ask-launcher", "ask button", 30),
             (".back-top", "back-to-top arrow", 24),
-            (".fb-btn", "feedback star", 24)]
+            (".fb-btn", "feedback dialog trigger", 24)]
 
 PROBE = """(sels) => {
   const out = {};
@@ -145,6 +145,14 @@ def main():
                 pg.evaluate("() => window.scrollTo(0, 1500)")
                 pg.wait_for_timeout(800)
                 found = pg.evaluate(PROBE, [c[0] for c in CONTROLS])
+                # The legacy trigger still lives on body but must never paint.
+                if pg.locator(".fb-btn").is_visible():
+                    problems.append("%s: floating feedback is visible" % slug)
+                pg.click("#ck-btn")
+                note = pg.locator("#ck-sheet .menu-feedback")
+                if not note.is_visible() or min(note.bounding_box()[k] for k in ("width", "height")) < 44:
+                    problems.append("%s: missing or undersized menu feedback" % slug)
+                pg.keyboard.press("Escape")
                 checked += 1
                 worst = []
                 for sel, label, floor in CONTROLS:
@@ -160,7 +168,7 @@ def main():
                             % (slug, label, r["parent"], r["parentClass"][:24],
                                r["w"], r["h"]))
                         worst.append("%s in %s" % (label, r["parent"]))
-                    elif r["w"] < floor or r["h"] < floor:
+                    elif sel != ".fb-btn" and (r["w"] < floor or r["h"] < floor):
                         problems.append(
                             "%s: %s renders %dx%d, under %dpx"
                             % (slug, label, r["w"], r["h"], floor))
@@ -179,7 +187,7 @@ def main():
         print("\n  A control adopted by a hidden parent still reports")
         print("  display:flex and opacity:1. Only its parent gives it away.")
         return 1
-    print("  All three controls are attached to <body> and visible, on %d "
+    print("  Floating controls and menu feedback passed on %d "
           "sampled posts." % checked)
     return 0
 

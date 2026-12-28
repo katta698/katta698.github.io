@@ -97,19 +97,20 @@ def probe(page, url, engine="chromium"):
         pg.goto(url, wait_until="networkidle", timeout=90000)
         pg.wait_for_timeout(1600)
 
-        out["button"] = bool(pg.query_selector(".fb-btn"))
+        out["button"] = pg.locator("#ck-btn").is_visible() and not pg.locator("#fb-btn").is_visible()
         if not out["button"]:
             b.close()
             return out
 
+        pg.click("#ck-btn")
         # The hit area, which is what a thumb actually lands on.
-        out["hit"] = pg.evaluate("""()=>{const b=document.querySelector('.fb-btn');
+        out["hit"] = pg.evaluate("""()=>{const b=document.querySelector('.menu-feedback');
           const a=getComputedStyle(b,'::after');
           const w=parseFloat(a.width)||b.getBoundingClientRect().width;
           const h=parseFloat(a.height)||b.getBoundingClientRect().height;
           return Math.round(Math.min(w,h));}""")
 
-        pg.click(".fb-btn")
+        pg.click(".menu-feedback")
         pg.wait_for_timeout(500)
         out["opens"] = pg.evaluate("()=>!!document.querySelector('.fb-overlay.open')")
         out["dialog"] = pg.evaluate("""()=>{const m=document.querySelector('.fb-modal');
@@ -129,7 +130,8 @@ def probe(page, url, engine="chromium"):
             "()=>getComputedStyle(document.body).overflow!=='hidden'")
 
         # And the backdrop, on a fresh open.
-        pg.click(".fb-btn")
+        pg.click("#ck-btn")
+        pg.click(".menu-feedback")
         pg.wait_for_timeout(400)
         pg.mouse.click(195, 60)
         pg.wait_for_timeout(400)

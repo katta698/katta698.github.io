@@ -18,7 +18,7 @@ def main():
     changed = []
     for name in paths.decode().split('\0'):
         if not name or ('/' in name and name.split('/')[0] not in
-                        {'blog','connect','data','intelligence','observability','reinvent-2026','how-this-was-made'}
+                        {'blog','connect','data','intelligence','observability','today','reinvent-2026','how-this-was-made'}
                         and name != '_templates/arch-post-template.html'):
             continue
         path = REPO_ROOT / name
