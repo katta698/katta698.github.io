@@ -54,6 +54,8 @@ function withClock(y, m, d, fn) {
 }
 
 function hero(y, m, d) {
+  // A calendar snapshot has no playback or midnight rollover.
+  const setTimeout = () => 0;
   const el = () => ({ _s: '', set src(v) { this._s = v; }, get src() { return this._s; },
                       dataset: {}, addEventListener() {}, load() {},
                       play() { return Promise.resolve(); }, paused: false });
