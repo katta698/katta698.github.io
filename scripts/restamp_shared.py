@@ -25,6 +25,10 @@ def main():
         if path.is_symlink() or not path.is_file():
             raise RuntimeError('Full clean checkout required: ' + name)
         old = path.read_bytes()
+        # The standalone Connect page only loads the occasion banner. Its
+        # version belongs to Connect, not the site's combined theme bundle.
+        if name == 'connect/index.html' and b'/blog/assets/site-footer.js' not in old:
+            continue
         new = stamp(old)
         if new != old:
             path.write_bytes(new)

@@ -39,6 +39,7 @@ import io
 import os
 import re
 import sys
+from urllib.parse import urljoin
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -156,12 +157,16 @@ def audit(rel):
                 bad.append(f"expected one nonempty {field}")
     og = _OG_URL.search(head)
     canon = _CANON.search(head)
-    if og and canon and og.group(1) != canon.group(1):
+    # Resolve site-root canonicals before comparing to absolute social URLs.
+    canonical = canon.group(1) if canon else None
+    if canonical and canonical.startswith("/") and not canonical.startswith("//"):
+        canonical = urljoin(SITE, canonical)
+    if og and canon and og.group(1) != canonical:
         bad.append("og:url %s disagrees with canonical %s"
                    % (og.group(1), canon.group(1)))
     if canon:
         want = expected_url(rel)
-        if canon.group(1).rstrip("/") != want.rstrip("/"):
+        if canonical.rstrip("/") != want.rstrip("/"):
             bad.append("canonical is %s but this file is served at %s -- a "
                        "borrowed head was not re-pointed"
                        % (canon.group(1), want))
@@ -190,6 +195,11 @@ def canary():
     try:
         ROOT = d
         assert audit(os.path.join("x", "index.html")) == [], "clean page failed"
+        relative = good.replace('href="%s/x/"' % SITE, 'href="/x/"')
+        io.open(p, "w", encoding="utf-8").write(relative)
+        assert not audit(os.path.join("x", "index.html")), "root-relative canonical failed"
+        io.open(p, "w", encoding="utf-8").write(relative.replace('href="/x/"', 'href="/other/"'))
+        assert len(audit(os.path.join("x", "index.html"))) == 2, "wrong relative canonical passed"
         # the exact fault that shipped: description present, everything from
         # og:type to the favicon eaten
         broken = re.sub(r'<meta name="description" content=".*?">',

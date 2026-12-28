@@ -145,7 +145,12 @@ def deploy_step(narrative):
     for m in DEPLOY_H3.finditer(narrative):
         if not NOT_DEPLOY.search(m.group(1)):
             return m.start()
-    return None
+    # Some labs configure an existing service directly. Only fall back to
+    # versioning activation when no explicit deployment heading was found.
+    activation = re.search(
+        r"<h3>(?:Step\s+)?(?:\d+[.)]\s+)?(?:turn (?:blob )?versioning on|enable (?:blob )?versioning)"
+        r"(?: before anything else)?</h3>", narrative, re.I)
+    return activation.start() if activation else None
 
 
 def build_narrative(html):
@@ -269,7 +274,11 @@ def self_test():
     excused = toc + '<div id="how"><h3>Step 1</h3>' + _fig("09", " data-prereq") + deploy + '</div>' + tail
     nodeploy = toc + '<div id="how"><h3>Step 1</h3>' + _fig("09") + '</div>' + tail
 
+    activation = "<h3>1. Turn versioning on before anything else</h3>"
     cases = [
+        ("versioning starts a configuration-only lab", deploy_step(activation) == 0),
+        ("still rejects premature versioning evidence", bool(premature_figures(_fig("09") + activation))),
+        ("explicit deployment takes precedence", deploy_step(activation + deploy) == len(activation)),
         ("rejects a figure above the deploy step",
          premature_figures(build_narrative(bad)) != []),
         ("is not fooled by the table of contents",

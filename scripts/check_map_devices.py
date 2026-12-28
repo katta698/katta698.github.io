@@ -147,7 +147,9 @@ def check_region_controls(browser, engine, url, problems):
             pg.wait_for_function("""() => document.querySelector(
               '.section-strip a[aria-current]')?.textContent.trim() === 'Regions'""")
             if not tab.evaluate("""a => getComputedStyle(a).outlineStyle === 'none' &&
-                    getComputedStyle(a, '::before').borderTopLeftRadius !== '0px'"""):
+                    getComputedStyle(a, '::before').borderTopLeftRadius !== '0px' &&
+                    (!getComputedStyle(a).webkitTapHighlightColor ||
+                     getComputedStyle(a).webkitTapHighlightColor === 'rgba(0, 0, 0, 0)')"""):
                 problems.append(engine + ": rectangular touch focus")
             if pg.evaluate("document.body.classList.contains('light')") != (theme == "light"):
                 problems.append(engine + ": theme not applied: " + theme)
