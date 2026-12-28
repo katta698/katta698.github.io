@@ -1,11 +1,21 @@
 (() => {
   'use strict';
-  const el = id => document.getElementById(id);
+  const home = document.getElementById('daily');
+  const el = id => document.getElementById(home ? 'daily-'+id : id);
+  if (home) {
+    el('toggle').onclick = () => {
+      const expanded = home.classList.toggle('expanded');
+      el('extra').hidden = !expanded;
+      el('toggle').setAttribute('aria-expanded', String(expanded));
+      el('toggle').textContent = expanded ? 'Show less ↑' : 'Explore all updates ↓';
+      if (!expanded && home.getBoundingClientRect().top < 0) home.scrollIntoView();
+    };
+  }
   const central = () => new Date().toLocaleDateString('sv-SE', {timeZone:'America/Chicago'});
-  const requested = new URLSearchParams(location.search).get('date');
+  let requested = home ? null : new URLSearchParams(location.search).get('date');
   const iso = d => d.toISOString().slice(0,10);
   const format = (date, options) => new Date(date).toLocaleDateString('en-US', {timeZone:'UTC', ...options});
-  const valid = /^\d{4}-\d\d-\d\d$/.test(requested) && isFinite(Date.parse(requested)) && iso(new Date(requested)) === requested;
+  const valid = () => /^\d{4}-\d\d-\d\d$/.test(requested) && isFinite(Date.parse(requested)) && iso(new Date(requested)) === requested;
   function link(parent, href, text) {
     const a = document.createElement('a');
     a.href = href;
@@ -34,7 +44,7 @@
     busy = true;
     try {
       const now = central();
-      const date = valid && requested < now ? requested : now;
+      const date = valid() && requested < now ? requested : now;
       const past = date !== now;
       const shift = n => iso(new Date(Date.parse(date) + n*86400000));
       el('day').textContent = format(date,{weekday:'long',month:'short',day:'numeric',year:'numeric'});
@@ -45,7 +55,22 @@
         nav.append(' · ');
         link(nav,shift(1) === now ? './' : '?date='+shift(1),shift(1) === now ? 'Today →' : 'Next →');
       }
-      el('heading').textContent = past ? 'Published that day' : 'Published today';
+      if (home) {
+        el('title').innerHTML = (past ? 'Earlier' : 'Today') + ' <em>on</em> Jayanth Katta';
+        el('day').dateTime = date;
+        el('share').href = '/today/' + (past ? '?date='+date : '');
+        for (const a of nav.children) {
+          const target = new URL(a.href).searchParams.get('date');
+          a.href = '/today/' + (target ? '?date='+target : '');
+          a.onclick = event => {
+            if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+            event.preventDefault();
+            if (busy) return;
+            requested = target;
+            refresh();
+          };
+        }
+      } else el('heading').textContent = past ? 'Published that day' : 'Published today';
       const [cards,cloud,ai] = await Promise.all([
         read('/blog/cards.json'), read('/intelligence/news.json','items'), read('/intelligence/ai.json','releases')
       ]);
@@ -91,10 +116,21 @@
       }
       group(cloud,'Cloud','d','t','u','/intelligence/whats-new/','cloud update');
       group(ai,'AI','date','title','url','/intelligence/ai/','AI release');
+      if (home) el('toggle').hidden = false;
       el('brief').textContent = summary.join(' · ')+'.';
     } finally { busy = false; }
   }
-  refresh();
-  document.addEventListener('visibilitychange', refresh);
-  setInterval(refresh, 300000);
+  function start() {
+    refresh();
+    document.addEventListener('visibilitychange', refresh);
+    setInterval(refresh, 300000);
+  }
+  if (home && 'IntersectionObserver' in window) {
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.isIntersecting)) return;
+      observer.disconnect();
+      start();
+    }, {rootMargin:'300px'});
+    observer.observe(home);
+  } else start();
 })();

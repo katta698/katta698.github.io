@@ -1086,7 +1086,6 @@
 
   var PAGES = [
     { href: '/',                          label: 'Portfolio' },
-    { href: '/today/',                    label: 'Today' },
     { href: '/blog/',                     label: 'Blog' },
     { href: '/data/',                     label: 'Data' },
     { href: '/observability/',            label: 'Observability' },
@@ -1140,7 +1139,7 @@
   function start() {
     var nav = document.querySelector('nav');
     if (!nav || nav.querySelector('.ck-btn')) return;
-    var here = current();
+    var here = location.pathname === '/today/' ? {href:'/today/', label:'Today'} : current();
 
     /* Say which page this is in the bar itself, not only inside the panel.
      *
