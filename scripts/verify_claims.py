@@ -364,7 +364,13 @@ def main():
             if not (f.startswith(spec["file_prefix"]) and f.endswith(".html")):
                 continue
             path = os.path.join(POSTS, f)
-            if spec.get("series_label"):
+            # Gated on the shared glob, not on series_label alone. The three
+            # lab series are the only ones that need separating this way;
+            # obs, obsarch and dataseries set a series_label without sharing
+            # 'week-*', so lab_series_for_slug returned None for them and
+            # every one of their posts was skipped -- silently, while this
+            # file ran as a blocking check in the publish workflow.
+            if spec["slug_glob"] == "week-*" and spec.get("series_label"):
                 slug = slug_of(path)
                 if not slug or lab_series_for_slug(slug) != key:
                     continue
