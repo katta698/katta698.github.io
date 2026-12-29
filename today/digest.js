@@ -81,6 +81,13 @@
       const [cards,cloud,ai] = fromLink === true && latest ? latest : await Promise.all([
         read('/blog/cards.json'), read('/intelligence/news.json','items'), read('/intelligence/ai.json','releases')
       ]);
+      // The portfolio's weekly count uses the same feed as the daily digest.
+      const weekly = home && document.getElementById('wnh-counts');
+      if (weekly && cloud) {
+        const cutoff = new Date(Date.now() - 7 * 86400000).toISOString().slice(0,10);
+        const count = cloud.filter(row => row.d >= cutoff && ['aws','azure','gcp'].includes(row.c)).length;
+        weekly.textContent = count ? '· ' + count + ' in the past 7 days.' : '';
+      }
       latest = cards && cloud && ai ? [cards,cloud,ai] : null;
       if (fromLink === true && home) {
         nav.firstElementChild.focus({preventScroll:true});
@@ -152,11 +159,27 @@
     setInterval(refresh, 300000);
   }
   if (home && 'IntersectionObserver' in window) {
-    const observer = new IntersectionObserver(entries => {
-      if (!entries.some(entry => entry.isIntersecting)) return;
+    // A visible digest starts immediately. Speculative work below the fold
+    // waits for the hero, unless the reader scrolls there first.
+    let started = false;
+    function begin() {
+      if (started) return;
+      started = true;
       observer.disconnect();
       start();
-    }, {rootMargin:'300px'});
+    }
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.isIntersecting)) return;
+      if (document.readyState === 'complete' ||
+          entries.some(entry => entry.isIntersecting && entry.boundingClientRect.top < innerHeight)) {
+        begin();
+      } else {
+        window.addEventListener('load', begin, {once:true});
+      }
+    }, {rootMargin:'300px', threshold:[0,0.1]});
     observer.observe(home);
+    // A deep link can skip Today and land directly on Writing.
+    const weekly = document.getElementById('wnh-counts');
+    if (weekly) observer.observe(weekly.parentElement);
   } else start();
 })();

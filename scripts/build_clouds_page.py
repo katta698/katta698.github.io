@@ -1481,7 +1481,7 @@ GLOBE_JS = r"""
     } else { overCount = 0; underCount = 0; }
   }
 
-  var spinX = 0, spinY = 0, sampleTime = 0, visible = true, raf = 0;
+  var spinX = 0, spinY = 0, sampleTime = 0, visible = !window.IntersectionObserver, raf = 0;
   function stopSpin() { spinX = spinY = sampleTime = 0; }
   function scheduleGlobe() {
     if (!raf && visible && !document.hidden) raf = requestAnimationFrame(frame);
@@ -1984,7 +1984,18 @@ GLOBE_JS = r"""
     ease={lam:r.lon,phi:r.lat,zoom:3.6};
     fly.value='';
   };
-  glInit();
+  // Prepare the GPU and earth texture just ahead of the viewport.
+  // The controls and the 2D fallback remain available immediately.
+  if (window.IntersectionObserver) {
+    var prepareEarth = new IntersectionObserver(function (entries) {
+      if (!entries.some(function (entry) { return entry.isIntersecting; })) return;
+      prepareEarth.disconnect();
+      glInit();
+    }, {rootMargin: '400px'});
+    prepareEarth.observe(cv);
+  } else {
+    glInit();
+  }
   repalette();
   resize();
   say(null);
