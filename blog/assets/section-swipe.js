@@ -7,22 +7,30 @@
     var start = null;
     var passive = { passive: true, capture: true };
     var mobile = matchMedia('(max-width: 900px), (any-pointer: coarse)');
-    // Only request neighboring HTML. Never start another page's scripts or media.
+    // Warm only adjacent documents and the shared Connect illustration.
     function warmNeighbors() {
       var network = navigator.connection;
       if (!mobile.matches || document.hidden || (network &&
-          (network.saveData || /2g/.test(network.effectiveType)))) return;
+          (network.saveData || /[23]g/.test(network.effectiveType)))) return;
       [links.next, links.previous].forEach(function (path) {
         if (!path) return;
         var hint = document.createElement('link');
         hint.rel = 'prefetch';
         hint.href = path;
         document.head.appendChild(hint);
+        if (path === '/connect/') {
+          var art = new Image();
+          art.fetchPriority = 'low';
+          art.src = '/connect/pine-study.webp';
+        }
       });
     }
-    if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', warmNeighbors, { once: true });
-    } else warmNeighbors();
+    function scheduleWarmup() {
+      if (window.requestIdleCallback) window.requestIdleCallback(warmNeighbors, {timeout: 2000});
+      else setTimeout(warmNeighbors, 250);
+    }
+    if (document.readyState === 'complete') scheduleWarmup();
+    else window.addEventListener('load', scheduleWarmup, {once: true});
 
     function blocked() {
       return !mobile.matches ||

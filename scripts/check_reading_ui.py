@@ -1,5 +1,6 @@
 """Exercise shared reading controls and compare rendered theme samples offline."""
 import sys
+from contextlib import nullcontext
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -130,10 +131,46 @@ def connect(page, base, zoom):
             assert len(clips)==10, len(clips)
 
 
+def loading(browser, base):
+    # Hold the walking script and prove the mural can finish independently.
+    page = browser.new_page(viewport=dict(width=390, height=844), has_touch=True,
+                            is_mobile=True, service_workers='block', ignore_https_errors=True)
+    page.set_default_timeout(12000)
+    seen, held = [], []
+    page.on('request', lambda req: seen.append(req.url.split('?')[0]))
+    page.route('**/wednesday/meet.js*', lambda route: held.append(route))
+    page.goto(base+'connect/', wait_until='commit')
+    page.wait_for_function("""document.querySelector('.mural-grain') &&
+        !document.documentElement.classList.contains('mural-loading')""")
+    assert held, 'expected the deferred walking script'
+    held[0].continue_()
+    page.wait_for_load_state()
+    for name in ('rear', 'robot'):
+        assert base+'wednesday/'+name+'.png' not in seen, name
+        assert base+'wednesday/'+name+'.webp' in seen, name
+    assert seen.count(base+'connect/pine-study.webp') == 1
+    page.close()
+
+    for saver in (False, True):
+        page = browser.new_page(viewport=dict(width=390, height=844), has_touch=True,
+                                is_mobile=True, service_workers='block', ignore_https_errors=True)
+        page.add_init_script("""Object.defineProperty(navigator,'connection',
+          {value:{effectiveType:'4g',saveData:%s}});
+          window.requestIdleCallback=fn=>setTimeout(fn,0);""" % str(saver).lower())
+        with page.expect_request(base+'connect/pine-study.webp') if not saver else nullcontext():
+            page.goto(base)
+        page.wait_for_timeout(250)
+        hints = page.locator('link[rel=prefetch][href="/connect/"]').count()
+        assert hints == int(not saver), (saver, hints)
+        page.close()
+
+
 def run(base):
     with sync_playwright() as p:
         for engine in (p.chromium, p.webkit):
             browser = engine.launch()
+            if engine == p.chromium:
+                loading(browser, base)
             for width, height in VIEWS:
                 print(engine.name, width, flush=True)
                 page = browser.new_page(viewport=dict(width=width,height=height),

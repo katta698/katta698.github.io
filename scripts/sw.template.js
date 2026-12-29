@@ -31,6 +31,30 @@ const JS_VERSION = '__JS_VERSION__';
 const CACHE = 'jk-site-' + VERSION;
 const OFFLINE_URL = '/offline.html';
 
+// Reuse stable artwork across stylesheet releases, rechecking daily.
+const VISUALS = 'jk-visuals-v1';
+function isVisual(path) {
+  return /^\/(blog\/assets\/(fonts|materials)|connect|wednesday)\/.*\.(woff2|webp|png)$/.test(path);
+}
+async function visual(request, store) {
+  const cache = await caches.open(VISUALS);
+  const hit = await cache.match(request);
+  if (hit && !['reload','no-cache'].includes(request.cache) &&
+      Date.now() - Date.parse(hit.headers.get('date')) < 86400000) return hit;
+  try {
+    const response = await fetch(request);
+    if (response.status === 200 && !/no-store/i.test(response.headers.get('cache-control') || '')) {
+      const write = cache.put(request, response.clone()).catch(() => {});
+      if (store) store(write);
+      else await write;
+    }
+    return response;
+  } catch (error) {
+    if (hit) return hit;
+    throw error;
+  }
+}
+
 const PRECACHE = [
   '/',
   '/blog/',
@@ -66,6 +90,7 @@ self.addEventListener('install', function (event) {
         // addAll is atomic: one 404 rejects the whole install. Precache is
         // best-effort so a renamed asset cannot wedge the worker.
         return Promise.all(PRECACHE.map(function (url) {
+          if (isVisual(url)) return visual(new Request(new URL(url, self.location.origin))).catch(() => null);
           return cache.add(url).catch(function () { return null; });
         }));
       })
@@ -241,6 +266,14 @@ self.addEventListener('fetch', function (event) {
     } else {
       event.respondWith(staleWhileRevalidate(request));
     }
+    return;
+  }
+  if (isVisual(url.pathname) && !url.search && !request.headers.has('range') && request.cache !== 'no-store') {
+    // Stream the response immediately while the worker finishes the cache write.
+    let write;
+    const result = visual(request, pending => { write = pending; });
+    event.waitUntil(result.then(() => write, () => {}));
+    event.respondWith(result);
     return;
   }
   if (isAsset(url.pathname)) {

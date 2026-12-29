@@ -1407,7 +1407,7 @@
     if (index < 0 || document.querySelector('script[src*="/section-swipe.js"]')) return;
     if (!('ontouchstart' in window || navigator.maxTouchPoints)) return;
     var swipe = document.createElement('script');
-    swipe.src = '/blog/assets/section-swipe.js';
+    swipe.src = '/blog/assets/section-swipe.js?v=7';
     swipe.dataset.previous = PAGES[(index + PAGES.length - 1) % PAGES.length].href;
     swipe.dataset.next = PAGES[(index + 1) % PAGES.length].href;
     document.head.appendChild(swipe);
