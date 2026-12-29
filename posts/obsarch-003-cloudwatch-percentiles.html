@@ -1,0 +1,308 @@
+---
+title: "Observability Architecture Series #3 — p99 is a property of how you publish, not of your traffic, and the aggregation CloudWatch recommends throws it away"
+date: '2026-12-29T18:00:00'
+slug: observability-architecture-cloudwatch-percentiles-raw-datapoints
+labels: ["Observability Architecture Series", "AWS"]
+verified: '2026-12-29'
+verified_claims:
+  - claim: "Percentile (p) indicates the relative standing of a value in a dataset. For example, p95 is the 95th percentile and means that 95 percent of the data within the period is lower than this value and 5 percent of the data is higher than this value."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Statistics-definitions.html
+  - claim: "CloudWatch needs raw data points to calculate the following statistics: Percentiles, Trimmed mean, Interquartile mean, Winsorized mean, Trimmed sum, Trimmed count, Percentile rank."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Statistics-definitions.html
+  - claim: "If you publish data for a custom statistics using a statistic set instead of raw data, you can retrieve these types of statistics for this data only if one of the following conditions is true: The SampleCount value of the statistic set is 1 and Min, Max, and Sum are all equal. The Min and Max are equal, and Sum is equal to Min multiplied by SampleCount."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Statistics-definitions.html
+  - claim: "For large datasets, you can insert a pre-aggregated dataset called a statistic set. With statistic sets, you give CloudWatch the Min, Max, Sum, and SampleCount for a number of data points."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html
+  - claim: "It doesn't make sense to publish data with every web page hit. Consider collecting the latency of all hits to that web page, aggregate them once a minute, and send that statistic set to CloudWatch."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html
+  - claim: "You can specify the percentile with up to ten decimal places (for example, p95.0123456789)."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html
+  - claim: "Additionally, these type of statistics are not available for metrics when any of the metric values are negative numbers."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Statistics-definitions.html
+  - claim: "Both p99 and tm99 ignore the 1% of the data points with the highest values, which are considered outliers. After that, p99 is the maximum value of the remaining 99%, while tm99 is the average of the remaining 99%."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Statistics-definitions.html
+  - claim: "We recommend that you use trimmed mean for monitoring latency."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Statistics-definitions.html
+  - claim: "Trimmed count (TC) is the number of data points in the chosen range for a trimmed mean statistic. Trimmed count can return a decimal value instead of an integer. This is because it is an interpolated, approximate value and can give fractional results."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Statistics-definitions.html
+  - claim: "Interquartile mean (IQM) is the trimmed mean of the interquartile range, or the middle 50% of values. It is equivalent to TM(25%:75%)."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Statistics-definitions.html
+  - claim: "Trimmed mean, Trimmed Count, Trimmed Sum, and Winsorized Mean can all be abbreviated using uppercase letters when specifying a range, such as TM(5%:95%), TM(100:200), or TM(:95%). They can only be abbreviated using lowercase letters when you specifying only one number, such as tm99."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Statistics-definitions.html
+  - claim: "Every PutMetricData call for a custom metric is charged, so calling PutMetricData more often on a high-resolution metric can lead to higher charges."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html
+problem: "A percentile cannot be computed from a summary. CloudWatch says so explicitly: it needs raw data points for percentiles, trimmed mean, interquartile mean, winsorized mean, trimmed sum, trimmed count and percentile rank. The same documentation then recommends, for exactly the high-volume latency metrics people want percentiles on, that you pre-aggregate into a statistic set and publish that instead. Both pieces of advice are correct and they cannot both be followed. The two documented escape conditions do not rescue it either: worked through, each one describes a set containing a single distinct value, which is a set with no distribution left to take a percentile of."
+builds: "A reading of CloudWatch's statistics documentation on what a percentile requires: which statistics need raw data points, what a statistic set actually contains, what the two escape conditions reduce to arithmetically, how p99 and tm99 answer different questions, and the conditions under which the whole family silently becomes unavailable."
+---
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+
+    <p>
+      Day 1 asked how long a metric lasts. Day 2 asked how many you accidentally created. This one asks
+      whether the number on your latency dashboard is the number you think it is.
+    </p>
+
+    <p>
+      <em>&ldquo;Percentile (p) indicates the relative standing of a value in a dataset. For example, p95 is
+      the 95th percentile and means that 95 percent of the data within the period is lower than this value
+      and 5 percent of the data is higher than this value.&rdquo;</em> That definition has a requirement
+      hidden in it: to know where a value stands among the others, you must still have the others.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>The aggregation CloudWatch recommends is the one that destroys percentiles</strong></div>
+      <div class="challenge-body">
+        <p>
+          The requirement is stated plainly:
+          <em>&ldquo;CloudWatch needs raw data points to calculate the following statistics: Percentiles,
+          Trimmed mean, Interquartile mean, Winsorized mean, Trimmed sum, Trimmed count, Percentile
+          rank.&rdquo;</em> Seven statistics, all gone the moment the raw values are not there.
+        </p>
+        <p>
+          Now read what the documentation recommends for high-volume latency, on the subject of statistic
+          sets: <em>&ldquo;For large datasets, you can insert a pre-aggregated dataset called a statistic
+          set. With statistic sets, you give CloudWatch the Min, Max, Sum, and SampleCount for a number of
+          data points.&rdquo;</em> And the worked example is latency specifically:
+          <em>&ldquo;It doesn't make sense to publish data with every web page hit. Consider collecting the
+          latency of all hits to that web page, aggregate them once a minute, and send that statistic set to
+          CloudWatch.&rdquo;</em>
+        </p>
+        <p>
+          Both statements are accurate. Taken together they say: for the metric you most want a percentile
+          on, publish it in the form that cannot produce one. Nothing warns you — the metric appears, the
+          graph draws, and the percentile statistic simply returns nothing.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>The two escape conditions describe a set with no distribution in it</strong></div>
+      <div class="challenge-body">
+        <p>
+          There is an exemption, and it looks like a reprieve until you work it through:
+          <em>&ldquo;If you publish data for a custom statistics using a statistic set instead of raw data,
+          you can retrieve these types of statistics for this data only if one of the following conditions
+          is true: The SampleCount value of the statistic set is 1 and Min, Max, and Sum are all equal. The
+          Min and Max are equal, and Sum is equal to Min multiplied by SampleCount.&rdquo;</em>
+        </p>
+        <p>
+          Take the first. If <code>SampleCount</code> is 1 then the set holds one value <em>v</em>, so
+          <code>Min</code>, <code>Max</code> and <code>Sum</code> are all <em>v</em> and the equality is
+          automatic. The condition is not a constraint; it is a description. It says <strong>the set
+          contains one datapoint</strong>.
+        </p>
+        <p>
+          Take the second. If <code>Min</code> equals <code>Max</code> then every value in the set is that
+          same number, so <code>Sum</code> is necessarily <code>Min &times; SampleCount</code> and again the
+          second half is automatic. It says <strong>every value in the set is identical</strong>.
+        </p>
+        <p>
+          So a statistic set qualifies for a percentile exactly when it has no distribution left to take a
+          percentile of. That is not a loophole, it is the rule restated: the arithmetic is mine, the two
+          conditions are AWS's, and they agree.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>One negative value removes the whole family, silently</strong></div>
+      <div class="challenge-body">
+        <p>
+          <em>&ldquo;Additionally, these type of statistics are not available for metrics when any of the
+          metric values are negative numbers.&rdquo;</em> Not the negative datapoints — the metric. One
+          value below zero and percentiles, trimmed mean, percentile rank and the rest stop being available
+          for that metric.
+        </p>
+        <p>
+          Latency is never negative, so this reads as irrelevant until you remember what else gets
+          percentiles: clock drift, queue depth deltas, temperature, a difference between two readings, a
+          balance. Any metric that is a <em>delta</em> can go negative on one datapoint and take the
+          statistic with it.
+        </p>
+        <p>
+          Against that, note the precision the same documentation offers:
+          <em>&ldquo;You can specify the percentile with up to ten decimal places (for example,
+          p95.0123456789).&rdquo;</em> Ten decimal places of selectivity, and a single negative value that
+          turns the whole family off.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <p>
+      Two ways to publish one latency metric, and what survives each.
+    </p>
+
+    <!-- obsarch03-percentiles -->
+    <img src="/blog/assets/diagrams/obsarch03-percentiles.svg" alt="Diagram: one latency metric published to CloudWatch two ways. Raw datapoints keep p99, tm99, interquartile mean, percentile rank and trimmed count available. A statistic set of minimum, maximum, sum and sample count keeps only average, minimum, maximum and sum, and percentiles are refused unless the set holds a single distinct value." style="width:100%;max-width:1020px">
+    <!-- obsarch03-percentiles -->
+    <p class="obs-diagcap">The choice is made in the publishing code, usually once, usually by someone who is not the person who will later ask for p99.</p>
+
+    <h3>p99 and tm99 answer different questions</h3>
+
+    <p>
+      CloudWatch offers a statistic family most people never look past the first member of, and it is
+      explicit about how two of them differ:
+      <em>&ldquo;Both p99 and tm99 ignore the 1% of the data points with the highest values, which are
+      considered outliers. After that, p99 is the maximum value of the remaining 99%, while tm99 is the
+      average of the remaining 99%.&rdquo;</em>
+    </p>
+
+    <p>
+      Put operationally, which the documentation also does: p99 is the worst experience among the
+      non-outliers, tm99 is the typical one. They are not interchangeable and neither is wrong. What is
+      notable is which one AWS actually recommends for the job everyone uses p99 for:
+      <em>&ldquo;We recommend that you use trimmed mean for monitoring latency.&rdquo;</em>
+    </p>
+
+    <h3>The rest of the family</h3>
+
+    <pre><code>p99          the maximum of the lowest 99% of values
+tm99         the mean of the lowest 99%        TM(:99%)
+TM(10%:99%)  the mean, discarding cache hits and outliers at both ends
+IQM          the mean of the middle 50%        TM(25%:75%)
+WM(10%:90%)  like TM, but outliers are clamped to the boundary, not dropped
+PR(:300)     the percentage of values at or below 300
+TC(80:500)   how many values fell in that range
+TS(80%:)     the sum of the values in the top 20%</code></pre>
+
+    <p>
+      Two syntax rules are easy to get wrong, and they are not symmetric:
+      <em>&ldquo;Trimmed mean, Trimmed Count, Trimmed Sum, and Winsorized Mean can all be abbreviated using
+      uppercase letters when specifying a range, such as TM(5%:95%), TM(100:200), or TM(:95%). They can only
+      be abbreviated using lowercase letters when you specifying only one number, such as tm99.&rdquo;</em>
+      Uppercase for a range, lowercase for a single number.
+    </p>
+
+    <h3>Trimmed count is the one to watch, and it is not an integer</h3>
+
+    <p>
+      A trimmed mean over too few samples is a number with no standing behind it, which is why the
+      documentation pairs the two. The count itself carries a warning worth reading twice:
+      <em>&ldquo;Trimmed count can return a decimal value instead of an integer. This is because it is an
+      interpolated, approximate value and can give fractional results.&rdquo;</em>
+    </p>
+
+    <p>
+      A count of 7.4 is not a bug and it is not a rounding display. It is the statistic telling you it
+      interpolated at the boundary. If you alarm on a trimmed count expecting whole numbers, write the
+      comparison accordingly.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why It Has To Work This Way</h2>
+
+    <h3>A percentile is not an aggregate, and that is a mathematical fact rather than a product decision</h3>
+
+    <p>
+      Sum, count, minimum and maximum are all <em>associative</em>: you can compute them over chunks and
+      combine the chunks without loss. A percentile is not. Knowing the 99th percentile of each of sixty
+      one-second buckets tells you nothing exact about the 99th percentile of the minute, because the
+      value's standing depends on the values it is being ranked against. No amount of engineering makes a
+      summary sufficient. CloudWatch's requirement is not a limitation it chose; it is the only honest
+      answer available.
+    </p>
+
+    <h3>The statistic-set advice is right about the thing it is about</h3>
+
+    <p>
+      Publishing one <code>PutMetricData</code> call per web request is genuinely a bad idea, and the
+      pricing page agrees: <em>&ldquo;every PutMetricData call for a custom metric is charged.&rdquo;</em>
+      So the advice is sound in isolation, and so is the percentile requirement. They sit in different
+      sections of the documentation, written for different readers, and neither points at the other. The
+      conflict is real and nobody is wrong — which is exactly the kind of gap that survives review.
+    </p>
+
+    <h3>Trimmed mean is recommended because it degrades better</h3>
+
+    <p>
+      p99 is a single order statistic: it <em>is</em> one observation, chosen by rank. One freak value that
+      survives the trim moves it entirely. tm99 averages the 99% that remain, so the same freak value is
+      divided by the sample count. On a noisy signal watched by an alarm, that difference is the difference
+      between paging on a trend and paging on a datapoint.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+
+    <h3>Decide this in the publisher, because nothing downstream can undo it</h3>
+
+    <ul>
+      <li>
+        <strong>If you want percentiles, publish raw datapoints and budget for it.</strong> That is a
+        volume decision with a bill attached — see Day 2 on what dimension combinations cost — and it has to
+        be made before the data exists, because a statistic set cannot be un-summarised later.
+      </li>
+      <li>
+        <strong>Check what your agent or SDK already does.</strong> A library that batches "for efficiency"
+        may be emitting statistic sets on your behalf. The symptom is not an error; it is a percentile
+        statistic that returns nothing on a metric that otherwise looks healthy.
+      </li>
+      <li>
+        <strong>For latency, start at <code>tm99</code> rather than <code>p99</code>.</strong> It is what
+        AWS recommends, and it answers the question most latency dashboards are actually asked — what is a
+        typical bad request, not what is the worst non-outlier.
+      </li>
+      <li>
+        <strong>Put a trimmed count next to every trimmed mean.</strong> Expect fractional values and write
+        the comparison to tolerate them.
+      </li>
+      <li>
+        <strong>Never put a percentile on a metric that can go negative.</strong> It will work until the
+        first negative datapoint and then stop, for the metric rather than for the period.
+      </li>
+    </ul>
+
+    <h3>What this does not cover</h3>
+
+    <p>
+      <strong>Nothing here is measured.</strong> Every figure and every rule is quoted from CloudWatch's
+      current documentation, dated at the top of this page; no metric was published to confirm the
+      behaviour. The one piece of reasoning that is mine rather than AWS's is the reduction of the two
+      escape conditions in challenge 2, and it is arithmetic on their stated conditions, not an experiment.
+      <strong>Percentile accuracy is also out of scope</strong> — how CloudWatch computes a percentile over
+      large datasets, and what error that carries, is not something the documentation quantifies and not
+      something this post asserts.
+    </p>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+
+    <p>
+      The number on the dashboard is downstream of a decision made in the publishing code, usually once,
+      usually early, and usually by someone who was optimising API calls rather than thinking about
+      statistics. <strong>p99 is a property of how you publish, not of your traffic.</strong>
+    </p>
+
+    <p>
+      The test is quick and worth running on any latency metric you rely on: ask for the percentile. If it
+      returns nothing, your telemetry has been summarising the distribution away, and no dashboard, alarm or
+      agent built on top of it was ever going to tell you.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Alarm evaluation — M out of N, what CloudWatch does with a missing datapoint under each of the four treatments, and the configurations that produce an alarm which cannot fire.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official References</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Statistics-definitions.html" target="_blank" rel="noopener">CloudWatch statistics definitions</a> &#8212; the definitions of percentile, trimmed mean, interquartile mean, winsorized mean, trimmed sum, trimmed count and percentile rank; the uppercase and lowercase syntax rules; the seven statistics that need raw data points and the two escape conditions; that trimmed count is interpolated and may be fractional; the p99 against tm99 comparison and the recommendation to use trimmed mean for latency; and that the family is unavailable on metrics carrying negative values</li>
+      <li><a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html" target="_blank" rel="noopener">Amazon CloudWatch concepts</a> &#8212; what a statistic set contains, the recommendation to pre-aggregate high-volume latency into one, the ten-decimal-place percentile precision, and that every <code>PutMetricData</code> call for a custom metric is charged</li>
+      <li><a href="/blog/observability-architecture-metric-cardinality-three-clouds/">Observability Architecture Series #2</a> &#8212; what publishing raw costs you, if the answer to this post is to stop summarising</li>
+      <li><a href="/blog/observability-architecture-metric-retention-three-clouds/">Observability Architecture Series #1</a> &#8212; how long the datapoints survive once published, and at what resolution</li>
+    </ul>
+  </div>
+
+</div>
