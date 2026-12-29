@@ -209,7 +209,7 @@ SERIES = {
         'headings': [
             ('Business Challenge',  r'^Business Challenge$'),
             ('Architecture',        r'^Architecture$'),
-            ('Why ...',             r'^Why'),
+            ('Why ...',             r'^Why\b'),
             ('... Decisions',       r'Decisions$'),
             ('Closing Thought',     r'^Closing Thought$'),
             ('Official References', r'^Official References$'),
@@ -975,8 +975,12 @@ def check_svg(slug, src):
     except Exception as exc:
         err(slug, '%s is not valid XML: %s' % (src, exc))
 
-    # Responsive sizing rule from CLAUDE.md.
-    head = raw[:400]
+    # Responsive sizing rule from CLAUDE.md. Read the root element, not a
+    # fixed number of bytes: a descriptive aria-label pushed style= past the
+    # old 400-byte window, so every diagram carrying one warned anyway. The
+    # root is also the only place the attribute does anything, because
+    # sync_blog strips inline styles from the <img> that embeds the file.
+    head = raw[:raw.index('>') + 1] if '>' in raw else raw
     if 'width:100%' not in head.replace(' ', ''):
         warn(slug, '%s should use style="width:100%%;max-width:Npx"' % src)
 
