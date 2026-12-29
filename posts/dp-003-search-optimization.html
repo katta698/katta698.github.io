@@ -1,0 +1,154 @@
+---
+title: "Data Series #3 — Search optimization claims up to 95% lower latency, and the four conditions attached to it decide whether you ever see it"
+date: '2026-12-29T16:30:00'
+labels:
+- Databases & Ops
+- Data Series
+- Databricks
+- Delta Lake
+slug: dataplatform-architecture-search-optimization
+verified: '2026-12-29'
+verified_claims:
+  - claim: "Search optimization speeds up selective word and substring lookups in text columns of managed Delta Lake and Iceberg tables by letting Databricks skip files that can't contain matching rows, reducing the amount of data scanned."
+    source: https://docs.databricks.com/aws/en/optimizations/search-optimization
+  - claim: "It is enabled per column with ALTER TABLE table_name ALTER COLUMN column_name ENABLE SEARCH OPTIMIZATION [ SUBSTRING | WORD ]."
+    source: https://docs.databricks.com/aws/en/optimizations/search-optimization
+  - claim: "SUBSTRING is the default mode and accelerates substring matching with search_substring, contains, startswith, endswith, LIKE, and ILIKE, for literal substrings of at least 5 characters, anywhere in a value."
+    source: https://docs.databricks.com/aws/en/optimizations/search-optimization
+  - claim: "WORD mode accelerates whole-word matching with search_word, for whole words and phrases, split at Unicode word boundaries, and words need at least 3 characters."
+    source: https://docs.databricks.com/aws/en/optimizations/search-optimization
+  - claim: "Search optimization requires Databricks Runtime 19 and above."
+    source: https://docs.databricks.com/aws/en/optimizations/search-optimization
+  - claim: "Search optimization doesn't support tables with row filters or column masks. Queries aren't accelerated in these cases: the query reads a table that was shared with you through OpenSharing; the query uses time travel; the query reads the table's change data feed, or reads the table as a streaming source."
+    source: https://docs.databricks.com/aws/en/optimizations/search-optimization
+  - claim: "The table is partitioned, uses liquid clustering with clustering columns, or uses automatic liquid clustering (CLUSTER BY AUTO). If the table isn't partitioned or clustered by a DATE, TIMESTAMP, or TIMESTAMP_NTZ column, the table contains 1 TB of data or less."
+    source: https://docs.databricks.com/aws/en/optimizations/search-optimization
+  - claim: "An optimized column cannot be renamed or have its data type changed without disabling search optimization first."
+    source: https://docs.databricks.com/aws/en/optimizations/search-optimization
+  - claim: "Databricks states the performance benefit as: for example, on 1 TB+ datasets, queries can run over 20x faster or up to 95% lower latency."
+    source: https://www.databricks.com/blog/accelerating-full-text-search-lakehouse-search-optimization
+  - claim: "Predictive Optimization keeps Search Optimization up to date as rows are added and deleted."
+    source: https://www.databricks.com/blog/accelerating-full-text-search-lakehouse-search-optimization
+---
+
+<div class="section">
+<h2>Business Challenge</h2>
+
+<p>Someone in support needs to find the eleven log lines containing a correlation ID, in a table holding nine billion of them.</p>
+
+<p>This query is the reason half the Elasticsearch clusters in the world exist. The lakehouse holds the data, the lakehouse is where the data already is, and the lakehouse is terrible at this one thing — because a <code>LIKE '%...%'</code> over a text column defeats every statistic a columnar format collects. Min/max per file tells you nothing about whether a substring appears inside a value. So the engine opens every file.</p>
+
+<p>The usual answer is to move the data: ship logs to a search engine, accept a second copy, a second access model and a second bill, and spend the next two years explaining why the two systems disagree.</p>
+
+<p>Databricks' answer, generally available since 17 December 2026, is to make the skip work. The documentation describes search optimization as speeding up <strong>"selective word and substring lookups in text columns of managed Delta Lake and Iceberg tables"</strong> by letting the engine <strong>"skip files that can't contain matching rows, reducing the amount of data scanned."</strong></p>
+
+<p>The headline is striking, and Databricks states it with its own hedges intact: <strong>"for example, on 1 TB+ datasets, queries can run over 20x faster or up to 95% lower latency."</strong> Note what that sentence actually promises — "for example," "1 TB+," "up to." Three qualifiers in fourteen words. They are all load-bearing, and the rest of this post is about the conditions they point at.</p>
+</div>
+
+<div class="section">
+<h2>Architecture</h2>
+
+<img src="/blog/assets/diagrams/dp003-search-optimization.svg" alt="Diagram: without search optimization a text predicate opens every file in the table; with it, files that cannot contain a match are skipped and only two are read. Below, the two modes — SUBSTRING, the default, covering LIKE, ILIKE, contains, startswith, endswith and search_substring for literal substrings of at least five characters, and WORD, covering search_word for whole words of at least three characters — and the conditions under which neither applies." style="width:100%;max-width:1040px">
+
+<p class="obs-diagcap">The mechanism is file skipping, not an inverted index you query differently. Existing predicates get faster without being rewritten.</p>
+
+<h3>How it is turned on</h3>
+
+<p>One statement, per column:</p>
+
+<pre><code class="language-sql">ALTER TABLE table_name ALTER COLUMN column_name
+  ENABLE SEARCH OPTIMIZATION [ SUBSTRING | WORD ]</code></pre>
+
+<p>Maintenance is not yours. Databricks states that <strong>"Predictive Optimization keeps Search Optimization up to date as rows are added and deleted."</strong> That is consistent with how compaction already works on managed tables, and it carries the same implication: the work happens on a schedule you do not set.</p>
+
+<h3>The two modes are not interchangeable</h3>
+
+<p><strong>SUBSTRING</strong> is the default. It accelerates "substring matching with <code>search_substring</code>, <code>contains</code>, <code>startswith</code>, <code>endswith</code>, <code>LIKE</code>, and <code>ILIKE</code>," and it works on "literal substrings of at least 5 characters, anywhere in a value."</p>
+
+<p><strong>WORD</strong> accelerates "whole-word matching with <code>search_word</code>," operating on "whole words and phrases, split at Unicode word boundaries," where "words need at least 3 characters."</p>
+
+<p>The minimum lengths are the first condition that bites. A four-character substring search gets nothing from SUBSTRING mode. A two-letter word gets nothing from WORD mode. Neither fails — they just run as they always did, which is the most expensive way for an optimisation to not work, because nothing tells you.</p>
+
+<h3>The four conditions</h3>
+
+<p>The documentation is unusually direct about where this does not apply, and the list is worth reading before the benchmark rather than after.</p>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Condition</th><th>Consequence</th></tr></thead>
+<tbody>
+<tr><td>Requires Databricks Runtime 19 and above</td><td>A version floor, not a flag. Older warehouses simply do not have it</td></tr>
+<tr><td>Not supported on tables with row filters or column masks</td><td>Rules out many governed tables — exactly the ones holding sensitive text</td></tr>
+<tr><td>Not accelerated for time travel, OpenSharing reads, change data feed, or reading the table as a streaming source</td><td>The historical, shared and streaming read paths stay at full scan</td></tr>
+<tr><td>Partitioned, liquid-clustered, or <code>CLUSTER BY AUTO</code> — and above 1 TB the partitioning or clustering column must be <code>DATE</code>, <code>TIMESTAMP</code> or <code>TIMESTAMP_NTZ</code></td><td>The headline example is "1 TB+", which is exactly where the temporal-column requirement starts to bite</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>There is also a schema-evolution cost: an optimized column "cannot be renamed or have its data type changed without disabling search optimization first." Minor until it appears in a migration that assumed a rename was free.</p>
+</div>
+
+<div class="section">
+<h2>Why This Matters</h2>
+
+<p>Read the headline claim and the size condition next to each other, because they interact in a way the blog post does not spell out.</p>
+
+<p>The performance example is given "on 1 TB+ datasets." The documented condition is narrower than "be clustered": the table must be partitioned, liquid-clustered with clustering columns, or use <code>CLUSTER BY AUTO</code> — and "if the table isn't partitioned or clustered by a <code>DATE</code>, <code>TIMESTAMP</code>, or <code>TIMESTAMP_NTZ</code> column, the table contains 1 TB of data or less."</p>
+
+<p>Read that twice, because it is easy to misread as a general clustering requirement. It is not. A 2 TB table liquid-clustered on <code>customer_id</code> is clustered, and still over the limit — the cap lifts only for a <em>temporal</em> partitioning or clustering column. So the regime where the dramatic number is quoted is also the regime that demands a specific physical design, not merely a tidy one.</p>
+
+<p>That is not a contradiction and it is not a trick. It is the ordinary shape of layout-dependent optimisations: they amplify good physical design rather than substituting for it. But it does mean the honest version of the pitch is narrower than the number suggests. <em>If</em> your table is large, <em>and</em> clustered or partitioned, <em>and</em> free of row filters and column masks, <em>and</em> your predicates clear the character minimums, <em>and</em> they are genuinely selective — then file skipping can remove most of the scan.</p>
+
+<p>The selectivity point is the one most likely to be missed. Databricks notes the speedup depends on how selective the query is: the fewer rows match, the more files can be skipped. A substring that appears in a third of rows cannot skip much, because most files contain it. This optimisation is for needles, not for themes.</p>
+
+<p>Set against the alternative, though, the comparison is favourable in a way that has nothing to do with the percentage. Standing up a separate search cluster means a second copy, a second security model, a second failure domain and an ongoing synchronisation problem. One <code>ALTER TABLE</code> on the table you already govern has no copy, inherits the existing permissions, and cannot drift from its source — because it <em>is</em> its source. Even a modest speedup wins that comparison on operational grounds.</p>
+
+<p><strong>Nothing here is measured.</strong> Every figure in this post is Databricks' own, quoted with its hedges. Free Edition's single 2X-Small warehouse cannot host a 1 TB table, so the headline regime is not testable on the free tier — which is worth saying plainly rather than implying a verification that has not happened.</p>
+</div>
+
+<div class="section">
+<h2>Design Decisions</h2>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Decision</th><th>Choose this when</th><th>What it costs</th></tr></thead>
+<tbody>
+<tr><td><strong>Search optimization on the lakehouse table</strong></td><td>Text lookups are selective, the table is clustered or partitioned, and no row filter or column mask applies</td><td>A version floor at DBR 19, a schema-change constraint, and maintenance on Databricks' schedule</td></tr>
+<tr><td><strong>WORD mode rather than the default</strong></td><td>Users search whole terms — identifiers, error codes, names</td><td>Loses mid-value substring matching. Words must be at least 3 characters</td></tr>
+<tr><td><strong>A separate search engine</strong></td><td>You need ranking, fuzzy matching, analyzers or sub-second interactive search</td><td>A second copy, a second access model, and a synchronisation problem that never ends</td></tr>
+<tr><td><strong>Do nothing</strong></td><td>The predicate is not selective, or the table is small enough that a scan is cheap</td><td>Nothing. A full scan of a small table is the correct answer and needs no feature</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>Three rules that follow</h3>
+
+<p><strong>Check the four conditions before measuring anything.</strong> Row filters and column masks are a hard exclusion, and they are common on precisely the tables that hold searchable text. Confirm eligibility first; a benchmark that silently measures the unoptimised path is worse than no benchmark.</p>
+
+<p><strong>Measure your own selectivity, not the published ratio.</strong> "Over 20x faster" was measured on someone else's data with someone else's predicates. The number that predicts your result is what fraction of files can be skipped, and only your data answers that.</p>
+
+<p><strong>Fix the layout first, and check which column.</strong> Above 1 TB the condition is not just "clustered" but clustered or partitioned on a <code>DATE</code>, <code>TIMESTAMP</code> or <code>TIMESTAMP_NTZ</code> column. A table clustered on an identifier passes every other check and still fails this one. Search optimization amplifies a particular layout; it does not replace layout work.</p>
+</div>
+
+<div class="section">
+<h2>Closing Thought</h2>
+
+<p>The most useful thing in this release is not the percentage. It is that Databricks published the conditions in the same place as the capability.</p>
+
+<p>"Up to 95%" is a marketing number and reads like one. "Not supported on tables with row filters or column masks" is an engineering number, and it is the one that determines whether you will ever see the first. A vendor that documents the second clearly has given you enough to make a decision; the rest is arithmetic on your own tables.</p>
+
+<p>The durable skill here is older than the feature. An index — and this is an index, however it is packaged — helps in proportion to how much it lets you not read. Everything else is a condition on whether the skip is possible at all. That was true of B-trees in 1979 and it is true of file skipping on object storage now. Learn to read for the conditions, and the headline stops mattering very much.</p>
+</div>
+
+<div class="section">
+<h2>Official Data Platform Reference</h2>
+
+<ul>
+<li><a href="https://docs.databricks.com/aws/en/optimizations/search-optimization">Search optimization for Unity Catalog managed tables</a> — syntax, both modes, the character minimums, the runtime floor and every documented limitation</li>
+<li><a href="https://www.databricks.com/blog/accelerating-full-text-search-lakehouse-search-optimization">Accelerating full-text search in the lakehouse</a> — the GA announcement and the performance example, with its original hedges</li>
+<li><a href="https://docs.databricks.com/aws/en/optimizations/predictive-optimization">Predictive optimization</a> — what keeps the structure current, on its own schedule</li>
+<li><a href="https://docs.databricks.com/aws/en/delta/clustering">Liquid clustering</a> — the layout prerequisite, and why the clustering column's type matters above 1 TB</li>
+</ul>
+
+<p>Measured lab work on what a query actually reads: <a href="/blog/data-02-deletion-vector-read-cost/">what deletion vectors cost a reader</a>.</p>
+</div>
