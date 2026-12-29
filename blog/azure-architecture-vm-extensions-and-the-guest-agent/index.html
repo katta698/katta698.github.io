@@ -1,0 +1,699 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Azure Architecture Series #138 — VM Extensions and the Guest Agent | Jayanth Katta Blog</title>
+<meta name="description" content="Backup, monitoring, antimalware and disk encryption all arrive as extensions, and every one of them runs inside a process you can switch off at deploy time. The agent is the single dependency underneath half the Azure features this series has recommended."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="VM Extensions and the Guest Agent"/>
+<meta property="og:description" content="Backup, monitoring, antimalware and disk encryption all arrive as extensions, and every one of them runs inside a process you can switch off at deploy time. The agent is the single dependency underneath half the Azure features this series has recommended."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/azure-architecture-vm-extensions-and-the-guest-agent/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="VM Extensions and the Guest Agent"/>
+<meta name="twitter:description" content="Backup, monitoring, antimalware and disk encryption all arrive as extensions, and every one of them runs inside a process you can switch off at deploy time. The agent is the single dependency underneath half the Azure features this series has recommended."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/azure-architecture-vm-extensions-and-the-guest-agent/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/brand-mark-96.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=b6826ef1"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=ef5edb4c" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=ef5edb4c">
+<script src="/blog/assets/site-footer.js?v=ef5edb4c" data-site-footer defer></script>
+<script type="application/ld+json" id="blog-schema">{"@context":"https://schema.org","@graph":[{"@type":"BlogPosting","headline":"Azure Architecture Series #138 — VM Extensions and the Guest Agent","url":"https://jayanthkatta.com/blog/azure-architecture-vm-extensions-and-the-guest-agent/","mainEntityOfPage":"https://jayanthkatta.com/blog/azure-architecture-vm-extensions-and-the-guest-agent/","datePublished":"2026-12-29","author":{"@type":"Person","name":"Jayanth Katta","url":"https://jayanthkatta.com/"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://jayanthkatta.com/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://jayanthkatta.com/blog/"},{"@type":"ListItem","position":3,"name":"Azure Architecture Series #138 — VM Extensions and the Guest Agent","item":"https://jayanthkatta.com/blog/azure-architecture-vm-extensions-and-the-guest-agent/"}]}]}</script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>Azure Architecture Series #138 — VM Extensions and the Guest Agent…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">Azure</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">Azure Architecture Series</span></div>
+      <h1>Azure Architecture Series #138 — VM Extensions and the Guest Agent</h1>
+      <p class="post-description"></p>
+      <div class="post-info">
+        <span>Dec 29, 2026</span>
+        <span class="post-info-dot"></span>
+        <span>29 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 29 December 2026.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="azure-architecture-vm-extensions-and-the-guest-agent" data-topics="Azure,Architecture,Azure Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official Azure Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>#137 mentioned, almost in passing, that Azure Backup installs an extension on first backup. That detail is the whole subject of this post, because it is not specific to backup. It is how most of Azure reaches inside a VM at all.</p>
+    <p>An extension is a small, platform-managed payload: "extensions are small applications that provide post-deployment configuration and automation on Azure virtual machines (VMs)," where "publishers take an application, wrap it into an extension, and simplify the installation." The appeal is that the whole lifecycle sits outside the machine &mdash; "you don't need to connect to a VM directly to install or delete an extension. The Azure extension lifecycle is managed outside of the VM and integrated into the Azure platform."</p>
+    <p>But something has to be inside the machine to receive them, and the documentation is blunt about what happens without it:</p>
+    <div class="callout red">
+      <p>"The Azure Windows VM Agent has a primary role in enabling and executing Azure virtual machine extensions&hellip; <strong>Without the Azure Windows VM Agent, you can't run VM extensions.</strong>"</p>
+      <p>And the consequence, named by product: "If you don't have the agents installed, <strong>you can't use some Azure services, such as Azure Backup or Azure Security.</strong> These services require an extension to be installed."</p>
+    </div>
+    <p>So the chain runs: Azure feature &rarr; extension &rarr; guest agent &rarr; the agent's outbound reach. Four links, of which most architecture diagrams show one. And the awkward part is that the agent is optional at deploy time, the VM boots fine without it, and nothing complains until the day you need one of those features.</p>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <figure class="screenshot">
+      <img src="/blog/assets/diagrams/az-138-vm-extensions-and-the-guest-agent.svg" alt="Diagram: VM extensions and the guest agent in four bands. The first band traces the dependency nobody draws: Azure feature to VM extension to guest agent to outbound reach to IP 168.63.129.16, where breaking the last link stops the first. Post 137's backup depends on the VMSnapshot and VMSnapshotLinux extensions, so no agent means no application-consistent backup. Post 136's Azure Disk Encryption ran its in-guest half as an extension too. The documentation states plainly that without the agents you cannot use some Azure services such as Azure Backup or Azure Security. The band notes the lifecycle sits outside the box, because you do not need to connect to a VM directly to install or delete an extension. The second band compares the two halves of the agent across Windows and Linux, and notes only one is mandatory. The provisioning half is the Provisioning Agent on Windows and waagent or cloud-init on Linux. The extension half is the Guest Agent, WinGA, on Windows and waagent on Linux. To check it you look for WindowsAzureGuestAgent.exe on Windows and /var/log/waagent.log on Linux. To configure it you use provisionVmAgent in the template on Windows and /etc/waagent.conf on Linux. The band highlights that to boot a VM you must have the Provisioning Agent installed, however the WinGA does not need to be installed, so leaving it out gives a VM that boots perfectly but cannot be backed up, monitored or password-reset, and nothing fails until you need one of them. The third band covers automatic extension upgrade, which moves 20 percent a batch with five minutes to prove health. An upgrade is a reinstall, because it removes the existing extension on a VM and reinstalls the extension with the new version. The batch ceiling is 20 percent of instances with a minimum of one VM, so a 50-VM scale set moves 10 at a time. On a single VM it is also 20 percent and that batch size cannot be changed. The health gate rolls an instance back to the previous version if it is unhealthy within five minutes, then retries. The circuit breaker stops the rollout if more than 20 percent of upgraded instances become unhealthy. Disruption is minimal because all upgrades are rebootless, unlike post 136's caching change or post 135's maxShares edit. Major versions are never automatic because they can include breaking changes. The band notes patience is required because the global rollout can take one to two months, starting from a canary region, with geo-paired regions never upgraded together. The fourth band argues the agent is not only an extension runner. It sets the SCSI timeout through OS.RootDeviceScsiTimeout equals 300, a storage setting posts 131 to 134 never mentioned. It owns the temp disk, formatting and mounting it at /mnt/resource and configuring swap. It re-adds certificates, so deleting one from the Microsoft Management Console means the Azure Windows Guest Agent will add them back. It ships logs to the host as a ZIP of event, OS and Azure logs and some registry keys for support to retrieve. And it restarts the network on a hostname change, causing a brief loss of internet connectivity. The band highlights the default that catches people: Provisioning.Enabled defaults to n on Ubuntu Cloud Images that use cloud-init, and some distributions ship with Auto Update disabled, where older versions might have issues with modern extensions. The diagram closes by distinguishing the two version properties: autoUpgradeMinorVersion decides the version a VM is born with, enableAutomaticUpgrade decides whether it keeps up afterwards, Microsoft recommends both, and neither will ever cross a major version for you. It summarises that the agent should be treated as a named dependency of every feature above, not as something the image happens to include." />
+      <figcaption>Half this series depends on one process you can switch off at deploy time.</figcaption>
+    </figure>
+
+    <h3>The agent is two things, and only one of them is required</h3>
+    <p>On Windows the package splits in a way that matters enormously and is easy to miss. "The Azure Windows VM Agent package has two parts: Azure Windows Provisioning Agent (PA)" and "Azure Windows Guest Agent (WinGA)." The asymmetry between them is the point:</p>
+    <div class="callout">
+      <p>"<strong>To boot a VM, you must have the PA installed on the VM. However, the WinGA does not need to be installed.</strong> At VM deploy time, you can select not to install the WinGA."</p>
+    </div>
+    <p>That is one boolean in a template &mdash; <code>provisionVmAgent: "false"</code> in <code>windowsConfiguration</code>. A VM deployed that way starts, runs, serves traffic and looks entirely normal. It has no extension capability whatsoever. The failure arrives later, and it arrives as "backup is not configured" rather than as anything pointing at the agent.</p>
+    <p>Recovering is possible &mdash; "if you deploy a VM without the WinGA, you can install the latest version of the agent later" &mdash; but there is a second step that is easy to miss, because installing the software is not the same as re-enabling the capability:</p>
+    <div class="callout red">
+      <p>"If a VM was created from a custom or Marketplace image without <code>ProvisionVMAgent</code> enabled, then it is important to update the <strong><code>AllowExtensionOperations</code> to <code>true</code></strong> after you manually install the Azure Windows VM Agent."</p>
+      <p>With one exception worth knowing: "This is NOT required if the VM was created from a specialized disk."</p>
+    </div>
+    <p>So a VM can have the agent installed and running and still refuse extensions, because the platform-side flag says extension operations are not allowed. That is two different switches for what feels like one thing.</p>
+
+    <h3>On Linux the same job has a different shape</h3>
+    <p>Linux has no PA/WinGA split. "The Azure Linux VM Agent (waagent) manages Linux and FreeBSD provisioning, along with virtual machine (VM) interaction with the Azure fabric controller" &mdash; one process doing both jobs. The provisioning half is separable in a different way: "in addition to the Linux agent providing provisioning functionality, Azure provides the option of using <strong>cloud-init</strong> for some Linux operating systems."</p>
+    <p>That option is the default on the most common distribution, which produces a surprise for anyone reading the config file expecting the documented defaults:</p>
+    <div class="callout red">
+      <p>"The <code>Provisioning.Enabled</code> parameter <strong>defaults to <code>n</code></strong> on Ubuntu Cloud Images that use cloud-init for provisioning."</p>
+      <p>The documented default for that setting is <code>y</code>. On Ubuntu it is not, and several resource-disk settings go with it: <code>ResourceDisk.Format</code>, <code>ResourceDisk.Filesystem</code>, <code>ResourceDisk.MountPoint</code>, <code>ResourceDisk.EnableSwap</code> and <code>ResourceDisk.SwapSizeMB</code> "have no effect on Ubuntu Cloud Images that use cloud-init to manage the resource disk and swap space."</p>
+    </div>
+    <p>The extension half is unaffected by any of that. Whichever component provisions the machine, <code>waagent</code> remains the thing that "injects components authored by Microsoft and partners into Linux VMs to enable software and configuration automation."</p>
+    <p>Two operational locations are worth committing to memory, because almost every extension investigation ends at one of them: the configuration is <code>/etc/waagent.conf</code>, which "controls the actions of waagent", and the log is <code>/var/log/waagent.log</code>, which "uses the system <code>logrotate</code> functionality to rotate logs."</p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <h3>Because the agent has prerequisites your network design can break</h3>
+    <p>The agent is not self-contained. Both platforms carry the same hard network requirement, stated identically on each page: "<strong>Ensure that your VM has access to IP address 168.63.129.16.</strong>" The documentation states the requirement and not the failure mode, so the inference is mine: anything in the path that can drop traffic to a single platform address &mdash; a network security group, a user-defined route, a firewall appliance &mdash; is worth checking explicitly against it, because an extension request is the first thing that will notice. The Windows page does contemplate the condition, offering a check for when &ldquo;the Guest Agent isn&rsquo;t able to communicate with 168.63.129.16&rdquo;.</p>
+    <p>Updates add a second, separate dependency on Windows: "the new versions are stored in <strong>Azure Storage</strong>, so ensure that you don't have firewalls blocking access." So an agent can be present, running, reachable on the fabric address, and still be stuck on an old version because egress to Storage is blocked. That is a different hole from the first one and needs checking separately.</p>
+    <p>The rest of the prerequisites are the kind that bite during an image build rather than at runtime:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Platform</th><th>Requirement</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Windows</td><td>"at least Windows Server 2016 (64-bit) to run, with the <strong>.NET Framework 4.0</strong>"</td></tr>
+          <tr><td>Windows</td><td>ARM64 is supported only on Windows 11 in the published table; every Server edition listed shows ARM64 as unsupported</td></tr>
+          <tr><td>Windows</td><td>"Running the Azure Windows VM Agent in a <strong>nested virtualization</strong> VM might lead to unpredictable behavior, so it's not supported in that dev/test scenario"</td></tr>
+          <tr><td>Windows</td><td>"If you only have one private IP on your VM's NIC, then we highly recommend having DHCP enabled in the guest VM"</td></tr>
+          <tr><td>Linux</td><td>"Python 2.6+", "OpenSSL 1.0+", "OpenSSH 5.3+", plus filesystem, password, text and network tools and "kernel support for mounting UDF file systems"</td></tr>
+          <tr><td>Both</td><td>"Extensions are only supported on <strong>Endorsed Linux distributions</strong> on Azure"</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The UDF requirement is quietly load-bearing on Linux, because of how provisioning data arrives: one of the two channels is "a boot-time attached DVD for VM deployments" carrying "an Open Virtualization Format (OVF)-compliant configuration file that contains all provisioning information other than the SSH key pairs." A hardened image that cannot mount UDF cannot read its own provisioning data. The other channel is "a TCP endpoint that exposes a REST API that's used to get deployment and topology configuration."</p>
+
+    <h3>Because agent updates are a supply chain your distribution may have opted out of</h3>
+    <p>On Windows the update story is simple and mostly automatic: "the Azure Windows VM Agent for Windows is automatically upgraded on images deployed from Azure Marketplace," and "as new VMs are deployed to Azure, they receive the latest VM agent at VM provision time." The exception is the one that applies to anyone following #117's advice on custom images: "if you installed the agent manually or are deploying custom VM images, you need to <strong>manually update</strong> to include the new VM agent at image creation time."</p>
+    <p>On Linux it is less automatic than the documentation's default suggests, and the warning is explicit:</p>
+    <div class="callout red">
+      <p>"<strong>Some Linux distributions might disable the Azure Linux VM Agent Auto Update feature.</strong> Some of the repositories might also contain older versions. Older versions might have <strong>issues with modern extensions</strong>, so we recommend that you install the latest stable version."</p>
+      <p>And the setting to check: "we recommend that you have the option <code>AutoUpdate.Enabled=Y</code> in the <code>/etc/waagent.conf</code> file&hellip; Having <code>AutoUpdate.Enabled=N</code> doesn't allow the Azure Linux VM Agent to update properly."</p>
+    </div>
+    <p>Note the shape of that failure: an old agent does not fail loudly, it fails against <em>new</em> extensions. So the symptom appears when you adopt a new Azure feature, on machines that have been running happily for a year, and it looks like a problem with the new feature. Checking <code>AutoUpdate.Enabled</code> across a fleet is a five-minute audit that is worth doing before the first time that happens.</p>
+    <p>One more line is worth taking literally: "other than these scenarios, we don't support or recommend upgrading or reinstalling the Azure Linux VM Agent from source." The supported path "uses an RPM or a DEB package from your distribution's package repository."</p>
+
+    <h3>Because an extension upgrade is a reinstall, not a patch</h3>
+    <p>Automatic Extension Upgrade is the feature that keeps extensions current, and the first sentence of its mechanism explains why it is a managed, gradual, health-gated process rather than a background tick:</p>
+    <div class="callout">
+      <p>"The extension upgrade process <strong>removes the existing extension on a VM and reinstalls</strong> the extension with the new version."</p>
+    </div>
+    <p>Remove-and-reinstall on a running fleet is exactly as risky as it sounds, which is why the rollout machinery is more elaborate than anything else in this chapter:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Control</th><th>What the documentation says</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Batch size, scale set</td><td>"by default, no more than <strong>20%</strong> of the scale set VMs are upgraded in a single batch", changeable through the rolling upgrade policy</td></tr>
+          <tr><td>Batch size, single VMs</td><td>"no more than 20% of the VMs are upgraded in a single batch. <strong>This batch size cannot be changed.</strong>"</td></tr>
+          <tr><td>Health gate</td><td>"If the VM isn't healthy within <strong>five minutes</strong> of the upgrade, the upgrade is rollback and previous version of the extension is installed"</td></tr>
+          <tr><td>Retry</td><td>"The upgrade is automatically retried after some time without needing customer intervention"</td></tr>
+          <tr><td>Entry condition</td><td>"the orchestrator ensures that no more than 20% of VMs in the entire scale set are unhealthy (for any reason)" before starting</td></tr>
+          <tr><td>Circuit breaker</td><td>"The upgrade <strong>stops</strong> if more than 20% of upgraded instances become unhealthy during the upgrade process"</td></tr>
+          <tr><td>Disruption</td><td>"All upgrades are <strong>rebootless</strong>. Therefore VM does not need a reboot after the upgrade"</td></tr>
+          <tr><td>Pace</td><td>"This gradual rollout can take <strong>1-2 months</strong> to complete"</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>On a 50-instance scale set, 20% is 50 &times; 0.20 = <strong>10 VMs</strong> a batch, with "a minimum batch size of one VM" at the small end. The blast radius is bounded by design, and the rebootless property is the one worth contrasting with the rest of this chapter: #135's <code>maxShares</code> change needed the disk detached from every node, and #136's caching change detaches and reattaches the disk. An extension upgrade does neither.</p>
+    <p>The ordering is the availability-first model this series met in #119 and #120, applied to upgrades: rollout "starts from canary region", "geo-paired regions aren't upgraded concurrently and can't be in the same regional phase", "VMs in different availability zones aren't upgraded concurrently", and within an availability set VMs "are upgraded within update domain boundaries." Even standalone VMs get some of this: "single VMs that aren't part of an availability set are batched on a best-effort basis to avoid concurrent upgrades for all VMs in a subscription" &mdash; note "best-effort", which is a weaker promise than the set-level guarantees and is stated as such.</p>
+
+    <h3>Because the two version properties do different jobs and are both needed</h3>
+    <p>This is the part most likely to be configured half-right, because the names suggest overlap and the behaviours do not. The documentation separates them cleanly:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th></th><th><code>autoUpgradeMinorVersion</code></th><th><code>enableAutomaticUpgrade</code></th></tr>
+        </thead>
+        <tbody>
+          <tr><td>When it applies</td><td>"during VM creation and while you upgrade the VM with a new configuration"</td><td>"affects existing VMs"; "doesn't affect the version installed during VM creation"</td></tr>
+          <tr><td>What it does</td><td>"ensures that the latest minor version of the extension is automatically installed"; "overrides the <code>TypeHandlerVersion</code> with the latest stable minor version available"</td><td>triggers the gradual, health-gated upgrade described above on VMs already running</td></tr>
+          <tr><td>To pin a version</td><td>"If you want to manually set the extension to a specific version, set this property to <code>false</code>"</td><td>Leave it off</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>One decides the version a VM is <em>born</em> with; the other decides whether it keeps up afterwards. Set only the first and a long-lived VM drifts behind from the day it was created. Set only the second and new VMs start on whatever version the template pinned. Microsoft's recommendation is unambiguous: "we recommend that you enable <strong>both</strong> properties to help keep all VMs secure and up to date."</p>
+    <p>And the hard boundary on both, which is the thing to put in a runbook rather than a template:</p>
+    <div class="callout red">
+      <p>"Upgrades to <strong>major</strong> extension versions are <strong>never</strong> performed automatically by either properties because major versions can include breaking changes. You must manually set <code>TypeHandlerVersion</code> to a major version and manually upgrade each existing VM to the latest major version."</p>
+    </div>
+    <p>So "automatic upgrade" means automatic within a major version. A fleet left alone will stay current on minor versions indefinitely and stay on a major version forever. Somebody has to own noticing that, and nothing in the platform raises a hand.</p>
+    <p>There is a scale-set subtlety on top of this that reads like a bug report and is documented behaviour: "these operations set the <code>enableAutomaticUpgrade</code> property to <code>true</code> on the virtual machine scale set resource <strong>but not on the underlying VMs</strong>." With automatic or rolling upgrade mode the change propagates; "if the virtual machine scale set defines manual mode in the <code>upgradeProfile</code>, you also need to manually update each instance." That is the same manual-mode trap #121 and #123 described, surfacing in a third place.</p>
+    <p>Two reassurances on multi-extension VMs, since remove-and-reinstall across several extensions sounds alarming: "each extension upgrade is applied individually on a VM" and "a failure on one extension doesn't affect the other extensions that might be upgrading." But sequencing does not carry forward &mdash; "extension sequencing is for the <strong>first-time deployment</strong> of the VM. Any future extension upgrades on an extension are applied independently." If your extensions have a real ordering dependency, that dependency holds only on day one.</p>
+
+    <h3>Because the agent configures things you thought you owned</h3>
+    <p>The name "guest agent" undersells it. On Linux, <code>waagent</code>'s documented responsibilities reach well past extension handling, and several land squarely on decisions this series made in earlier posts:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>What the agent does</th><th>The setting</th><th>Why it matters here</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>"Configures SCSI timeouts for the root device, which can be remote"</td><td><code>OS.RootDeviceScsiTimeout=300</code>, "the SCSI timeout in seconds on the operating system disk and data drives"</td><td>A storage setting that #131 to #134 never mentioned, because it lives in the guest rather than on the disk</td></tr>
+          <tr><td>"Formats and mounts the resource disk" and "configures swap space"</td><td><code>ResourceDisk.MountPoint=/mnt/resource</code>, <code>ResourceDisk.Format</code>, <code>ResourceDisk.EnableSwap</code></td><td>The temp disk #136 found unencrypted and #137 found excluded from backup is mounted by this agent</td></tr>
+          <tr><td>"Manages routes to improve compatibility with platform DHCP servers" and "ensures the stability of the network interface name"</td><td>&mdash;</td><td>Interface naming stability is an agent behaviour, not a distribution one</td></tr>
+          <tr><td>"Provides console redirection to the serial port"</td><td><code>serialconsole</code>: "configures GRUB to mark <code>ttyS0</code>, the first serial port, as the boot console"</td><td>#140's serial console depends on this being in place</td></tr>
+          <tr><td>Monitors the hostname</td><td><code>Provisioning.MonitorHostName=y</code></td><td>See below &mdash; this one has a cost</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>That last one is worth quoting in full, because it is an agent default that will cause a brief outage nobody attributes correctly: "if the value is <code>y</code>, waagent monitors the Linux VM for a host name change, as returned by the <code>hostname</code> command&hellip; To push the name change to the DNS servers, <strong>networking restarts on the VM. This restart results in brief loss of internet connectivity.</strong>" Rename a host at the wrong moment and the network drops, by design, at the agent's initiative.</p>
+    <p>Windows has its own version of "the agent did that": certificate management. "The Azure Windows VM Agent installs the certificates referenced in the <code>OSProfile</code> value of a VM or a virtual machine scale set," and it enforces that state &mdash; "if you manually remove these certificates from the Microsoft Management Console (MMC) Certificates snap-in inside the guest VM, <strong>the Azure Windows Guest Agent will add them back</strong>." The documented remedy is to fix the declaration rather than the symptom: "to permanently remove a certificate, you have to remove it from <code>OSProfile</code>, and then remove it from within the guest operating system."</p>
+
+    <h3>Because the agent ships your logs off the machine</h3>
+    <p>Both agents collect diagnostics and send them to the host, and this is worth knowing before a compliance conversation rather than during one. On Windows, "the <code>CollectGuestLogs.exe</code> process controls this feature," and the contents are specific: "the collected logs are <strong>event logs, OS logs, Azure logs, and some registry keys</strong>. The agent produces a ZIP file that's transferred to the VM's host," where "engineering teams and support professionals can then use this ZIP file to investigate issues <em>on the request of the customer who owns the VM</em>."</p>
+    <p>Linux does the same from version 2.7 onward, with a detail that matters for resource-constrained machines: it "currently requires <code>systemd</code>" and "uses a new <code>systemd</code> slice called <code>azure-walinuxagent-logcollector.slice</code> to manage resources while it performs the collection." Unlike the Windows side, it has a documented off switch: "you can disable this option by editing <code>/etc/waagent.conf</code>. Update <code>Logs.Collect</code> to <code>n</code>."</p>
+    <p>The access control there reads as procedural rather than technical &mdash; the ZIP goes to the host, and retrieval is described as happening at the customer's request. That is a reasonable arrangement and it is not the same thing as the data staying inside your boundary. If your threat model is the one #136's confidential computing section was written for, this belongs on the list.</p>
+
+    <h3>Because deprovisioning does not do what its name promises</h3>
+    <p>One command deserves a warning label, because it is the step people run before capturing an image for reuse. <code>waagent -deprovision</code> "attempts to clean the system and make it suitable for reprovisioning," deleting SSH host keys, the <code>/etc/resolv.conf</code> nameserver configuration, the root password and cached DHCP leases, and resetting the hostname to <code>localhost.localdomain</code>. The variant <code>deprovision+user</code> additionally "deletes the last provisioned user account (obtained from <code>/var/lib/waagent</code>) and associated data."</p>
+    <div class="callout red">
+      <p>"<strong>Deprovisioning doesn't guarantee that the image is cleared of all sensitive information and suitable for redistribution.</strong>"</p>
+    </div>
+    <p>That is Microsoft declining to make the promise the command's name implies, and it sits directly against #116's and #118's image-building advice. Deprovision is a preparation step, not a sanitisation step, and an image destined for anywhere outside your own tenant needs more than this.</p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Recommendation</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Whether to deploy the guest agent</td>
+            <td>Always, unless you can name the feature you are giving up</td>
+            <td>"Without the Azure Windows VM Agent, you can't run VM extensions", and that removes Azure Backup and Azure Security among others</td>
+          </tr>
+          <tr>
+            <td><code>provisionVmAgent: false</code></td>
+            <td>Treat as a decision requiring justification, not a hardening default</td>
+            <td>The VM still boots &mdash; only the PA is needed for that &mdash; so nothing signals the loss until a feature is needed</td>
+          </tr>
+          <tr>
+            <td>After installing the agent manually</td>
+            <td>Set <code>AllowExtensionOperations</code> to <code>true</code> as a second step</td>
+            <td>Installing the agent is not sufficient on an image built without <code>ProvisionVMAgent</code>; the exception is a VM created from a specialized disk</td>
+          </tr>
+          <tr>
+            <td>Network design</td>
+            <td>Allow 168.63.129.16 explicitly, and allow egress to Azure Storage on Windows</td>
+            <td>The first is the fabric channel the agent needs; the second is where agent updates come from, and blocking it strands the version silently</td>
+          </tr>
+          <tr>
+            <td>Linux fleet hygiene</td>
+            <td>Audit <code>AutoUpdate.Enabled</code> across the estate now, not after a feature fails</td>
+            <td>"Some Linux distributions might disable" it, and "older versions might have issues with modern extensions" &mdash; so the failure surfaces on adoption of something new</td>
+          </tr>
+          <tr>
+            <td>Installing or upgrading the Linux agent</td>
+            <td>Distribution package only</td>
+            <td>"We don't support or recommend upgrading or reinstalling the Azure Linux VM Agent from source"</td>
+          </tr>
+          <tr>
+            <td>Custom images</td>
+            <td>Refresh the agent at image build time, every rebuild</td>
+            <td>Marketplace images self-update; custom ones "need to manually update to include the new VM agent at image creation time"</td>
+          </tr>
+          <tr>
+            <td>Extension version policy</td>
+            <td>Set <code>autoUpgradeMinorVersion</code> and <code>enableAutomaticUpgrade</code> both true</td>
+            <td>They cover creation and ongoing life respectively; "we recommend that you enable both properties"</td>
+          </tr>
+          <tr>
+            <td>Pinning an extension version</td>
+            <td>Set <code>autoUpgradeMinorVersion</code> false deliberately, and record why</td>
+            <td>That is the documented way to "manually set the extension to a specific version" &mdash; but it also opts out of security fixes in minor releases</td>
+          </tr>
+          <tr>
+            <td>Major version upgrades</td>
+            <td>Own them as a scheduled task; nothing will do it for you</td>
+            <td>"Upgrades to major extension versions are never performed automatically by either properties"</td>
+          </tr>
+          <tr>
+            <td>Scale sets in manual upgrade mode</td>
+            <td>Propagate the property to instances explicitly</td>
+            <td>Enabling it "set[s] the enableAutomaticUpgrade property to true on the virtual machine scale set resource but not on the underlying VMs"</td>
+          </tr>
+          <tr>
+            <td>Extensions with an ordering dependency</td>
+            <td>Do not rely on sequencing past day one</td>
+            <td>"Extension sequencing is for the first-time deployment of the VM. Any future extension upgrades&hellip; are applied independently"</td>
+          </tr>
+          <tr>
+            <td>Application health signal</td>
+            <td>Deploy the Application Health extension where upgrade safety matters</td>
+            <td>Azure "monitors for VM and App health (using App health extension) after the upgrade"; without it the health gate has less to go on</td>
+          </tr>
+          <tr>
+            <td>Expectations about upgrade timing</td>
+            <td>Do not plan a migration around a specific upgrade date</td>
+            <td>Rollout "can take 1-2 months", starting from a canary region and moving region by region</td>
+          </tr>
+          <tr>
+            <td>Hostname changes on Linux</td>
+            <td>Treat as a change window, not a cosmetic edit</td>
+            <td><code>Provisioning.MonitorHostName</code> restarts networking to push the change to DNS, with "brief loss of internet connectivity"</td>
+          </tr>
+          <tr>
+            <td>Removing a certificate from a Windows VM</td>
+            <td>Remove it from <code>OSProfile</code> first, then from the guest</td>
+            <td>Otherwise "the Azure Windows Guest Agent will add them back"</td>
+          </tr>
+          <tr>
+            <td>Log collection</td>
+            <td>Decide explicitly; on Linux you can turn it off</td>
+            <td>Both agents ZIP diagnostics to the host. Linux offers <code>Logs.Collect=n</code>; the Windows page documents no equivalent switch</td>
+          </tr>
+          <tr>
+            <td>Preparing an image for redistribution</td>
+            <td>Do not treat <code>deprovision</code> as sanitisation</td>
+            <td>"Deprovisioning doesn't guarantee that the image is cleared of all sensitive information and suitable for redistribution"</td>
+          </tr>
+          <tr>
+            <td>Hardened or minimal Linux images</td>
+            <td>Check Python, OpenSSL, OpenSSH and UDF mount support survive the hardening</td>
+            <td>The agent "depends on these system packages to function properly", and provisioning data arrives on a UDF-formatted DVD</td>
+          </tr>
+          <tr>
+            <td>Nested virtualization on Windows</td>
+            <td>Do not run the agent there</td>
+            <td>It "might lead to unpredictable behavior, so it's not supported in that dev/test scenario"</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Checking the agent, on both platforms</h3>
+    <p>The platform-side view is a property on the VM rather than anything inside it, which makes it scriptable across a subscription:</p>
+    <pre><code>$vms = Get-AzVM
+foreach ($vm in $vms) {
+    $agent = $vm | Select -ExpandProperty OSProfile |
+             Select -ExpandProperty Windowsconfiguration | Select ProvisionVMAgent
+    Write-Host $vm.Name $agent.ProvisionVMAgent
+}</code></pre>
+    <p>The same shape with <code>Linuxconfiguration</code> covers Linux VMs. Inside the guest, Windows shows <code>WindowsAzureGuestAgent.exe</code> in Task Manager's Details tab &mdash; "the presence of this process indicates that the VM agent is installed" &mdash; and Linux has <code>waagent version</code> plus the log at <code>/var/log/waagent.log</code>.</p>
+    <p>Enabling automatic upgrade is one flag per extension, and it has to be "added to every extension definition individually":</p>
+    <pre><code>az vm extension set \
+    --resource-group myResourceGroup --vm-name myVM \
+    --name DependencyAgentLinux \
+    --publisher Microsoft.Azure.Monitoring.DependencyAgent \
+    --version 9.5 --enable-auto-upgrade true</code></pre>
+    <p>The portal exposes the same thing as an <strong>Automatic upgrade status</strong> column on the Extensions + applications pane, which "shows you if the automatic upgrade of the extension is enabled, disabled, or <em>not supported</em>" &mdash; the third value being the one to check before planning around it.</p>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>Seven posts of this chapter have been about storage, and this one is nominally about a small process that installs software. It belongs here because it is the common dependency underneath most of what came before. #137's backup needs the VMSnapshot extension. #136's Azure Disk Encryption ran its in-guest half as an extension. Monitoring, antimalware, Defender for Servers, Key Vault certificate delivery and password reset are all on the same list. One process, named in almost no architecture diagram, carries all of it.</p>
+    <p>What makes it an architecture decision rather than an implementation detail is that the dependency is optional and its absence is silent. <code>provisionVmAgent: false</code> produces a VM that boots, serves traffic and passes every smoke test you would think to run. The loss shows up weeks later as a backup that will not configure, and the error message talks about backup. The same is true one level down: an agent that is installed but blocked from 168.63.129.16, or stranded on an old version because egress to Azure Storage is closed, or running on a distribution that shipped with <code>AutoUpdate.Enabled=N</code>. Three different ways to have an agent and not have a working one, each with its own symptom and none of them obvious.</p>
+    <p>The upgrade machinery deserves more credit than it usually gets. Remove-and-reinstall on a live fleet is a genuinely dangerous operation, and the controls around it &mdash; 20% batches, a five-minute health gate, automatic rollback, a stop at 20% unhealthy, canary region first, geo-paired regions never together, and no reboot &mdash; are more careful than most of what this chapter has covered. The honest caveat is the pace that buys: one to two months for a version to reach a fleet, which is fine for a feature improvement and worth knowing about for a security fix.</p>
+    <p>The part I would most want someone to take away is the smallest. "Automatic upgrade" means automatic within a major version, and nothing crosses a major boundary for you, ever. A fleet configured exactly as Microsoft recommends will stay perfectly current on minor versions and sit on the same major version until a person decides otherwise. That is the right default &mdash; major versions break things &mdash; but it means the word "automatic" is doing less work than it appears to, and somebody has to own the difference.</p>
+    <div class="callout">
+      <p><strong>The one-line version.</strong> Extensions are how Azure reaches inside a VM, and the guest agent is the only thing that runs them &mdash; so backup, monitoring, encryption and password reset all depend on a process that one template flag omits and that needs 168.63.129.16 plus, on Windows, egress to Azure Storage to stay current. Enable <code>autoUpgradeMinorVersion</code> and <code>enableAutomaticUpgrade</code> together, expect upgrades to arrive in 20% batches over one to two months without a reboot, and remember that no major version will ever upgrade itself.</p>
+    </div>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official Azure Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official Azure Reference</h2>
+    <ul>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/extensions/overview" target="_blank" rel="noopener">Azure virtual machine extensions and features &mdash; the concept page, carrying the definition of extensions as small applications providing post-deployment configuration and automation, the statement that the Azure platform hosts many extensions covering VM configuration, monitoring, security and utility applications and that publishers wrap an application into an extension to simplify installation, the note that extensions are only supported on Endorsed Linux distributions on Azure, the portal path to view available extensions under Extensions + Applications, the management surfaces of Azure CLI, PowerShell, ARM templates and the portal, the Custom Script Extension walkthrough, the prerequisites note that individual extensions may have their own environmental requirements such as access to an endpoint, the statement that the extension lifecycle is managed outside the VM and integrated into the Azure platform so no direct connection is needed to install or delete one, the pointer to Automatic extension upgrade for monitoring and upgrading in a safe rolling manner, and the per-namespace troubleshooting table covering the dependency agent, Azure Disk Encryption, Custom Script, DSC, NVIDIA GPU driver, antimalware, Azure Monitor, Stackify, VMAccess and the VMSnapshot extensions for both Windows and Linux</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/extensions/agent-windows" target="_blank" rel="noopener">Azure Windows VM Agent overview &mdash; the Windows agent reference, carrying the description of the agent as a secure lightweight process managing VM interaction with the Azure fabric controller with a primary role in enabling and executing extensions, the flat statement that without it you can't run VM extensions, the note that extensions also enable recovery features such as resetting the administrative password, the supported operating system table across x64 and ARM64 for Windows 10 and 11 and Windows Server 2016 through 2025 including the Core editions, the Important block giving the Windows Server 2016 64-bit and .NET Framework 4.0 minimum, the requirement for access to IP address 168.63.129.16, the DHCP recommendation for single-private-IP NICs and the multiple-IP configuration guidance, and the statement that nested virtualization is not supported, the installation section covering the default presence on Azure Marketplace images, the two-part package of Provisioning Agent and Guest Agent with the statement that the PA is required to boot while the WinGA is not and can be declined at deploy time through provisionVmAgent, the warning that without the agents you can't use some Azure services such as Azure Backup or Azure Security, the manual installation path from the WindowsVMAgent GitHub releases with the note to set AllowExtensionOperations to true afterwards and the specialized-disk exception, the detection section covering the ProvisionVMAgent property under OSProfile with PowerShell scripts for both Windows and Linux VMs and the manual check for the WindowsAzureGuestAgent.exe process in Task Manager, the upgrade section stating that Marketplace images upgrade automatically with new versions stored in Azure Storage so firewalls must not block access while manually installed agents and custom images need updating at image creation time, the automatic log collection section describing CollectGuestLogs.exe and the ZIP of event logs, OS logs, Azure logs and registry keys transferred to the VM's host for support to investigate at the owner's request, and the OSProfile certificates section explaining that the agent installs referenced certificates and re-adds any removed from the MMC snap-in, with the instruction to remove them from OSProfile first</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/extensions/agent-linux" target="_blank" rel="noopener">Azure Linux VM Agent Overview &mdash; the Linux agent reference, carrying the description of waagent as managing Linux and FreeBSD provisioning along with VM interaction with the Azure fabric controller and the cloud-init alternative, the FIPS 140-3 pointer, the functionality lists covering image provisioning (user account creation, SSH authentication types and key deployment, host name setting and DNS publication, SSH host key fingerprint reporting, resource disk management, formatting and mounting, swap configuration), networking (route management for platform DHCP compatibility and network interface name stability), kernel (virtual NUMA, Hyper-V entropy for /dev/random, SCSI timeouts for a remote root device), diagnostics (console redirection to the serial port), System Center Virtual Machine Manager bootstrapping, and VM extension injection, the communication section describing the boot-time OVF-compliant DVD and the TCP REST endpoint, the requirements table of tested distributions across x64 and ARM64 for AlmaLinux, Debian, Flatcar, AzureLinux, openSUSE, Oracle Linux, RHEL, Rocky Linux, SLES and Ubuntu LTS, the dependency list of Python 2.6+, OpenSSL 1.0+, OpenSSH 5.3+, filesystem, password, text-processing and network tools and UDF mount support, the requirement for access to 168.63.129.16, the installation section naming RPM or DEB from the distribution repository as the supported method with the warnings that some distributions disable Auto Update, that repositories may carry older versions which might have issues with modern extensions, that AutoUpdate.Enabled=Y is recommended and AutoUpdate.Enabled=N prevents proper updating, and that source installs are unsupported, the command-line options covering help, deprovision and deprovision+user with the warning that deprovisioning does not guarantee the image is cleared of sensitive information, version, serialconsole configuring GRUB to mark ttyS0 as the boot console, daemon and start, the full configuration reference for /etc/waagent.conf including Provisioning.Enabled, DeleteRootPassword, RegenerateSshHostKeyPair, SshHostKeyPairType, MonitorHostName with its networking restart and brief connectivity loss, DecodeCustomData, ExecuteCustomData, AllowResetSysUser, PasswordCryptId and SaltLength, the ResourceDisk family including Format, Filesystem, MountPoint at /mnt/resource, MountOptions, EnableSwap and SwapSizeMB, Logs.Verbose with the /var/log/waagent.log path and logrotate, OS.EnableRDMA, OS.RootDeviceScsiTimeout at 300 seconds, OS.OpensslPath, the HttpProxy settings and AutoUpdate.Enabled defaulting to y, the automatic log collection section covering version 2.7+, the systemd requirement, the azure-walinuxagent-logcollector.slice, the .zip upload to the host and the Logs.Collect=n opt-out, and the Ubuntu Cloud Images section stating that Provisioning.Enabled defaults to n there and listing the five ResourceDisk parameters that have no effect under cloud-init</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machines/automatic-extension-upgrade" target="_blank" rel="noopener">Automatic Extension Upgrade for VMs and scale sets in Azure &mdash; the upgrade reference, carrying the description of Azure monitoring for new extension versions, assessing quality and safety, approving for rollout and upgrading all VMs following Safe Deployment Practices with a gradual rollout taking 1-2 months, the feature list covering support for Azure VMs, scale sets and Arc VMs, the availability-first deployment model, the 20% default batch for scale sets changeable through the rolling upgrade policy and the unchangeable 20% batch for Azure and Arc VMs, automatic rollback of failed upgrades, rebootless upgrades, support for all VM sizes and both Windows and Linux extensions, the default-on behaviour from API version 2025-04-01, per-extension enrolment and support in all public, sovereign and airgapped regions, the four-step mechanism covering publisher release and quality assessment, the canary-region-first regional progression, batching within a region and the five-minute health window with rollback and automatic retry, the availability-first sections across regions (phased global movement, geo-paired regions never concurrent, health-tracked success), within a region (availability zones never concurrent, best-effort batching for standalone VMs) and within a set (no concurrent upgrades in an availability set or scale set, update domain boundaries, honoured upgrade policies), the scale set upgrade process covering the 20% unhealthy entry condition, the 20% maximum batch with a one-VM minimum, the five-minute or probe-defined health wait, the default reinstall of the previous version on failure and the stop at more than 20% unhealthy including at the end of the current batch during concurrent maintenance, the supported extensions table naming the Automation hybrid workers, Defender for SQL and Servers, Change Tracking, diagnostics, Geneva, Key Vault for Linux and Windows, Azure Monitor agents, dependency agents, Network Watcher, antimalware, guest attestation, Service Fabric, hibernate, proxy agent, guest configuration, Application Health for Linux and Windows, DSC for Linux and the SQL IaaS agents, the enablement instructions for the portal, REST, PowerShell, CLI and templates for both VMs and scale sets with the Automatic upgrade status column showing enabled, disabled or not supported, the note that the property is set on the scale set resource but not the underlying VMs and the manual-mode propagation requirement, the multiple-extension behaviour where each upgrade is applied individually and one failure doesn't affect the others, the statement that extension sequencing applies only to first-time deployment, and the full comparison of AutoUpgradeMinorVersion against EnableAutomaticUpgrade including the recommendation to enable both and the statement that major version upgrades are never automatic because they can include breaking changes</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machine-scale-sets/virtual-machine-scale-sets-health-extension" target="_blank" rel="noopener">Application Health extension &mdash; the health signal the upgrade orchestrator reads when deciding whether a batch succeeded (no claims drawn from it here)</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-network/what-is-ip-address-168-63-129-16" target="_blank" rel="noopener">What is IP address 168.63.129.16? &mdash; the fabric address both agents require outbound access to (no claims drawn from it here)</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/azure/virtual-machine-scale-sets/virtual-machine-scale-sets-extension-sequencing" target="_blank" rel="noopener">Extension sequencing in scale sets &mdash; the first-deployment ordering mechanism that upgrades do not preserve (no claims drawn from it here)</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">Azure</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">Azure Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/observability-architecture-metric-cardinality-three-clouds/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">Observability Architecture Series #2 — One metric, 20,000 time series: cardinality is a bill in AWS, a wall in Azure, and a byte count in Google Cloud</span></a><a href="/blog/dataplatform-architecture-search-optimization/" class="post-nav-link next"><span class="post-nav-dir">Next →</span><span class="post-nav-title">Data Series #3 — Search optimization claims up to 95% lower latency, and the four conditions attached to it decide whether you ever see it</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/azure-architecture-vm-extensions-and-the-guest-agent/';
+      this.page.identifier = 'azure-architecture-vm-extensions-and-the-guest-agent';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=ef5edb4c"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>
