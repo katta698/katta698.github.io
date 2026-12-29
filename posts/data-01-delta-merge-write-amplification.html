@@ -10,7 +10,7 @@ verified: '2026-12-18'
 verified_claims:
   - claim: "Databricks Free Edition is a serverless-only, quota-limited environment."
     source: https://docs.databricks.com/aws/en/getting-started/free-edition
-  - claim: "Deletion vectors are enabled by default for new Delta tables on current Databricks Runtime versions."
+  - claim: "Whether deletion vectors are enabled by default for a new Delta table depends on the region and the workspace configuration, and they are not enabled by default for materialized views or streaming tables in the Hive metastore. Measured 2026-12-17: SHOW TBLPROPERTIES on a CTAS table in this workspace reported delta.enableDeletionVectors = true without it being set, which is this workspace, not a general default."
     source: https://docs.databricks.com/aws/en/delta/deletion-vectors
   - claim: "DESCRIBE HISTORY returns operationMetrics including numTargetRowsUpdated, numTargetRowsCopied, numTargetFilesRemoved and numTargetBytesAdded."
     source: https://docs.databricks.com/aws/en/delta/history
@@ -63,13 +63,13 @@ verified_claims:
   </div>
 
   <div class="section" id="lab-facts">
-    <div class="table-scroll"><table><tbody>
+    <table><tbody>
       <tr><td><strong>Difficulty</strong></td><td>Intermediate</td></tr>
       <tr><td><strong>Time</strong></td><td>About 2 hours including teardown</td></tr>
       <tr><td><strong>Measured cost</strong></td><td>$0.00 &mdash; Free Edition has no billing; this is not an estimate of a paid workspace</td></tr>
       <tr><td><strong>Deployment</strong></td><td>Versioned SQL via the Databricks Statement Execution API</td></tr>
-      <tr><td><strong>Full lab guide</strong></td><td><a href="https://github.com/katta698/DataPlatform/tree/main/labs/01-revenue-restatement">GitHub &mdash; prerequisites, SQL, validation, cleanup</a></td></tr>
-    </tbody></table></div>
+      <tr><td><strong>Full lab guide</strong></td><td><a href="#">GitHub &mdash; prerequisites, SQL, validation, cleanup</a></td></tr>
+    </tbody></table>
   </div>
 
   <div class="section" id="overview">
@@ -265,8 +265,10 @@ WHERE operation = 'MERGE' ORDER BY version;
 </tr>
 </tbody>
 </table></div>
-<p>T3 and T4 are the lab. Identical statement, identical 34,862 rows changed. With deletion vectors off, the engine copied <strong>4,965,138 untouched rows</strong> to a new file and deleted the old one — 70× the bytes, to do the same work.</p>
+<p>T3 and T4 are the lab. Identical statement, identical 34,862 rows changed. With deletion vectors off, the engine copied <strong>4,965,138 untouched rows</strong> to a new file and deleted the old one — <strong>70.2× the bytes written</strong> (57,022,383 against 811,998), to do the same work.</p>
+<p>That multiplier is bytes, and only bytes. It is worth being precise about what it is not, because the same capture answers that too. The copy-on-write merge reported <code>executionTimeMs</code> 3,204 against 2,953 — <strong>7.8% slower, not 70× slower</strong>. Its <code>rewriteTimeMs</code> was 2,329 against 1,372, a 41% difference. Writing 70 times fewer bytes bought single-digit percentages of wall-clock on a 52 MB table, because at this size the work is dominated by scanning, planning and commit overhead rather than by the write itself. And neither figure is money: Free Edition has no billing, so nothing here was measured in currency. What a byte costs on a paid workspace depends on a billing model this lab did not verify, so it asserts none. The bytes matter where they compound — storage churn, background compaction, and the read-side cost that lab 02 measures.</p>
 <p>N1 matters as much. Delta refused the merge rather than silently picking a winner, and the target table was still at exactly 5,000,000 rows afterwards — no partial application.</p>
+<p>N2 needs a caveat the test itself cannot show. <code>VERSION AS OF 1</code> answered here because the lab ran within hours of the merge. Time travel is not indefinite: it depends on two retention properties — <code>delta.logRetentionDuration</code> (default 30 days), which governs how long the log keeps the version, and <code>delta.deletedFileRetentionDuration</code> (default 7 days), which governs how long <code>VACUUM</code> leaves the underlying files alone. Once <code>VACUUM</code> has removed the files a version references, that version is no longer readable, and on Databricks Runtime 18.0 and above a time-travel query older than <code>deletedFileRetentionDuration</code> is blocked outright. “What did we report on the day” has an answer for as long as those windows allow and no longer — which is a retention policy decision, not a property of Delta.</p>
 <h3>Reading your own merges</h3>
 <div class="table-scroll"><table>
 <thead>
@@ -305,7 +307,7 @@ WHERE operation = 'MERGE' ORDER BY version;
 </tbody>
 </table></div>
 <h3>What the write metrics cannot see</h3>
-<p>Both tables received 350,000 corrections. Both cost the same to write.</p>
+<p>Both tables received 350,000 corrections. Both wrote the same bytes.</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
@@ -363,27 +365,32 @@ WHERE operation = 'MERGE' ORDER BY version;
 <p>Takeaways:</p>
 <ol>
 <li><strong><code>numTargetRowsCopied</code> is the number to watch.</strong> Duration tells you a merge was slow. This tells you why.</li>
-<li><strong>Deletion vectors are a one-line property with a 70× effect.</strong> They are on by default for new tables on current runtimes — verify rather than assume, especially for tables created by older code.</li>
-<li><strong>Merge-on-read defers cost, it does not remove it.</strong> Something compacts it later. On Databricks that something runs on its own.</li>
-<li><strong>Where corrections land decides whether you can close the books.</strong> Identical volume, identical write cost, 99.9% versus 4.2% of history destabilised.</li>
+<li><strong>Deletion vectors are a one-line property with a 70× effect on bytes written.</strong> Whether they are on by default for a new table depends on the region and the workspace configuration, and they are <em>not</em> on by default for materialized views or streaming tables in the Hive metastore — so verify with <code>SHOW TBLPROPERTIES</code> rather than assume. There are version floors too: reading needs Databricks Runtime 12.2 LTS or above, and a <code>MERGE</code> writes deletion vectors from 12.2 LTS with Photon or 14.3 LTS without it. This lab ran on 19.17.x with Photon, as its <code>engineInfo</code> records.</li>
+<li><strong>Merge-on-read defers cost, it does not remove it.</strong> Something compacts it later. On Databricks that something runs on its own. And compaction is not deletion: <code>OPTIMIZE</code> and <code>REORG</code> rewrite files, leaving the originals in place for time travel. Only <code>VACUUM</code>, past the retention window, reclaims the storage.</li>
+<li><strong>Where corrections land decides whether you can close the books.</strong> Identical volume, identical bytes written, 99.9% versus 4.2% of history destabilised.</li>
+<li><strong>Enabling deletion vectors upgrades the table protocol.</strong> Clients without deletion-vector support can no longer read the table afterwards. From Databricks Runtime 16.4 LTS the feature can be dropped again to restore compatibility; before that it is one-way. Worth knowing before turning it on for a table something outside Databricks reads.</li>
 <li><strong>A zero exit code is not a result.</strong> The first merge run reported success because the exit code I read belonged to the command after it; all fourteen statements had in fact failed. Read what the job did, not what the shell returned.</li>
 </ol>
 <p><strong>Lab code, SQL and evidence:</strong> every figure here is reproducible from the SQL in the repository, and the collected metrics are committed as JSON alongside the statements that produced them.</p>
 <h3>References</h3>
 <ul>
 <li><a href="https://docs.databricks.com/aws/en/delta/deletion-vectors">Delta Lake: deletion vectors</a></li>
-<li><a href="https://docs.databricks.com/aws/en/delta/history">Delta Lake table history and <code>operationMetrics</code></a></li>
+<li><a href="https://docs.databricks.com/aws/en/delta/history">Delta Lake table history and <code>operationMetrics</code></a> — and the retention properties time travel depends on</li>
+<li><a href="https://docs.databricks.com/aws/en/sql/language-manual/delta-vacuum">VACUUM</a></li>
 <li><a href="https://docs.databricks.com/aws/en/optimizations/predictive-optimization">Predictive optimization</a></li>
 <li><a href="https://docs.databricks.com/api/workspace/statementexecution">Statement Execution API</a></li>
 <li><a href="https://docs.databricks.com/aws/en/getting-started/free-edition">Databricks Free Edition</a></li>
 <li><a href="https://www.databricks.com/blog/announcing-ga-predictive-io-updates-faster-dml-queries">Predictive I/O for updates</a> — Databricks' own account of copy-on-write versus merge-on-read</li>
 <li>Icons: official Databricks SVGs via the <a href="https://oieduardorabelo.github.io/databricks-architecture-icons/">community architecture icon pack</a>; provenance in <code>_assets/dbx-icons/SOURCE.json</code></li>
-<li><a href="https://github.com/katta698/DataPlatform/blob/a02ecc735be80c0b391ce49ef7264d23543c7720/labs/01-revenue-restatement/results/merge-dv-on.json">Measured result: merge-dv-on.json</a> (<a href="https://raw.githubusercontent.com/katta698/DataPlatform/a02ecc735be80c0b391ce49ef7264d23543c7720/labs/01-revenue-restatement/results/merge-dv-on.json">raw capture</a>)</li>
-<li><a href="https://github.com/katta698/DataPlatform/blob/a02ecc735be80c0b391ce49ef7264d23543c7720/labs/01-revenue-restatement/results/merge-dv-off.json">Measured result: merge-dv-off.json</a> (<a href="https://raw.githubusercontent.com/katta698/DataPlatform/a02ecc735be80c0b391ce49ef7264d23543c7720/labs/01-revenue-restatement/results/merge-dv-off.json">raw capture</a>)</li>
-<li><a href="https://github.com/katta698/DataPlatform/blob/a02ecc735be80c0b391ce49ef7264d23543c7720/labs/01-revenue-restatement/results/restatement.json">Measured result: restatement.json</a> (<a href="https://raw.githubusercontent.com/katta698/DataPlatform/a02ecc735be80c0b391ce49ef7264d23543c7720/labs/01-revenue-restatement/results/restatement.json">raw capture</a>)</li>
-<li><a href="https://github.com/katta698/DataPlatform/blob/a02ecc735be80c0b391ce49ef7264d23543c7720/labs/01-revenue-restatement/results/optimize-after.json">Measured result: optimize-after.json</a> (<a href="https://raw.githubusercontent.com/katta698/DataPlatform/a02ecc735be80c0b391ce49ef7264d23543c7720/labs/01-revenue-restatement/results/optimize-after.json">raw capture</a>)</li>
-<li><a href="https://github.com/katta698/DataPlatform/blob/a02ecc735be80c0b391ce49ef7264d23543c7720/labs/01-revenue-restatement/results/duplicate-keys.json">Measured result: duplicate-keys.json</a> (<a href="https://raw.githubusercontent.com/katta698/DataPlatform/a02ecc735be80c0b391ce49ef7264d23543c7720/labs/01-revenue-restatement/results/duplicate-keys.json">raw capture</a>)</li>
-<li><a href="https://github.com/katta698/DataPlatform/blob/a02ecc735be80c0b391ce49ef7264d23543c7720/labs/01-revenue-restatement/results/timetravel.json">Measured result: timetravel.json</a> (<a href="https://raw.githubusercontent.com/katta698/DataPlatform/a02ecc735be80c0b391ce49ef7264d23543c7720/labs/01-revenue-restatement/results/timetravel.json">raw capture</a>)</li>
+</ul>
+<p>Evidence, at the commit these numbers were read from:</p>
+<ul>
+<li><a href="https://github.com/katta698/DataPlatform/blob/a02ecc735be80c0b391ce49ef7264d23543c7720/labs/01-revenue-restatement/results/merge-dv-on.json"><code>results/merge-dv-on.json</code></a> — the merge with deletion vectors enabled</li>
+<li><a href="https://github.com/katta698/DataPlatform/blob/a02ecc735be80c0b391ce49ef7264d23543c7720/labs/01-revenue-restatement/results/merge-dv-off.json"><code>results/merge-dv-off.json</code></a> — the same merge with them disabled</li>
+<li><a href="https://github.com/katta698/DataPlatform/blob/a02ecc735be80c0b391ce49ef7264d23543c7720/labs/01-revenue-restatement/results/restatement.json"><code>results/restatement.json</code></a> — closed days moved, by spread</li>
+<li><a href="https://github.com/katta698/DataPlatform/blob/a02ecc735be80c0b391ce49ef7264d23543c7720/labs/01-revenue-restatement/results/optimize-after.json"><code>results/optimize-after.json</code></a> — the OPTIMIZE Databricks ran unprompted</li>
+<li><a href="https://github.com/katta698/DataPlatform/blob/a02ecc735be80c0b391ce49ef7264d23543c7720/labs/01-revenue-restatement/results/duplicate-keys.json"><code>results/duplicate-keys.json</code></a> — duplicate order ids per nightly batch</li>
+<li><a href="https://github.com/katta698/DataPlatform/blob/a02ecc735be80c0b391ce49ef7264d23543c7720/labs/01-revenue-restatement/results/timetravel.json"><code>results/timetravel.json</code></a> — the pre-restatement reading at version 1</li>
 </ul>
   </div>
 
