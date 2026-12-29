@@ -930,7 +930,7 @@ def build():
 
     jsv = JS_VERSION
     with open(os.path.join(SCRIPTS, "site_story.html"), encoding="utf8") as story:
-        body = story.read()
+        body = story.read().replace("{{gate_count}}", str(counted()["gate"]))
 
     head = bep.head_html(jsv)
     import page_head as ph
