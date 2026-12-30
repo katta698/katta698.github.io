@@ -72,7 +72,7 @@ function hero(y, m, d) {
   return withClock(y, m, d, () => {
     eval(heroSrc);
     return { theme: global.window.__heroTheme.theme, week: global.window.__heroTheme.week,
-             clip: v.src.split('/').pop(), audio: a.src.split('/').pop() };
+             clip: v.src.split('/').pop(), audioPath: a.src, audio: a.src.split('/').pop() };
   });
 }
 
@@ -100,7 +100,7 @@ for (let i = 0; i < 365; i++) {
               clip: h.clip.replace(/\.mp4$/, ''),   // full name, e.g. rain-4 — a bare
                                                     // index next to a named audio
                                                     // column reads as the wrong thing
-              audio: h.audio.replace(/\.mp3$/, ''),
+              audioPath: h.audioPath, audio: h.audio.replace(/\.mp3$/, ''),
               banner: banner(dt.getFullYear(), dt.getMonth(), dt.getDate()) });
 }
 
@@ -125,7 +125,7 @@ const rows = weeks.map(w => `<tr>
     <td class="dt">${w.days[0].label}</td>
     <td><span class="th" style="background:${COL[w.theme]}">${w.theme}</span></td>
     <td class="clips">${w.days.map(d => `<a class="d" target="_blank" href="${LIVE}/?theme=${w.theme}&clip=${d.clip.split('-')[1]}"><i>${d.dow}</i>${d.clip}</a>`).join('')}</td>
-    <td class="au">${w.days.map(d => `<a class="d" target="_blank" href="${LIVE}/blog/assets/audio/ambience/${d.audio}.mp3"><i>${d.dow}</i>${d.audio}</a>`).join('')}</td>
+    <td class="au">${w.days.map(d => `<a class="d" target="_blank" href="${LIVE}${d.audioPath}"><i>${d.dow}</i>${d.audio}</a>`).join('')}</td>
     <td class="bn">${w.days.filter(d => d.banner)
         .map(d => `<div class="ban"><b>${d.label}</b> ${esc(d.banner)}</div>`).join('') || '<span class="none">—</span>'}</td>
   </tr>`).join('');
