@@ -1,0 +1,451 @@
+---
+title: "AWS Architecture Series #159 — The request your SCP never saw"
+date: '2026-12-30T09:30:00'
+slug: aws-architecture-scp-evaluation-boundaries
+labels: [AWS, "AWS Architecture Series"]
+verified: '2026-12-30'
+problem: "A service control policy is usually described as an organization-wide guardrail, and the documentation is precise about the four populations it does not reach. SCPs don't affect users or roles in the management account, and this also means that SCPs apply to member accounts that are designated as delegated administrators - so the account with the most privilege is the one the guardrail skips. SCPs do not affect any service-linked role. They affect only IAM users and roles that are managed by accounts that are part of the organization, so a bucket policy granting access to a principal outside the organization is unaffected. And because no permissions are granted by an SCP, the effective permissions are the logical intersection between what is allowed by the SCP and resource control policies and what is allowed by the identity-based and resource-based policies - which means an SCP that allows everything still denies a principal with no IAM policy of its own."
+builds: "A reading of an SCP as an intersection rather than a boundary: the four populations the documentation says it does not reach, why Allow and Deny propagate down the OU tree in opposite ways and what that makes FullAWSAccess, how a permissions boundary turns the intersection into a three-way AND, what happens to your attachments if the policy type is ever disabled, and which specific tasks AWS names as unrestrictable."
+verified_claims:
+  - claim: "SCPs do not grant permissions to the IAM users and IAM roles in your organization. No permissions are granted by an SCP."
+    source: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html
+  - claim: "The effective permissions are the logical intersection between what is allowed by the SCP and resource control policies (RCPs) and what is allowed by the identity-based and resource-based policies."
+    source: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html
+  - claim: "SCPs don't affect users or roles in the management account. They affect only the member accounts in your organization. This also means that SCPs apply to member accounts that are designated as delegated administrators."
+    source: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html
+  - claim: "SCPs affect only IAM users and roles that are managed by accounts that are part of the organization. SCPs don't affect resource-based policies directly. They also don't affect users or roles from accounts outside the organization."
+    source: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html
+  - claim: "That SCP doesn't apply to those outside users in account B. The SCP applies only to users that are managed by account A in the organization."
+    source: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html
+  - claim: "An SCP restricts permissions for IAM users and roles in member accounts, including the member account's root user."
+    source: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html
+  - claim: "a user or role in the affected account can't use that permission, even if the account administrator attaches the AdministratorAccess IAM policy with */* permissions to the user"
+    source: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html
+  - claim: "SCPs do not affect any service-linked role. Service-linked roles enable other AWS services to integrate with AWS Organizations and can't be restricted by SCPs."
+    source: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html
+  - claim: "If both a permissions boundary (an advanced IAM feature) and an SCP are present, then the boundary, the SCP, and the identity-based policy must all allow the action."
+    source: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html
+  - claim: "Any attachments of SCPs to AWS Organizations entities from before SCPs were disabled are lost and aren't automatically recoverable, although you can manually reattach them."
+    source: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html
+  - claim: "You should not remove the FullAWSAccess policy unless you modify or replace it with a separate policy with allowed actions, otherwise all AWS actions from member accounts will fail."
+    source: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html
+  - claim: "A user without any IAM permission policies has no access, even if the applicable SCPs allow all services and all actions."
+    source: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html
+  - claim: "SCPs are available only in an organization that has all features enabled."
+    source: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html
+  - claim: "Any action performed by the management account"
+    source: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html
+  - claim: "Register for the Enterprise support plan as the root user"
+    source: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html
+  - claim: "Provide trusted signer functionality for CloudFront private content"
+    source: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html
+  - claim: "AWS strongly recommends that you don't attach SCPs to the root of your organization without thoroughly testing the impact that the policy has on accounts."
+    source: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html
+  - claim: "For a permission to be allowed for a specific account, there must be an explicit Allow statement at every level from the root through each OU in the direct path to the account (including the target account itself)."
+    source: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps_evaluation.html
+  - claim: "SCP evaluation follows a deny-by-default model, meaning that any permissions not explicitly allowed in the SCPs are denied."
+    source: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps_evaluation.html
+  - claim: "For a permission to be denied for a specific account, any SCP from the root through each OU in the direct path to the account (including the target account itself) can deny that permission."
+    source: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps_evaluation.html
+  - claim: "If this policy is removed and not replaced at any level of the organization, all OUs and accounts under that level would be blocked from taking any actions."
+    source: https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps_evaluation.html
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">AWS Architecture Series &middot; #159 &middot; Governance</div>
+  <h1 class="post-title">The request your SCP never saw</h1>
+  <p class="post-subtitle">An SCP is described as an organization-wide guardrail. The documentation names four populations it does not reach, and the most privileged account in your estate is one of them.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Dec 2026</span>
+    <span>AWS Well-Architected &middot; Security</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      "We deny that at the organization level" is a sentence auditors accept and architects repeat. It is true
+      for most requests and false for four categories of them, and the four are listed in the documentation
+      rather than discovered. None of this is a defect; an SCP is an intersection operator, and an intersection
+      only constrains the things it intersects with.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>An SCP grants nothing, so it can only subtract</strong></div>
+      <div class="challenge-body">
+        <p>
+          Start with what it is not:
+          <em>&ldquo;SCPs do not grant permissions to the IAM users and IAM roles in your organization. No
+          permissions are granted by an SCP.&rdquo;</em> The model is stated as set arithmetic:
+          <em>&ldquo;The effective permissions are the logical intersection between what is allowed by the SCP
+          and resource control policies (RCPs) and what is allowed by the identity-based and resource-based
+          policies.&rdquo;</em>
+        </p>
+        <p>
+          Both directions of that follow, and both catch people. An SCP that allows everything grants nothing
+          &mdash;
+          <em>&ldquo;A user without any IAM permission policies has no access, even if the applicable SCPs allow
+          all services and all actions.&rdquo;</em> And an SCP that denies something cannot be overridden from
+          inside the account:
+          <em>&ldquo;a user or role in the affected account can't use that permission, even if the account
+          administrator attaches the AdministratorAccess IAM policy with */* permissions to the user&rdquo;</em>.
+        </p>
+        <p>
+          Add a permissions boundary and the intersection becomes three-way:
+          <em>&ldquo;If both a permissions boundary (an advanced IAM feature) and an SCP are present, then the
+          boundary, the SCP, and the identity-based policy must all allow the action.&rdquo;</em> Three
+          independent artefacts, usually owned by three different teams, every one of which can produce an
+          access-denied that looks like the other two's fault.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>Four populations the guardrail does not reach</strong></div>
+      <div class="challenge-body">
+        <p>
+          <strong>The management account.</strong> This is the one worth reading twice, because of the second
+          sentence:
+          <em>&ldquo;SCPs don't affect users or roles in the management account. They affect only the member
+          accounts in your organization. This also means that SCPs apply to member accounts that are designated
+          as delegated administrators.&rdquo;</em> So the account holding the most organization-wide privilege
+          is outside the control, while a member account you delegated administration to is inside it. If your
+          control story is "the SCP stops that", the management account is the gap, and the answer there is
+          operational rather than policy-based.
+        </p>
+        <p>
+          <strong>Service-linked roles.</strong>
+          <em>&ldquo;SCPs do not affect any service-linked role. Service-linked roles enable other AWS services
+          to integrate with AWS Organizations and can't be restricted by SCPs.&rdquo;</em> An action taken
+          through a service-linked role is an action your deny statement does not see.
+        </p>
+        <p>
+          <strong>Principals outside the organization.</strong>
+          <em>&ldquo;SCPs affect only IAM users and roles that are managed by accounts that are part of the
+          organization. SCPs don't affect resource-based policies directly. They also don't affect users or
+          roles from accounts outside the organization.&rdquo;</em> AWS works the example through: a bucket in
+          account A inside the organization, a bucket policy granting an outside account B, and
+          <em>&ldquo;That SCP doesn't apply to those outside users in account B. The SCP applies only to users
+          that are managed by account A in the organization.&rdquo;</em> An SCP is a control on your principals,
+          not on your resources &mdash; which is what resource control policies exist for.
+        </p>
+        <p>
+          <strong>Specific named tasks.</strong> AWS lists them, and they are an odd set precisely because they
+          are exceptions rather than a category:
+          <em>&ldquo;Any action performed by the management account&rdquo;</em>, any action through a
+          service-linked role,
+          <em>&ldquo;Register for the Enterprise support plan as the root user&rdquo;</em>,
+          <em>&ldquo;Provide trusted signer functionality for CloudFront private content&rdquo;</em>, reverse
+          DNS configuration for Lightsail and EC2 as the root user, and tasks on several AWS-related services.
+        </p>
+        <p>
+          What an SCP <em>does</em> reach is worth stating beside that, because it is the part people
+          underestimate:
+          <em>&ldquo;An SCP restricts permissions for IAM users and roles in member accounts, including the
+          member account's root user.&rdquo;</em> A member account's root user is inside the guardrail. The
+          management account's is not.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>Allow and Deny travel down the tree in opposite ways</strong></div>
+      <div class="challenge-body">
+        <p>
+          The asymmetry is the whole of SCP evaluation. Allow is conjunctive:
+          <em>&ldquo;For a permission to be allowed for a specific account, there must be an explicit Allow
+          statement at every level from the root through each OU in the direct path to the account (including
+          the target account itself).&rdquo;</em> because
+          <em>&ldquo;SCP evaluation follows a deny-by-default model, meaning that any permissions not explicitly
+          allowed in the SCPs are denied.&rdquo;</em>
+        </p>
+        <p>
+          Deny is disjunctive:
+          <em>&ldquo;For a permission to be denied for a specific account, any SCP from the root through each OU
+          in the direct path to the account (including the target account itself) can deny that
+          permission.&rdquo;</em> One Deny anywhere on the path wins; one missing Allow anywhere on the path
+          also wins. Both failure modes end in access-denied, and they need opposite fixes.
+        </p>
+        <p>
+          That is what <code>FullAWSAccess</code> is for, and why removing it is the classic
+          organization-shaped outage:
+          <em>&ldquo;If this policy is removed and not replaced at any level of the organization, all OUs and
+          accounts under that level would be blocked from taking any actions.&rdquo;</em> with the warning
+          stated separately too &mdash;
+          <em>&ldquo;You should not remove the FullAWSAccess policy unless you modify or replace it with a
+          separate policy with allowed actions, otherwise all AWS actions from member accounts will
+          fail.&rdquo;</em>
+        </p>
+        <p>
+          Interpretation rather than quotation: this is why allow-list SCP strategies are so much harder to
+          operate than deny-list ones. A deny list needs one statement in one place; an allow list needs a
+          correct Allow at every level of every path, maintained as the OU tree changes, and a gap anywhere
+          above an account is indistinguishable from an intentional denial when you are reading the policy from
+          the bottom.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">4</span><strong>Turning the policy type off destroys your attachments</strong></div>
+      <div class="challenge-body">
+        <p>
+          This one is a one-way door and it is easy to walk through while troubleshooting:
+          <em>&ldquo;Any attachments of SCPs to AWS Organizations entities from before SCPs were disabled are
+          lost and aren't automatically recoverable, although you can manually reattach them.&rdquo;</em>
+          Disabling the SCP policy type in a root detaches every SCP from every entity in it, and re-enabling
+          does not restore the topology &mdash; only the default <code>FullAWSAccess</code> attachments come
+          back.
+        </p>
+        <p>
+          The policies themselves survive; the <em>graph</em> of which policy is attached to which OU does not.
+          For an organization of any size that graph is the governance design, and it lives nowhere else unless
+          you put it somewhere. If your SCPs are not in version control with their attachment targets, a single
+          disable makes the reconstruction a research project.
+        </p>
+        <p>
+          Two prerequisites sit near this in the documentation and are worth checking before you plan anything:
+          <em>&ldquo;SCPs are available only in an organization that has all features enabled.&rdquo;</em> and
+          AWS's own deployment advice, which is unusually direct &mdash;
+          <em>&ldquo;AWS strongly recommends that you don't attach SCPs to the root of your organization without
+          thoroughly testing the impact that the policy has on accounts.&rdquo;</em>
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <img src="/blog/assets/diagrams/arch-159-scp-evaluation-boundaries.svg" alt="Diagram: why an AWS Organizations service control policy is an intersection operator rather than a universal guardrail - the four populations the documentation says it does not reach, the opposite ways Allow and Deny travel down the organizational unit tree, and the attachment graph that disabling the policy type destroys. On what an SCP is, SCPs do not grant permissions to the IAM users and IAM roles in your organization and no permissions are granted by an SCP; the effective permissions are the logical intersection between what is allowed by the SCP and resource control policies and what is allowed by the identity-based and resource-based policies. Both directions follow: a user without any IAM permission policies has no access even if the applicable SCPs allow all services and all actions, and a user or role in an affected account can't use a blocked permission even if the account administrator attaches the AdministratorAccess IAM policy with full permissions. If both a permissions boundary and an SCP are present, then the boundary, the SCP, and the identity-based policy must all allow the action, making it a three-way AND across artefacts usually owned by three different teams. Four populations sit outside the control. SCPs don't affect users or roles in the management account and affect only the member accounts in the organization. SCPs do not affect any service-linked role, because service-linked roles enable other AWS services to integrate with AWS Organizations and can't be restricted by SCPs. SCPs affect only IAM users and roles managed by accounts that are part of the organization, so they do not affect users or roles from accounts outside it - in AWS's worked example, a bucket in account A whose bucket policy grants an outside account B is unaffected, because the SCP applies only to users that are managed by account A. And SCPs don't affect resource-based policies directly, which is what resource control policies exist for. Two things that are inside the control are worth stating beside those: SCPs apply to member accounts that are designated as delegated administrators, and an SCP restricts permissions for IAM users and roles in member accounts including the member account's root user, while the management account's root user is outside. On evaluation, Allow is conjunctive, because for a permission to be allowed for a specific account there must be an explicit Allow statement at every level from the root through each OU in the direct path to the account including the account itself, and SCP evaluation follows a deny-by-default model in which any permissions not explicitly allowed are denied. Deny is disjunctive, because for a permission to be denied, any SCP from the root through each OU in the direct path can deny it. An access-denied under SCPs is therefore one of exactly two things, a Deny somewhere on the path or a missing Allow somewhere on the path, and the account's own attached policy answers neither question on its own. That asymmetry is also why removing the FullAWSAccess policy and not replacing it at any level would block all OUs and accounts under that level from taking any actions. Finally, disabling the SCP policy type in a root destroys the attachment topology: any attachments of SCPs to AWS Organizations entities from before SCPs were disabled are lost and aren't automatically recoverable, although they can be manually reattached, so the policies survive but the graph of which policy is attached to which organizational unit does not. AWS additionally lists tasks that SCPs cannot restrict at all, including any action performed by the management account, any action performed using permissions attached to a service-linked role, registering for the Enterprise support plan as the root user, providing trusted signer functionality for CloudFront private content, and configuring reverse DNS for a Lightsail email server and EC2 instance as the root user. The practical conclusion offered is to ask which principal will make the call before asking what the policy says, because if the answer is the management account, a service-linked role, or another organization's account, the SCP is the wrong instrument however the statement is written.">
+
+    <p>
+      Read the four exclusions together and a shape appears: an SCP constrains <em>principals your organization
+      manages, in member accounts, acting through roles that are not service-linked</em>. Every gap is a
+      principal outside that description. Which means the question to ask of any proposed guardrail is not "does
+      the policy deny this action" but "which principal will be making the call" &mdash; and if the answer is
+      the management account, a service-linked role, or somebody else's account, the SCP is the wrong
+      instrument no matter how the statement is written.
+    </p>
+    <p>
+      The resource-policy exclusion deserves its own note because it is the one most often assumed away.
+      <em>&ldquo;SCPs don't affect resource-based policies directly.&rdquo;</em> A deny on an object-write action stops <em>your</em> principals from writing; it does nothing to a bucket
+      policy that lets an external account write. Resource control policies are the organization-level control that
+      applies to the resource side, and the effective-permissions sentence quoted earlier names both:
+      the intersection includes
+      <em>&ldquo;what is allowed by the SCP and resource control policies (RCPs)&rdquo;</em>.
+    </p>
+    <p>
+      The two evaluation rules then give you a debugging procedure rather than a search. An access-denied under
+      SCPs is one of exactly two things: a Deny somewhere on the path from root to account, or a missing Allow
+      somewhere on that same path. Checking the account's own attached policy answers neither question on its
+      own, because both rules range over every level above it.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+
+    <h3>Exempting the management account is a bootstrap requirement, not an oversight</h3>
+    <p>
+      The management account is where SCPs are written and attached. An SCP that could restrict it could
+      restrict the ability to fix an SCP, and a single bad statement would be unrecoverable by any path that
+      does not involve AWS Support. Keeping the authoring account outside the control is the same reasoning that
+      keeps a root CA offline rather than in the trust chain it signs. That reading is mine; what the
+      documentation does is state the exemption and link its own best-practices guidance for the management
+      account, which is the page to read before deciding what may run there.
+    </p>
+
+    <h3>Not reaching service-linked roles keeps service integrations from becoming outages</h3>
+    <p>
+      A service-linked role exists so an AWS service can act on your behalf with a permission set the service
+      defines. If an SCP could narrow that set, every organization-wide deny statement would be a potential
+      break in any service that happened to need the denied action, discovered at the worst moment. Excluding
+      them trades a governance gap for predictability, and the gap is at least documented and enumerable.
+    </p>
+
+    <h3>Asymmetric Allow and Deny is what makes inheritance composable</h3>
+    <p>
+      If Allow were disjunctive, a permissive policy anywhere in the tree would undo a restriction above it and
+      delegation would be impossible. If Deny were conjunctive, a single OU could veto a restriction the
+      organization had decided on. Requiring Allow everywhere and honouring Deny anywhere is the only
+      combination where a parent's decision cannot be reversed by a child &mdash; which is what makes an OU tree
+      a delegation mechanism rather than a suggestion.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+
+    <h3>What an SCP reaches, and what it does not</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Principal or object</th><th>Restricted by an SCP?</th><th>The control that does apply</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>IAM users and roles in a member account</td>
+            <td>Yes</td>
+            <td>The SCP, intersected with their IAM policies</td>
+          </tr>
+          <tr>
+            <td>A member account's root user</td>
+            <td>Yes, explicitly</td>
+            <td>The SCP</td>
+          </tr>
+          <tr>
+            <td>A delegated administrator member account</td>
+            <td>Yes &mdash; stated explicitly</td>
+            <td>The SCP</td>
+          </tr>
+          <tr>
+            <td>Users and roles in the management account</td>
+            <td>No</td>
+            <td>Nothing at the SCP layer &mdash; the SCP page points to its own management-account best practices</td>
+          </tr>
+          <tr>
+            <td>Service-linked roles</td>
+            <td>No</td>
+            <td>The service's own role definition</td>
+          </tr>
+          <tr>
+            <td>Principals in accounts outside the organization</td>
+            <td>No</td>
+            <td>The resource-based policy, and resource control policies</td>
+          </tr>
+          <tr>
+            <td>Resource-based policies themselves</td>
+            <td>Not directly</td>
+            <td>Resource control policies (RCPs)</td>
+          </tr>
+          <tr>
+            <td>A principal with no IAM policy</td>
+            <td>Irrelevant &mdash; it has no access either way</td>
+            <td>An identity-based policy is still required</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Claiming an action is blocked org-wide</td>
+            <td>Name the principal before the policy</td>
+            <td>Four populations are documented as out of scope, and the management account is one</td>
+          </tr>
+          <tr>
+            <td>Running workloads in the management account</td>
+            <td>Don't &mdash; no SCP will constrain them</td>
+            <td>SCPs have no effect on users or roles in that account</td>
+          </tr>
+          <tr>
+            <td>Delegating administration of a service</td>
+            <td>Remember the delegated account stays inside the guardrail</td>
+            <td>AWS states this explicitly; the exemption is the management account, not the delegate</td>
+          </tr>
+          <tr>
+            <td>Stopping external access to a resource</td>
+            <td>Use a resource control policy or the resource policy</td>
+            <td>An SCP does not affect resource-based policies or outside principals</td>
+          </tr>
+          <tr>
+            <td>Choosing an allow-list strategy</td>
+            <td>Budget for maintaining an Allow at every level of every path</td>
+            <td>Allow is conjunctive; one gap anywhere above an account denies it</td>
+          </tr>
+          <tr>
+            <td>Debugging an organization access-denied</td>
+            <td>Walk the whole path from root, both for a Deny and for a missing Allow</td>
+            <td>Both rules range over every level, so the account's own policy answers neither</td>
+          </tr>
+          <tr>
+            <td>Touching <code>FullAWSAccess</code></td>
+            <td>Replace before removing, never after</td>
+            <td>Removing it without a replacement blocks every action below that level</td>
+          </tr>
+          <tr>
+            <td>Disabling the SCP policy type to troubleshoot</td>
+            <td>Export the attachment graph first</td>
+            <td>Attachments are lost and are not automatically recoverable</td>
+          </tr>
+          <tr>
+            <td>Attaching anything at the organization root</td>
+            <td>Test on one OU with a few accounts first</td>
+            <td>AWS strongly recommends against attaching to the root untested</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running</h3>
+    <ul>
+      <li>
+        What runs in the management account. Anything there is outside every SCP you have written.
+      </li>
+      <li>
+        Which service-linked roles exist in accounts your deny statements are meant to cover, and what they are
+        permitted to do.
+      </li>
+      <li>
+        Resource policies granting principals outside the organization, against the assumption that an SCP
+        covers them.
+      </li>
+      <li>
+        Whether the SCP-to-OU attachment graph exists anywhere outside the Organizations console.
+      </li>
+      <li>
+        Every path from root to account for a missing Allow, not only the policy attached to the account.
+      </li>
+      <li>
+        Whether a permissions boundary is also in play on the roles you are reasoning about &mdash; three
+        artefacts must all allow the action.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      The useful reframing is in AWS's own sentence: effective permissions are an <em>intersection</em>. An
+      intersection says nothing about anything outside the sets it operates on, and the four documented
+      exclusions are exactly the principals that fall outside. Read that way, none of them is surprising &mdash;
+      and the habit of saying "we block that at the org level" without naming the principal is where the
+      surprise comes from.
+    </p>
+    <p>
+      The two exclusions that do real damage in practice are the management account and resource-based policies,
+      because both are places where a reasonable person expects coverage and the documentation says there is
+      none. The others are narrow enough to enumerate.
+    </p>
+    <p>
+      The one I would act on is the attachment graph. Policies in version control without their attachment
+      targets are half a backup, and the only operation that destroys the other half is one somebody reaches for
+      while already troubleshooting.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Cost &mdash; S3 storage class transitions and the minimum durations you pay for anyway: which classes bill a minimum storage duration, what a lifecycle transition costs per object, and why moving small objects to a colder class can raise the bill.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html" target="_blank" rel="noopener">Service control policies (SCPs) &#8212; that no permissions are granted by an SCP, the effective-permissions intersection including RCPs, that SCPs do not affect the management account while applying to delegated administrator member accounts, that they do not affect service-linked roles, resource-based policies or principals outside the organization with the worked bucket example, that a member account's root user is covered, the three-way requirement when a permissions boundary is present, the loss of attachments when the policy type is disabled, the <code>FullAWSAccess</code> warning, the all-features prerequisite, the recommendation against attaching untested policies at the root, and the list of tasks SCPs cannot restrict</a></li>
+      <li><a href="https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps_evaluation.html" target="_blank" rel="noopener">SCP evaluation &#8212; that an Allow is required at every level from the root through each OU in the direct path, the deny-by-default model, that any SCP on the path can deny a permission, and what removing <code>FullAWSAccess</code> at any level does to everything below it</a></li>
+      <li><a href="https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps_attach.html" target="_blank" rel="noopener">Attaching and detaching service control policies &#8212; further reading on attachment mechanics; no claim in this post rests on it</a></li>
+    </ul>
+  </div>
+
+</div>

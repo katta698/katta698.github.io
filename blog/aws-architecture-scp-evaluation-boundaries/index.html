@@ -1,0 +1,769 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>AWS Architecture Series #159 — The request your SCP never saw | Jayanth Katta Blog</title>
+<meta name="description" content="A service control policy is usually described as an organization-wide guardrail, and the documentation is precise about the four populations it does not reach. SCPs don&#x27;t affect users or roles in the management account, and this also means that SCPs apply to member accounts that are designated as delegated administrators - so the account with the most privilege is the one the guardrail skips. SCPs do not affect any service-linked role. They affect only IAM users and roles that are managed by accounts that are part of the organization, so a bucket policy granting access to a principal outside the organization is unaffected. And because no permissions are granted by an SCP, the effective permissions are the logical intersection between what is allowed by the SCP and resource control policies and what is allowed by the identity-based and resource-based policies - which means an SCP that allows everything still denies a principal with no IAM policy of its own."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="The request your SCP never saw"/>
+<meta property="og:description" content="A service control policy is usually described as an organization-wide guardrail, and the documentation is precise about the four populations it does not reach. SCPs don&#x27;t affect users or roles in the management account, and this also means that SCPs apply to member accounts that are designated as delegated administrators - so the account with the most privilege is the one the guardrail skips. SCPs do not affect any service-linked role. They affect only IAM users and roles that are managed by accounts that are part of the organization, so a bucket policy granting access to a principal outside the organization is unaffected. And because no permissions are granted by an SCP, the effective permissions are the logical intersection between what is allowed by the SCP and resource control policies and what is allowed by the identity-based and resource-based policies - which means an SCP that allows everything still denies a principal with no IAM policy of its own."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/aws-architecture-scp-evaluation-boundaries/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="The request your SCP never saw"/>
+<meta name="twitter:description" content="A service control policy is usually described as an organization-wide guardrail, and the documentation is precise about the four populations it does not reach. SCPs don&#x27;t affect users or roles in the management account, and this also means that SCPs apply to member accounts that are designated as delegated administrators - so the account with the most privilege is the one the guardrail skips. SCPs do not affect any service-linked role. They affect only IAM users and roles that are managed by accounts that are part of the organization, so a bucket policy granting access to a principal outside the organization is unaffected. And because no permissions are granted by an SCP, the effective permissions are the logical intersection between what is allowed by the SCP and resource control policies and what is allowed by the identity-based and resource-based policies - which means an SCP that allows everything still denies a principal with no IAM policy of its own."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/aws-architecture-scp-evaluation-boundaries/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/brand-mark-96.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=b6826ef1"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=3de025b7" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=3de025b7">
+<script src="/blog/assets/site-footer.js?v=3de025b7" data-site-footer defer></script>
+<script type="application/ld+json" id="blog-schema">{"@context":"https://schema.org","@graph":[{"@type":"BlogPosting","headline":"AWS Architecture Series #159 — The request your SCP never saw","url":"https://jayanthkatta.com/blog/aws-architecture-scp-evaluation-boundaries/","mainEntityOfPage":"https://jayanthkatta.com/blog/aws-architecture-scp-evaluation-boundaries/","datePublished":"2026-12-30","author":{"@type":"Person","name":"Jayanth Katta","url":"https://jayanthkatta.com/"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://jayanthkatta.com/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://jayanthkatta.com/blog/"},{"@type":"ListItem","position":3,"name":"AWS Architecture Series #159 — The request your SCP never saw","item":"https://jayanthkatta.com/blog/aws-architecture-scp-evaluation-boundaries/"}]}]}</script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>AWS Architecture Series #159 — The request your SCP never saw…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span></div>
+      <h1>AWS Architecture Series #159 — The request your SCP never saw</h1>
+      <p class="post-description">A service control policy is usually described as an organization-wide guardrail, and the documentation is precise about the four populations it does not reach. SCPs don't affect users or roles in the management account, and this also means that SCPs apply to member accounts that are designated as delegated administrators - so the account with the most privilege is the one the guardrail skips. SCPs do not affect any service-linked role. They affect only IAM users and roles that are managed by accounts that are part of the organization, so a bucket policy granting access to a principal outside the organization is unaffected. And because no permissions are granted by an SCP, the effective permissions are the logical intersection between what is allowed by the SCP and resource control policies and what is allowed by the identity-based and resource-based policies - which means an SCP that allows everything still denies a principal with no IAM policy of its own.</p>
+      <div class="post-info">
+        <span>Dec 30, 2026</span>
+        <span class="post-info-dot"></span>
+        <span>13 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 30 December 2026.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="aws-architecture-scp-evaluation-boundaries" data-topics="AWS,Architecture,AWS Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official AWS Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      "We deny that at the organization level" is a sentence auditors accept and architects repeat. It is true
+      for most requests and false for four categories of them, and the four are listed in the documentation
+      rather than discovered. None of this is a defect; an SCP is an intersection operator, and an intersection
+      only constrains the things it intersects with.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>An SCP grants nothing, so it can only subtract</strong></div>
+      <div class="challenge-body">
+        <p>
+          Start with what it is not:
+          <em>&ldquo;SCPs do not grant permissions to the IAM users and IAM roles in your organization. No
+          permissions are granted by an SCP.&rdquo;</em> The model is stated as set arithmetic:
+          <em>&ldquo;The effective permissions are the logical intersection between what is allowed by the SCP
+          and resource control policies (RCPs) and what is allowed by the identity-based and resource-based
+          policies.&rdquo;</em>
+        </p>
+        <p>
+          Both directions of that follow, and both catch people. An SCP that allows everything grants nothing
+          &mdash;
+          <em>&ldquo;A user without any IAM permission policies has no access, even if the applicable SCPs allow
+          all services and all actions.&rdquo;</em> And an SCP that denies something cannot be overridden from
+          inside the account:
+          <em>&ldquo;a user or role in the affected account can't use that permission, even if the account
+          administrator attaches the AdministratorAccess IAM policy with */* permissions to the user&rdquo;</em>.
+        </p>
+        <p>
+          Add a permissions boundary and the intersection becomes three-way:
+          <em>&ldquo;If both a permissions boundary (an advanced IAM feature) and an SCP are present, then the
+          boundary, the SCP, and the identity-based policy must all allow the action.&rdquo;</em> Three
+          independent artefacts, usually owned by three different teams, every one of which can produce an
+          access-denied that looks like the other two's fault.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>Four populations the guardrail does not reach</strong></div>
+      <div class="challenge-body">
+        <p>
+          <strong>The management account.</strong> This is the one worth reading twice, because of the second
+          sentence:
+          <em>&ldquo;SCPs don't affect users or roles in the management account. They affect only the member
+          accounts in your organization. This also means that SCPs apply to member accounts that are designated
+          as delegated administrators.&rdquo;</em> So the account holding the most organization-wide privilege
+          is outside the control, while a member account you delegated administration to is inside it. If your
+          control story is "the SCP stops that", the management account is the gap, and the answer there is
+          operational rather than policy-based.
+        </p>
+        <p>
+          <strong>Service-linked roles.</strong>
+          <em>&ldquo;SCPs do not affect any service-linked role. Service-linked roles enable other AWS services
+          to integrate with AWS Organizations and can't be restricted by SCPs.&rdquo;</em> An action taken
+          through a service-linked role is an action your deny statement does not see.
+        </p>
+        <p>
+          <strong>Principals outside the organization.</strong>
+          <em>&ldquo;SCPs affect only IAM users and roles that are managed by accounts that are part of the
+          organization. SCPs don't affect resource-based policies directly. They also don't affect users or
+          roles from accounts outside the organization.&rdquo;</em> AWS works the example through: a bucket in
+          account A inside the organization, a bucket policy granting an outside account B, and
+          <em>&ldquo;That SCP doesn't apply to those outside users in account B. The SCP applies only to users
+          that are managed by account A in the organization.&rdquo;</em> An SCP is a control on your principals,
+          not on your resources &mdash; which is what resource control policies exist for.
+        </p>
+        <p>
+          <strong>Specific named tasks.</strong> AWS lists them, and they are an odd set precisely because they
+          are exceptions rather than a category:
+          <em>&ldquo;Any action performed by the management account&rdquo;</em>, any action through a
+          service-linked role,
+          <em>&ldquo;Register for the Enterprise support plan as the root user&rdquo;</em>,
+          <em>&ldquo;Provide trusted signer functionality for CloudFront private content&rdquo;</em>, reverse
+          DNS configuration for Lightsail and EC2 as the root user, and tasks on several AWS-related services.
+        </p>
+        <p>
+          What an SCP <em>does</em> reach is worth stating beside that, because it is the part people
+          underestimate:
+          <em>&ldquo;An SCP restricts permissions for IAM users and roles in member accounts, including the
+          member account's root user.&rdquo;</em> A member account's root user is inside the guardrail. The
+          management account's is not.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>Allow and Deny travel down the tree in opposite ways</strong></div>
+      <div class="challenge-body">
+        <p>
+          The asymmetry is the whole of SCP evaluation. Allow is conjunctive:
+          <em>&ldquo;For a permission to be allowed for a specific account, there must be an explicit Allow
+          statement at every level from the root through each OU in the direct path to the account (including
+          the target account itself).&rdquo;</em> because
+          <em>&ldquo;SCP evaluation follows a deny-by-default model, meaning that any permissions not explicitly
+          allowed in the SCPs are denied.&rdquo;</em>
+        </p>
+        <p>
+          Deny is disjunctive:
+          <em>&ldquo;For a permission to be denied for a specific account, any SCP from the root through each OU
+          in the direct path to the account (including the target account itself) can deny that
+          permission.&rdquo;</em> One Deny anywhere on the path wins; one missing Allow anywhere on the path
+          also wins. Both failure modes end in access-denied, and they need opposite fixes.
+        </p>
+        <p>
+          That is what <code>FullAWSAccess</code> is for, and why removing it is the classic
+          organization-shaped outage:
+          <em>&ldquo;If this policy is removed and not replaced at any level of the organization, all OUs and
+          accounts under that level would be blocked from taking any actions.&rdquo;</em> with the warning
+          stated separately too &mdash;
+          <em>&ldquo;You should not remove the FullAWSAccess policy unless you modify or replace it with a
+          separate policy with allowed actions, otherwise all AWS actions from member accounts will
+          fail.&rdquo;</em>
+        </p>
+        <p>
+          Interpretation rather than quotation: this is why allow-list SCP strategies are so much harder to
+          operate than deny-list ones. A deny list needs one statement in one place; an allow list needs a
+          correct Allow at every level of every path, maintained as the OU tree changes, and a gap anywhere
+          above an account is indistinguishable from an intentional denial when you are reading the policy from
+          the bottom.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">4</span><strong>Turning the policy type off destroys your attachments</strong></div>
+      <div class="challenge-body">
+        <p>
+          This one is a one-way door and it is easy to walk through while troubleshooting:
+          <em>&ldquo;Any attachments of SCPs to AWS Organizations entities from before SCPs were disabled are
+          lost and aren't automatically recoverable, although you can manually reattach them.&rdquo;</em>
+          Disabling the SCP policy type in a root detaches every SCP from every entity in it, and re-enabling
+          does not restore the topology &mdash; only the default <code>FullAWSAccess</code> attachments come
+          back.
+        </p>
+        <p>
+          The policies themselves survive; the <em>graph</em> of which policy is attached to which OU does not.
+          For an organization of any size that graph is the governance design, and it lives nowhere else unless
+          you put it somewhere. If your SCPs are not in version control with their attachment targets, a single
+          disable makes the reconstruction a research project.
+        </p>
+        <p>
+          Two prerequisites sit near this in the documentation and are worth checking before you plan anything:
+          <em>&ldquo;SCPs are available only in an organization that has all features enabled.&rdquo;</em> and
+          AWS's own deployment advice, which is unusually direct &mdash;
+          <em>&ldquo;AWS strongly recommends that you don't attach SCPs to the root of your organization without
+          thoroughly testing the impact that the policy has on accounts.&rdquo;</em>
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <img src="/blog/assets/diagrams/arch-159-scp-evaluation-boundaries.svg" alt="Diagram: why an AWS Organizations service control policy is an intersection operator rather than a universal guardrail - the four populations the documentation says it does not reach, the opposite ways Allow and Deny travel down the organizational unit tree, and the attachment graph that disabling the policy type destroys. On what an SCP is, SCPs do not grant permissions to the IAM users and IAM roles in your organization and no permissions are granted by an SCP; the effective permissions are the logical intersection between what is allowed by the SCP and resource control policies and what is allowed by the identity-based and resource-based policies. Both directions follow: a user without any IAM permission policies has no access even if the applicable SCPs allow all services and all actions, and a user or role in an affected account can't use a blocked permission even if the account administrator attaches the AdministratorAccess IAM policy with full permissions. If both a permissions boundary and an SCP are present, then the boundary, the SCP, and the identity-based policy must all allow the action, making it a three-way AND across artefacts usually owned by three different teams. Four populations sit outside the control. SCPs don't affect users or roles in the management account and affect only the member accounts in the organization. SCPs do not affect any service-linked role, because service-linked roles enable other AWS services to integrate with AWS Organizations and can't be restricted by SCPs. SCPs affect only IAM users and roles managed by accounts that are part of the organization, so they do not affect users or roles from accounts outside it - in AWS's worked example, a bucket in account A whose bucket policy grants an outside account B is unaffected, because the SCP applies only to users that are managed by account A. And SCPs don't affect resource-based policies directly, which is what resource control policies exist for. Two things that are inside the control are worth stating beside those: SCPs apply to member accounts that are designated as delegated administrators, and an SCP restricts permissions for IAM users and roles in member accounts including the member account's root user, while the management account's root user is outside. On evaluation, Allow is conjunctive, because for a permission to be allowed for a specific account there must be an explicit Allow statement at every level from the root through each OU in the direct path to the account including the account itself, and SCP evaluation follows a deny-by-default model in which any permissions not explicitly allowed are denied. Deny is disjunctive, because for a permission to be denied, any SCP from the root through each OU in the direct path can deny it. An access-denied under SCPs is therefore one of exactly two things, a Deny somewhere on the path or a missing Allow somewhere on the path, and the account's own attached policy answers neither question on its own. That asymmetry is also why removing the FullAWSAccess policy and not replacing it at any level would block all OUs and accounts under that level from taking any actions. Finally, disabling the SCP policy type in a root destroys the attachment topology: any attachments of SCPs to AWS Organizations entities from before SCPs were disabled are lost and aren't automatically recoverable, although they can be manually reattached, so the policies survive but the graph of which policy is attached to which organizational unit does not. AWS additionally lists tasks that SCPs cannot restrict at all, including any action performed by the management account, any action performed using permissions attached to a service-linked role, registering for the Enterprise support plan as the root user, providing trusted signer functionality for CloudFront private content, and configuring reverse DNS for a Lightsail email server and EC2 instance as the root user. The practical conclusion offered is to ask which principal will make the call before asking what the policy says, because if the answer is the management account, a service-linked role, or another organization's account, the SCP is the wrong instrument however the statement is written.">
+
+    <p>
+      Read the four exclusions together and a shape appears: an SCP constrains <em>principals your organization
+      manages, in member accounts, acting through roles that are not service-linked</em>. Every gap is a
+      principal outside that description. Which means the question to ask of any proposed guardrail is not "does
+      the policy deny this action" but "which principal will be making the call" &mdash; and if the answer is
+      the management account, a service-linked role, or somebody else's account, the SCP is the wrong
+      instrument no matter how the statement is written.
+    </p>
+    <p>
+      The resource-policy exclusion deserves its own note because it is the one most often assumed away.
+      <em>&ldquo;SCPs don't affect resource-based policies directly.&rdquo;</em> A deny on an object-write action stops <em>your</em> principals from writing; it does nothing to a bucket
+      policy that lets an external account write. Resource control policies are the organization-level control that
+      applies to the resource side, and the effective-permissions sentence quoted earlier names both:
+      the intersection includes
+      <em>&ldquo;what is allowed by the SCP and resource control policies (RCPs)&rdquo;</em>.
+    </p>
+    <p>
+      The two evaluation rules then give you a debugging procedure rather than a search. An access-denied under
+      SCPs is one of exactly two things: a Deny somewhere on the path from root to account, or a missing Allow
+      somewhere on that same path. Checking the account's own attached policy answers neither question on its
+      own, because both rules range over every level above it.
+    </p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <h3>Exempting the management account is a bootstrap requirement, not an oversight</h3>
+    <p>
+      The management account is where SCPs are written and attached. An SCP that could restrict it could
+      restrict the ability to fix an SCP, and a single bad statement would be unrecoverable by any path that
+      does not involve AWS Support. Keeping the authoring account outside the control is the same reasoning that
+      keeps a root CA offline rather than in the trust chain it signs. That reading is mine; what the
+      documentation does is state the exemption and link its own best-practices guidance for the management
+      account, which is the page to read before deciding what may run there.
+    </p>
+
+    <h3>Not reaching service-linked roles keeps service integrations from becoming outages</h3>
+    <p>
+      A service-linked role exists so an AWS service can act on your behalf with a permission set the service
+      defines. If an SCP could narrow that set, every organization-wide deny statement would be a potential
+      break in any service that happened to need the denied action, discovered at the worst moment. Excluding
+      them trades a governance gap for predictability, and the gap is at least documented and enumerable.
+    </p>
+
+    <h3>Asymmetric Allow and Deny is what makes inheritance composable</h3>
+    <p>
+      If Allow were disjunctive, a permissive policy anywhere in the tree would undo a restriction above it and
+      delegation would be impossible. If Deny were conjunctive, a single OU could veto a restriction the
+      organization had decided on. Requiring Allow everywhere and honouring Deny anywhere is the only
+      combination where a parent's decision cannot be reversed by a child &mdash; which is what makes an OU tree
+      a delegation mechanism rather than a suggestion.
+    </p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <h3>What an SCP reaches, and what it does not</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Principal or object</th><th>Restricted by an SCP?</th><th>The control that does apply</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>IAM users and roles in a member account</td>
+            <td>Yes</td>
+            <td>The SCP, intersected with their IAM policies</td>
+          </tr>
+          <tr>
+            <td>A member account's root user</td>
+            <td>Yes, explicitly</td>
+            <td>The SCP</td>
+          </tr>
+          <tr>
+            <td>A delegated administrator member account</td>
+            <td>Yes &mdash; stated explicitly</td>
+            <td>The SCP</td>
+          </tr>
+          <tr>
+            <td>Users and roles in the management account</td>
+            <td>No</td>
+            <td>Nothing at the SCP layer &mdash; the SCP page points to its own management-account best practices</td>
+          </tr>
+          <tr>
+            <td>Service-linked roles</td>
+            <td>No</td>
+            <td>The service's own role definition</td>
+          </tr>
+          <tr>
+            <td>Principals in accounts outside the organization</td>
+            <td>No</td>
+            <td>The resource-based policy, and resource control policies</td>
+          </tr>
+          <tr>
+            <td>Resource-based policies themselves</td>
+            <td>Not directly</td>
+            <td>Resource control policies (RCPs)</td>
+          </tr>
+          <tr>
+            <td>A principal with no IAM policy</td>
+            <td>Irrelevant &mdash; it has no access either way</td>
+            <td>An identity-based policy is still required</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Claiming an action is blocked org-wide</td>
+            <td>Name the principal before the policy</td>
+            <td>Four populations are documented as out of scope, and the management account is one</td>
+          </tr>
+          <tr>
+            <td>Running workloads in the management account</td>
+            <td>Don't &mdash; no SCP will constrain them</td>
+            <td>SCPs have no effect on users or roles in that account</td>
+          </tr>
+          <tr>
+            <td>Delegating administration of a service</td>
+            <td>Remember the delegated account stays inside the guardrail</td>
+            <td>AWS states this explicitly; the exemption is the management account, not the delegate</td>
+          </tr>
+          <tr>
+            <td>Stopping external access to a resource</td>
+            <td>Use a resource control policy or the resource policy</td>
+            <td>An SCP does not affect resource-based policies or outside principals</td>
+          </tr>
+          <tr>
+            <td>Choosing an allow-list strategy</td>
+            <td>Budget for maintaining an Allow at every level of every path</td>
+            <td>Allow is conjunctive; one gap anywhere above an account denies it</td>
+          </tr>
+          <tr>
+            <td>Debugging an organization access-denied</td>
+            <td>Walk the whole path from root, both for a Deny and for a missing Allow</td>
+            <td>Both rules range over every level, so the account's own policy answers neither</td>
+          </tr>
+          <tr>
+            <td>Touching <code>FullAWSAccess</code></td>
+            <td>Replace before removing, never after</td>
+            <td>Removing it without a replacement blocks every action below that level</td>
+          </tr>
+          <tr>
+            <td>Disabling the SCP policy type to troubleshoot</td>
+            <td>Export the attachment graph first</td>
+            <td>Attachments are lost and are not automatically recoverable</td>
+          </tr>
+          <tr>
+            <td>Attaching anything at the organization root</td>
+            <td>Test on one OU with a few accounts first</td>
+            <td>AWS strongly recommends against attaching to the root untested</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running</h3>
+    <ul>
+      <li>
+        What runs in the management account. Anything there is outside every SCP you have written.
+      </li>
+      <li>
+        Which service-linked roles exist in accounts your deny statements are meant to cover, and what they are
+        permitted to do.
+      </li>
+      <li>
+        Resource policies granting principals outside the organization, against the assumption that an SCP
+        covers them.
+      </li>
+      <li>
+        Whether the SCP-to-OU attachment graph exists anywhere outside the Organizations console.
+      </li>
+      <li>
+        Every path from root to account for a missing Allow, not only the policy attached to the account.
+      </li>
+      <li>
+        Whether a permissions boundary is also in play on the roles you are reasoning about &mdash; three
+        artefacts must all allow the action.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      The useful reframing is in AWS's own sentence: effective permissions are an <em>intersection</em>. An
+      intersection says nothing about anything outside the sets it operates on, and the four documented
+      exclusions are exactly the principals that fall outside. Read that way, none of them is surprising &mdash;
+      and the habit of saying "we block that at the org level" without naming the principal is where the
+      surprise comes from.
+    </p>
+    <p>
+      The two exclusions that do real damage in practice are the management account and resource-based policies,
+      because both are places where a reasonable person expects coverage and the documentation says there is
+      none. The others are narrow enough to enumerate.
+    </p>
+    <p>
+      The one I would act on is the attachment graph. Policies in version control without their attachment
+      targets are half a backup, and the only operation that destroys the other half is one somebody reaches for
+      while already troubleshooting.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Cost &mdash; S3 storage class transitions and the minimum durations you pay for anyway: which classes bill a minimum storage duration, what a lifecycle transition costs per object, and why moving small objects to a colder class can raise the bill.</p>
+    </div>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official AWS Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html" target="_blank" rel="noopener">Service control policies (SCPs) &#8212; that no permissions are granted by an SCP, the effective-permissions intersection including RCPs, that SCPs do not affect the management account while applying to delegated administrator member accounts, that they do not affect service-linked roles, resource-based policies or principals outside the organization with the worked bucket example, that a member account's root user is covered, the three-way requirement when a permissions boundary is present, the loss of attachments when the policy type is disabled, the <code>FullAWSAccess</code> warning, the all-features prerequisite, the recommendation against attaching untested policies at the root, and the list of tasks SCPs cannot restrict</a></li>
+      <li><a href="https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps_evaluation.html" target="_blank" rel="noopener">SCP evaluation &#8212; that an Allow is required at every level from the root through each OU in the direct path, the deny-by-default model, that any SCP on the path can deny a permission, and what removing <code>FullAWSAccess</code> at any level does to everything below it</a></li>
+      <li><a href="https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps_attach.html" target="_blank" rel="noopener">Attaching and detaching service control policies &#8212; further reading on attachment mechanics; no claim in this post rests on it</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/observability-architecture-cloudwatch-percentiles-raw-datapoints/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">Observability Architecture Series #3 — p99 is a property of how you publish, not of your traffic, and the aggregation CloudWatch recommends throws it away</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/aws-architecture-scp-evaluation-boundaries/';
+      this.page.identifier = 'aws-architecture-scp-evaluation-boundaries';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=3de025b7"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>
