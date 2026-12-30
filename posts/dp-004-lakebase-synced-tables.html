@@ -1,0 +1,147 @@
+---
+title: "Data Series #4 — Lakebase puts Postgres in the lakehouse, and the sync mode you pick is a cost decision disguised as a latency one"
+date: '2026-12-30T10:00:00'
+labels:
+- Databases & Ops
+- Data Series
+- Databricks
+- PostgreSQL
+slug: dataplatform-architecture-lakebase-synced-tables
+verified: '2026-12-30'
+verified_claims:
+  - claim: "Lakebase is a fully managed Postgres database integrated into the Databricks platform."
+    source: https://docs.databricks.com/aws/en/oltp/
+  - claim: "Synced tables let you serve analytics-grade data from Unity Catalog through Lakebase Postgres, described in the documentation as reverse extract, transform, and load (ETL)."
+    source: https://docs.databricks.com/aws/en/oltp/sync-data/sync-table
+  - claim: "The synced table created in Postgres is read-only, and the data flows from Unity Catalog into Lakebase Postgres."
+    source: https://docs.databricks.com/aws/en/oltp/sync-data/sync-table
+  - claim: "Snapshot mode copies all data on each sync and is recommended when source changes exceed 10% of rows per cycle; snapshot reads the entire source when it reloads the table, so the source only needs to support SELECT *."
+    source: https://docs.databricks.com/aws/en/oltp/sync-data/sync-table
+  - claim: "Triggered mode runs on demand or at intervals and is documented as a good cost/lag balance, but becomes expensive if run at intervals under five minutes."
+    source: https://docs.databricks.com/aws/en/oltp/sync-data/sync-table
+  - claim: "Continuous mode streams changes with seconds of latency, is the lowest lag and highest cost option, and has a minimum 15-second interval."
+    source: https://docs.databricks.com/aws/en/oltp/sync-data/sync-table
+  - claim: "Triggered and continuous modes require that the source provide a change data feed, either through write-time change data feed or automatic change data feed."
+    source: https://docs.databricks.com/aws/en/oltp/sync-data/sync-table
+  - claim: "Columns in the primary key are not nullable in the synced table, and rows with nulls in primary key columns are excluded from the sync."
+    source: https://docs.databricks.com/aws/en/oltp/sync-data/sync-table
+  - claim: "Lakebase can store Postgres changes as Delta tables for downstream pipelines and audit. This capability is in Public Preview."
+    source: https://docs.databricks.com/aws/en/oltp/
+  - claim: "Databricks Free Edition includes Lakebase with one project per account and scale-to-zero compute."
+    source: https://docs.databricks.com/aws/en/getting-started/free-edition-limitations
+---
+
+<div class="section">
+<h2>Business Challenge</h2>
+
+<p>An application needs to answer a question in fifteen milliseconds that the warehouse answers in four seconds.</p>
+
+<p>It is one of the oldest shapes in this job. A customer-facing screen needs a number — a lifetime value, a risk band, a recommendation — that is computed from two years of history. The history lives in the analytics platform. The screen cannot wait for it.</p>
+
+<p>The standard answer is reverse ETL: a scheduled job that copies the computed result out of the warehouse and into an operational database the application already queries. Every team that has built one knows the failure modes. The job falls behind and nobody notices because the table still returns rows. The schema changes upstream and the copy keeps serving yesterday's shape. The operational database becomes a second source of truth that nobody governs, and eventually somebody writes to it directly "just this once."</p>
+
+<p>Databricks' answer is to move the operational database inside the platform. The documentation defines Lakebase as <strong>"a fully managed Postgres database integrated into the Databricks platform,"</strong> and synced tables as the mechanism that <strong>"let you serve analytics-grade data from Unity Catalog through Lakebase Postgres."</strong> The documentation calls this what it is: <strong>"reverse extract, transform, and load (ETL)."</strong></p>
+
+<p>The interesting part is not that it exists. It is that the three sync modes make an explicit, documented cost-versus-lag trade that most hand-built reverse ETL pipelines make by accident.</p>
+</div>
+
+<div class="section">
+<h2>Architecture</h2>
+
+<img src="/blog/assets/diagrams/dp002-lakebase-sync.svg" alt="Diagram: a Unity Catalog table syncs one-way into a read-only synced table in Lakebase Postgres, which an application queries with a standard Postgres driver; below, the three sync modes — snapshot, which copies everything and needs only SELECT on the source; triggered, which balances cost and lag but is expensive under five-minute intervals; and continuous, which streams with seconds of lag at the highest cost and a minimum fifteen-second interval." style="width:100%;max-width:1040px">
+
+<p class="obs-diagcap">One direction only. The Postgres copy is read-only, and triggered and continuous both require a change data feed on the source.</p>
+
+<h3>What a synced table is</h3>
+
+<p>A synced table is two objects that stay in step: a Unity Catalog object that describes the sync, and a read-only table in Postgres that the application queries with an ordinary driver. The direction is fixed — Unity Catalog is the source, Postgres is the copy.</p>
+
+<p>That read-only constraint is doing more work than it looks. It means the synced table cannot drift into being a second source of truth, because nothing can write to it. The application's own transactional tables live beside it in the same Postgres database, and those are writable. The separation is structural rather than conventional, which is the difference between a rule and a guarantee.</p>
+
+<h3>The three modes, and what each actually requires</h3>
+
+<p><strong>Snapshot</strong> copies all data on each sync. The documentation recommends it when "source changes &gt;10% of rows per cycle," and it is the only mode whose source requirement is trivial: standard <code>SELECT</code> support and nothing else. If more than a tenth of the table moves every cycle, reading the change feed costs more than re-reading the table.</p>
+
+<p><strong>Triggered</strong> runs on demand or on a schedule, and is documented as offering a "good cost/lag balance." It carries an explicit warning — it becomes "expensive if run &lt;5min intervals." That is a useful number, because five minutes is exactly where product managers start asking for "near real time."</p>
+
+<p><strong>Continuous</strong> streams changes with seconds of latency. The documentation is blunt about the trade: "lowest lag, highest cost," with a "minimum 15-second interval."</p>
+
+<p>Both triggered and continuous share a hard prerequisite: "the source must provide a change data feed," either written at write time or produced automatically. And every synced table needs a primary key, whose "columns in the primary key are not nullable in the synced table." Read the next sentence of that page too, because it is the one that bites: "Rows with nulls in primary key columns are <em>excluded from the sync</em>." Not rejected, not flagged — excluded. A nullable key column upstream means rows that simply never arrive, in a destination table that looks healthy.</p>
+
+<h3>The reverse direction</h3>
+
+<p>Traffic is not purely one-way at the platform level, even though a given synced table is. The Lakebase documentation lists the ability to "Store Postgres changes as Delta tables for downstream pipelines and audit," currently in Public Preview. So the operational writes an application makes to its own Postgres tables can land back in the lakehouse as Delta — which is the other half of the loop, and the half that usually gets built as a bespoke CDC pipeline.</p>
+
+<h3>What Free Edition gives you</h3>
+
+<p>Free Edition includes Lakebase with "one project per account" and "scale-to-zero compute." That is enough to build and measure the pattern end to end without a payment method, and scale-to-zero makes cold-start latency a variable worth measuring rather than noise worth ignoring.</p>
+</div>
+
+<div class="section">
+<h2>Why This Matters</h2>
+
+<p>The documented cost warnings are the most valuable thing in this design, and they are the part a hand-rolled pipeline never has.</p>
+
+<p>Consider the usual conversation. Someone asks for fresher data. The engineer shortens the schedule from fifteen minutes to five, then to one. Nothing fails. The cost appears a month later on a bill nobody traced back to that change, and by then the one-minute schedule is load-bearing. The decision was made once, silently, with no visible trade.</p>
+
+<p>Here the trade is published. "Expensive if run &lt;5min intervals" and "lowest lag, highest cost" are not performance notes; they are the shape of the pricing, stated before you commit. A documented threshold you can point at in a design review is worth more than a benchmark you run once.</p>
+
+<p>The 10% rule deserves the same attention, because it inverts an instinct. Incremental processing feels obviously cheaper than copying everything — that is the entire premise of CDC. But it stops being true at a crossover point, and the documentation names it: above roughly a tenth of rows changing per cycle, snapshot wins. A team that reaches for continuous sync on a table that mostly rewrites itself nightly has chosen the expensive mode to do the cheap job.</p>
+
+<p>Two architectural consequences are worth stating plainly, and neither is a performance claim.</p>
+
+<p>First, <strong>the change data feed requirement is a coupling nobody mentions in the design review.</strong> Choosing triggered or continuous means the source table must carry a change feed — which is a property of the producer, not the consumer. A downstream team cannot choose low-latency sync unilaterally; they are asking the upstream owner to change the table.</p>
+
+<p>Second, <strong>the primary key requirement is a data-quality gate, and it fails open.</strong> Plenty of analytics tables have no reliable key — they are the output of aggregations, or they carry a key that is unique in practice but not declared. The instinct is that such a table simply cannot be synced, and that the error forces a long-overdue conversation about what identifies a row.</p>
+
+<p>It does not work that way. The table syncs. Rows with nulls in the key are "excluded from the sync," and a partial table is far harder to notice than a missing one: the destination exists, returns rows, and answers queries that look plausible. Anyone reconciling counts will find the gap eventually. Anyone not reconciling counts will not. <strong>Check the key for nulls at the source before the first sync, because nothing downstream will tell you.</strong></p>
+
+<p>What this design does not remove is the need to decide freshness. It makes the decision explicit, priced and reversible. That is a meaningful improvement over a cron expression in somebody's repository, and it is less than "the problem is solved."</p>
+</div>
+
+<div class="section">
+<h2>Design Decisions</h2>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Decision</th><th>Choose this when</th><th>What it costs</th></tr></thead>
+<tbody>
+<tr><td><strong>Snapshot sync</strong></td><td>More than ~10% of rows change per cycle, or the source has no change feed</td><td>Lag equal to the full cycle. You are always one copy behind</td></tr>
+<tr><td><strong>Triggered sync</strong></td><td>Freshness in minutes is enough and the source has a change feed</td><td>Documented as expensive below five-minute intervals — the range people drift into</td></tr>
+<tr><td><strong>Continuous sync</strong></td><td>Seconds of lag is a product requirement, not a preference</td><td>Highest cost, 15-second floor, and compute that cannot idle down between changes</td></tr>
+<tr><td><strong>Keep the external operational database</strong></td><td>The app's own writes dominate and lakehouse data is incidental</td><td>You keep the reverse ETL pipeline, and everything that goes wrong with it</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>Three rules that follow</h3>
+
+<p><strong>Measure the change rate before choosing a mode.</strong> The 10% crossover is the single number that decides snapshot versus incremental, and most teams have never computed it for the table in question. It is one query against the change feed, and it can invert the obvious answer.</p>
+
+<p><strong>Treat the change-feed requirement as a cross-team dependency.</strong> If the source is owned elsewhere, low-latency sync is a request, not a configuration. Raise it before the latency target is written into a commitment.</p>
+
+<p><strong>Do not let "near real time" skip the pricing question.</strong> Ask what breaks at five minutes that does not break at fifteen. If the answer is a dashboard refresh rather than a customer-visible decision, the documented cost warning is the whole argument.</p>
+</div>
+
+<div class="section">
+<h2>Closing Thought</h2>
+
+<p>Operational and analytical stores have been converging and separating for thirty years, and each cycle arrives convinced it has ended the split. This one has not either. What it has done is make the seam explicit and governed instead of improvised.</p>
+
+<p>The honest framing is narrow: the copy still exists, the lag still exists, and the cost of reducing the lag is still real. What changes is that all three are now declared in one place, enforced by a read-only table and a required primary key, rather than living in a scheduler nobody owns.</p>
+
+<p>For anyone who has spent a career watching reverse ETL pipelines rot quietly, that is not a revolution. It is the thing you would have built if you had been given the time — which is usually the most you should expect from a managed service, and is enough.</p>
+</div>
+
+<div class="section">
+<h2>Official Data Platform Reference</h2>
+
+<ul>
+<li><a href="https://docs.databricks.com/aws/en/oltp/">Lakebase</a> — what it is, and storing Postgres changes as Delta for downstream pipelines and audit</li>
+<li><a href="https://docs.databricks.com/aws/en/oltp/sync-data/sync-table">Synced tables</a> — the three modes, the 10% guidance, the five-minute and fifteen-second thresholds, and the change-feed and primary-key requirements</li>
+<li><a href="https://docs.databricks.com/aws/en/getting-started/free-edition-limitations">Free Edition limitations</a> — one Lakebase project per account, with scale-to-zero compute</li>
+<li><a href="https://www.postgresql.org/docs/current/">PostgreSQL documentation</a> — the engine underneath, unchanged</li>
+</ul>
+
+<p>Related measured work: <a href="/blog/data-02-deletion-vector-read-cost/">what deletion vectors cost a reader</a>.</p>
+</div>
