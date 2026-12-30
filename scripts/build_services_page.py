@@ -391,11 +391,8 @@ def build():
     import page_head as ph
     head = ph.set_head_meta(
         head,
-        "What the three clouds are betting on &mdash; AWS, Azure and Google "
-        "Cloud service attention compared | Jayanth Katta",
-        "Thirteen jobs every cloud has to answer, and how much of its own "
-        "output AWS, Azure and Google Cloud spend on each. Measured from "
-        "the vendors&rsquo; own announcement feeds, not from a survey.",
+        "Cloud Almanac | Jayanth Katta",
+        "Compare AWS, Azure and Google Cloud announcements across thirteen workloads with links to original releases.",
         "/intelligence/services/")
     head = head.replace("__JSV__", JS_VERSION)
     head = head.replace("__RESERVE_WIDE__", "0").replace("__RESERVE__", "0")
@@ -433,13 +430,8 @@ def build():
     week_start=(datetime.date.fromisoformat(generated)-datetime.timedelta(days=6)).isoformat()
     week_total=sum(len({row[2] for row in records if row[1]==c and week_start<=row[0]<=generated}) for c in range(3))
     labels = [[r[0]]+[' / '.join(v) for v in r[1:]] for r in JOBS]
-    b = ['<main class="sv-wrap"><div class="sv-head"><a class="intel-return" href="/intelligence/">&larr; Intelligence</a><h1>Cloud momentum</h1>',
-         '<p class="sv-sub">Which services are getting more attention in cloud announcements?</p></div>',
-         panel('services', generated, f'{week_total:,} announcements in 7 days · {len(JOBS)} workloads',
-               dict(rows=records,jobs=labels,end=generated,start=start)),
-         '<details class="sv-note"><summary>How the comparison works</summary>',
-         '<p>Each percentage counts unique matching headlines divided by all unique headlines from that cloud in the same window. A headline may cover several services. Managed Postgres requires an explicit Postgres mention. The bars show announcement share, not adoption, investment or revenue.</p>',
-         '<p>The opening observation shows the largest absolute change with at least eight mentions across both periods. Feed coverage varies. Longer windows unlock when every archive reaches the start date.</p></details>']
+    b = [panel('services', generated, f'{week_total:,} announcements in 7 days · {len(JOBS)} workloads',
+               dict(rows=records,jobs=labels,end=generated,start=start), standalone=True)]
     b.append(sources_html(items))
     b.append("</main>")
 
