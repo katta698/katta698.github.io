@@ -13,7 +13,7 @@
  * Out-of-range values are ignored, so a bad number cannot blank the hero.
  */
 // Normal portfolio visits use local calendar days for video.
-// The weekly plan and palette mappings remain for previews and audio.
+// The weekly plan remains for manual previews.
 (function () {
   // Only Portfolio opts into loading video, posters and sound.
   if (!document.documentElement.hasAttribute("data-portfolio")) return;
@@ -59,19 +59,22 @@
   var COUNTS = { ocean: 7, mountains: 7, forest: 13, sunset: 7, boho: 9, rain: 7,
                  christmas: 24 };
 
-  // Audio follows the clip, not the week. The track restarts on every page
-  // load regardless — it is not a stream running across a week — so holding
-  // one track for seven days bought nothing and cost variety: someone
-  // visiting across a week heard the same piece every day.
-  //
-  // Where a theme has fewer tracks than clips the mapping simply wraps, so
-  // most days still differ. boho is listed explicitly because there the
-  // pairing is meaningful rather than incidental: clips 2 and 3 are the cats
-  // and get the cat tracks; the rest get the sitar.
+  // One scene per video in numeric filename order. A collection name alone
+  // is misleading, especially for the holiday footage and coastal sunsets.
+  var SOUND_BY_CLIP = {
+    christmas: ['fire','home','winter','earth','earth','home','home','fire',
+                'earth','meadow','winter','winter','winter','home','home','home',
+                'meadow','winter','fire','fire','home','fire','meadow','earth'],
+    boho: ['home','cats','cats','home','home','home','home','home','home'],
+    forest: ['grove','grove','grove','grove','grove','grove','grove',
+             'grove','grove','grove','grove','grove','grove'],
+    mountains: ['ridge','ridge','ridge','ridge','ridge','ridge','ridge'],
+    rain: ['rain','rain','rain','rain','rain','rain','rain'],
+    ocean: ['surf','surf','surf','surf','surf','surf','surf'],
+    sunset: ['bay','dusk','dusk','dusk','bay','ridge','dusk']
+  };
+  // Original numbered tracks remain available for explicit audio previews.
   var CLIP_AUDIO = { boho: [1, 2, 3, 1, 1, 1, 1, 1, 1] };
-
-  // Audio is counted separately: there are far fewer tracks than clips, and
-  // they rotate per theme-recurrence rather than per day.
   var AUDIO_COUNTS = { ocean: 3, mountains: 5, forest: 3, rain: 5, sunset: 2, boho: 3,
                        christmas: 4 };
 
@@ -121,61 +124,35 @@
   var forcedClip = parseInt((location.search.match(/[?&]clip=(\d+)/) || [])[1], 10);
   if (forcedClip >= 1 && forcedClip <= count) n = forcedClip;
 
-  // Keep the original soundtrack choices when the reader changes materials.
-  var scenes = {
-    mon: ['christmas', 1, 'scholar'],
-    tue: ['ocean', 2, 'cartographer'],
-    wed: ['christmas', 8, 'bookbinder'],
-    thu: ['rain', 1, 'philosopher'],
-    fri: ['mountains', 3, 'explorer'],
-    sat: ['forest', 4, 'naturalist'],
-    sun: ['rain', 6, 'archivist']
-  };
+  var syncSound;
   var preview = (forced && COUNTS[forced]) || forcedClip || /[?&]audio=/.test(location.search);
-  var scene = !preview && scenes[document.documentElement.dataset.palette];
-  if (scene) { theme = scene[0]; n = scene[1]; }
   function videoSources(date) {
     var selected = preview ? {theme:theme, clip:n} : dailyVideo(date);
-    window.__heroTheme = {theme:selected.theme, clip:selected.clip, week:isoWeek(date)};
+
     // The fallback index wraps on ocean's own count. Without this, a theme
     // with more clips than ocean (forest has 13) could ask for ocean-12,
     // which does not exist, and the fallback would fail too.
     var fn = (date.getDay() % COUNTS[FALLBACK]) + 1;
     return {
+      selected: {theme:selected.theme, clip:selected.clip, week:isoWeek(date)},
+      backup: {theme:FALLBACK, clip:fn, week:isoWeek(date)},
       themed:   '/blog/assets/videos/' + selected.theme + '-' + selected.clip + '.mp4',
       fallback: '/blog/assets/videos/' + FALLBACK + '-' + fn + '.mp4'
     };
   }
-  // Audio rotates on the theme's *recurrence*, not the day. Forest comes round
-  // eight or nine times a year; without this it would sound identical every
-  // time. Counting how many times the theme has appeared in the plan up to
-  // this week gives a stable index — the same week always resolves to the same
-  // track, so it is not random, just varied.
   function audioSources() {
-    if (scene) return {
-      themed: '/blog/assets/audio/ambience/' + scene[2] + '.mp3',
-      fallback: '/blog/assets/audio/' + theme + '-1.mp3'
-    };
-    // Kept as the starting value so a theme with an odd clip/track ratio still
-    // varies between recurrences rather than repeating the same short cycle.
-    var wk = (isoWeek(now) - 1) % PLAN.length;
-    var occurrence = 0;
-    for (var i = 0; i <= wk; i++) { if (PLAN[i] === theme) occurrence++; }
-    var count = AUDIO_COUNTS[theme] || 1;
-    var an = occurrence > 0 ? ((occurrence - 1) % count) + 1 : 1;
-
-    // An explicit map wins where one exists; otherwise the clip index wraps
-    // onto the available tracks, so the track changes with the picture.
-    var byClip = CLIP_AUDIO[theme];
-    if (byClip && byClip[n - 1] >= 1 && byClip[n - 1] <= count) an = byClip[n - 1];
-    else if (!byClip) an = ((n - 1) % count) + 1;
-
+    var selected = window.__heroTheme || {theme: theme, clip: n};
+    var sound = SOUND_BY_CLIP[selected.theme][selected.clip - 1];
+    var path = '/blog/assets/audio/scenes/' + sound + '.mp3';
     var forcedAudio = parseInt((location.search.match(/[?&]audio=(\d+)/) || [])[1], 10);
-    if (forcedAudio >= 1 && forcedAudio <= count) an = forcedAudio;
-    return {
-      themed:   '/blog/assets/audio/' + theme + '-' + an + '.mp3',
-      fallback: '/blog/assets/audio/' + FALLBACK + '-1.mp3'
-    };
+    if (forcedAudio >= 1 && forcedAudio <= AUDIO_COUNTS[selected.theme]) {
+      return {themed: '/blog/assets/audio/' + selected.theme + '-' + forcedAudio + '.mp3', fallback: path};
+    }
+    // Retry a transient failure without substituting an unrelated landscape.
+    if (selected.theme === "boho") {
+      return {themed: path, fallback: "/blog/assets/audio/boho-" + CLIP_AUDIO.boho[selected.clip - 1] + ".mp3"};
+    }
+    return {themed: path, fallback: path + '?retry=1'};
   }
 
   var v = document.getElementById('hero-video');
@@ -191,6 +168,8 @@
       }
       if (vs && vs.themed === next.themed) return;
       vs = next;
+      window.__heroTheme = vs.selected;
+      if (syncSound) syncSound();
       triedFallback = false;
       mobileClip = vs.themed === '/blog/assets/videos/christmas-18.mp4' &&
                    window.matchMedia('(max-width: 600px)').matches;
@@ -208,6 +187,8 @@
       }
       if (!triedFallback && v.src.indexOf(vs.fallback) === -1) {
         triedFallback = true;
+        window.__heroTheme = vs.backup;
+        if (syncSound) syncSound();
         v.src = vs.fallback;
         v.load();
       }
@@ -401,19 +382,16 @@
       }
     });
     a.src = as.themed;
-    if (!preview) new MutationObserver(function () {
-      var next = scenes[document.documentElement.dataset.palette];
-      if (!next || next === scene) return;
-      scene = next;
-      theme = scene[0];
-      n = scene[1];
+    syncSound = function () {
+      var next = audioSources();
+      if (as.themed === next.themed) return;
       var playing = !a.paused;
-      as = audioSources();
+      as = next;
       audioFellBack = false;
       a.volume = 0;
       a.src = as.themed;
       if (playing) a.play().catch(function () {});
-    }).observe(document.documentElement, {attributes:true, attributeFilter:['data-palette']});
+    };
   }
 
   }
