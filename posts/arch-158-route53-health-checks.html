@@ -1,0 +1,477 @@
+---
+title: "AWS Architecture Series #158 — When every record is unhealthy, every record is healthy again"
+date: '2026-12-29T09:30:00'
+slug: aws-architecture-route53-health-check-behaviour
+labels: [AWS, "AWS Architecture Series"]
+verified: '2026-12-29'
+problem: "Route 53 failover is usually drawn as a switch: the health check fails, traffic moves. The documented algorithm has a mode of last resort underneath it - when all records are considered unhealthy, the Route 53 algorithm reverts to considering all records healthy - so a total failure produces no failover at all, by design. Underneath that sit four more behaviours a runbook rarely accounts for. A new health check is considered healthy until there's enough data to determine the actual status, so a freshly created check reports green before it has measured anything. A health check on a CloudWatch alarm monitors the data stream for the corresponding alarm instead of monitoring the alarm state, which means you can't force the status of a health check to change by using the CloudWatch SetAlarmState API operation - the obvious way to test a failover does not work. HTTPS health checks don't validate SSL/TLS certificates, so checks don't fail if a certificate is invalid or expired. And the aggregation threshold is a minority, not a majority: if more than 18% of health checkers report that an endpoint is healthy, Route 53 considers it healthy."
+builds: "A reading of Route 53 health checks as a deliberately conservative system rather than a switch: why the all-unhealthy case reverts to all-healthy and what that does to a disaster runbook, what a new or inverted health check reports before it has data, why an alarm-backed health check watches the metric stream rather than the alarm and which five CloudWatch features therefore do not apply to it, what a public-endpoint check actually measures down to the four-second connection and the 5,120-byte string window, and why the 18% quorum is the right answer to an internet partition even though it reads as a bug."
+verified_claims:
+  - claim: "In this special mode, when all records are considered unhealthy, the Route 53 algorithm reverts to considering all records healthy."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-problems.html
+  - claim: "An application can respond to users but still fail health checks, so this provides some protection against misconfiguration."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-problems.html
+  - claim: "If the remaining endpoints are unable to handle the additional load and they fail, Route 53 reverts to distributing requests to all three endpoints."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-problems.html
+  - claim: "During these partitions, Route 53 locations might reach different conclusions about the health status of an endpoint and might differ from the status reported to CloudWatch."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-problems.html
+  - claim: "This is why each Route 53 location considers an endpoint healthy when only a portion of reachable health checkers consider it healthy."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-problems.html
+  - claim: "If more than 18% of health checkers report that an endpoint is healthy, Route 53 considers it healthy."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html
+  - claim: "If 18% of health checkers or fewer report that an endpoint is healthy, Route 53 considers it unhealthy."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html
+  - claim: "The 18% value was chosen to make sure that health checkers in multiple regions consider the endpoint healthy."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html
+  - claim: "Note that Route 53 health checkers in different data centers don't coordinate with one another, so you'll sometimes see several requests per second regardless of the interval you chose, followed by a few seconds with no health checks at all."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html
+  - claim: "Route 53 must be able to establish a TCP connection with the endpoint within four seconds. In addition, the endpoint must respond with an HTTP status code of 2xx or 3xx within two seconds after connecting."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html
+  - claim: "HTTPS health checks don't validate SSL/TLS certificates, so checks don't fail if a certificate is invalid or expired."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html
+  - claim: "The string must appear entirely in the first 5,120 bytes of the response body or the endpoint fails the health check."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html
+  - claim: "Route 53 considers a new health check to be healthy until there's enough data to determine the actual status, healthy or unhealthy."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html
+  - claim: "If you chose the option to invert the health check status, Route 53 considers a new health check to be unhealthy until there's enough data."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html
+  - claim: "One parent health check can monitor the health of up to 255 child health checks."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html
+  - claim: "When you create a health check that is based on a CloudWatch alarm, Route 53 monitors the data stream for the corresponding alarm instead of monitoring the alarm state."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html
+  - claim: "If the data stream doesn't provide enough information to determine the state of the alarm, the health check status depends on the setting for Health check status: healthy, unhealthy, or last known status."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html
+  - claim: "Route 53 doesn't support cross-account CloudWatch alarms."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html
+  - claim: "Because Route 53 health checks monitor CloudWatch data streams instead of the state of CloudWatch alarms, you can't force the status of a health check to change by using the CloudWatch SetAlarmState API operation."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html
+  - claim: "Route 53 changes the status to unhealthy after the number of consecutive failures set by the failure threshold (default 3)."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html
+  - claim: "To improve resiliency and availability, Route 53 doesn't wait for the CloudWatch alarm to go into the ALARM state."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-types.html
+  - claim: "Standard-resolution metrics. High-resolution metrics aren't supported."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-types.html
+  - claim: "Statistics: Average, Minimum, Maximum, Sum, and SampleCount. Extended statistics aren't supported."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-types.html
+  - claim: "A health check can only monitor a CloudWatch alarm that exists in the same AWS account as the health check."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-types.html
+  - claim: "Route 53 does not support alarms that use metric math to query multiple CloudWatch metrics."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-types.html
+  - claim: "Private endpoint health checks run from a health check source that you create in your VPC, and you don't expose anything to the internet."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-types.html
+  - claim: "Route 53 must be able to establish a TCP connection with the endpoint within ten seconds."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html
+  - claim: "you can specify the interval between checks: every 10 seconds or every 30 seconds"
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html
+  - claim: "Health checks in ARC are associated with routing controls, which are simple on/off switches."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-types.html
+  - claim: "You configure each routing control health check with a failover DNS record."
+    source: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-types.html
+---
+
+<div class="post-header">
+  <div class="post-eyebrow">AWS Architecture Series &middot; #158 &middot; Resilience</div>
+  <h1 class="post-title">When every record is unhealthy, every record is healthy again</h1>
+  <p class="post-subtitle">Route 53 failover is drawn as a switch. The documented algorithm is a conservative system with a mode of last resort, a health check that starts out green, and an alarm binding that cannot be tested the obvious way.</p>
+  <div class="post-meta">
+    <span>Jayanth Katta</span>
+    <span>Dec 2026</span>
+    <span>AWS Well-Architected &middot; Reliability</span>
+  </div>
+</div>
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      A failover test usually goes like this: force the alarm into its alarm state, watch DNS move, write it up. Two
+      things in that sentence are documented not to work &mdash; forcing the alarm does not move the health
+      check, and in the case the test is standing in for, a region-wide failure, the algorithm is documented to
+      stop failing over entirely. Neither is a defect. Both are decisions, and both are in the guide.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>The mode of last resort: all unhealthy becomes all healthy</strong></div>
+      <div class="challenge-body">
+        <p>
+          This is the behaviour that decides what a disaster runbook can assume:
+          <em>&ldquo;In this special mode, when all records are considered unhealthy, the Route 53 algorithm
+          reverts to considering all records healthy.&rdquo;</em> Rather than return no answer or an NXDOMAIN
+          when nothing passes its health check, Route 53 answers with everything.
+        </p>
+        <p>
+          AWS gives the reasoning in the same paragraph, and it is sound:
+          <em>&ldquo;An application can respond to users but still fail health checks, so this provides some
+          protection against misconfiguration.&rdquo;</em> A health check is a proxy for availability, and a
+          broken proxy should not take a working application off the internet.
+        </p>
+        <p>
+          The same conservatism applies one step earlier, to the overload case, and this one is worth reading
+          twice because it is the opposite of what a capacity model assumes:
+          <em>&ldquo;If the remaining endpoints are unable to handle the additional load and they fail, Route 53
+          reverts to distributing requests to all three endpoints.&rdquo;</em> Shedding one endpoint, overloading
+          the survivors, and then putting the shed endpoint back is a documented cycle, not a race.
+        </p>
+        <p>
+          Interpretation rather than quotation, and the thing I would take to a design review: failover
+          protects you against a <em>partial</em> failure. In a total one it is a no-op by design, so any
+          runbook step that reads "DNS will move traffic away" needs a sibling step for the case where DNS
+          returns everything it has. The documented mechanism for a deliberately operated failover is a
+          different health check type entirely:
+          <em>&ldquo;Health checks in ARC are associated with routing controls, which are simple on/off
+          switches.&rdquo;</em> and
+          <em>&ldquo;You configure each routing control health check with a failover DNS record.&rdquo;</em> An
+          on/off switch you flip does not have a mode of last resort.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>A new health check reports healthy before it has measured anything</strong></div>
+      <div class="challenge-body">
+        <p>
+          Stated plainly and repeated on the page for every health check type:
+          <em>&ldquo;Route 53 considers a new health check to be healthy until there's enough data to determine
+          the actual status, healthy or unhealthy.&rdquo;</em> So a check created against an endpoint that has
+          never worked shows green first, and the green means "no data yet".
+        </p>
+        <p>
+          Inverting the check inverts that too, which is the part that catches people using inversion as a
+          maintenance switch:
+          <em>&ldquo;If you chose the option to invert the health check status, Route 53 considers a new health
+          check to be unhealthy until there's enough data.&rdquo;</em> An inverted check starts by failing.
+        </p>
+        <p>
+          How long "enough data" takes is the failure threshold, and it has a documented default:
+          <em>&ldquo;Route 53 changes the status to unhealthy after the number of consecutive failures set by
+          the failure threshold (default 3).&rdquo;</em> Three consecutive failures at a 30-second interval is a
+          minute and a half before the status moves, before DNS TTL enters the picture at all.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>An alarm-backed health check watches the metric stream, not the alarm</strong></div>
+      <div class="challenge-body">
+        <p>
+          The binding is looser than it looks:
+          <em>&ldquo;When you create a health check that is based on a CloudWatch alarm, Route 53 monitors the
+          data stream for the corresponding alarm instead of monitoring the alarm state.&rdquo;</em> Route 53
+          re-evaluates the alarm's criteria against the metric itself, and
+          <em>&ldquo;To improve resiliency and availability, Route 53 doesn't wait for the CloudWatch alarm to go
+          into the ALARM state.&rdquo;</em>
+        </p>
+        <p>
+          Which removes the obvious test:
+          <em>&ldquo;Because Route 53 health checks monitor CloudWatch data streams instead of the state of
+          CloudWatch alarms, you can't force the status of a health check to change by using the CloudWatch
+          SetAlarmState API operation.&rdquo;</em> A game day that sets the alarm state proves nothing about the
+          failover. To move the health check you have to move the metric.
+        </p>
+        <p>
+          It also means five things you can do with a CloudWatch alarm do not survive the binding. AWS lists
+          them: <em>&ldquo;Standard-resolution metrics. High-resolution metrics aren't supported.&rdquo;</em>;
+          <em>&ldquo;Statistics: Average, Minimum, Maximum, Sum, and SampleCount. Extended statistics aren't
+          supported.&rdquo;</em>; <em>&ldquo;Route 53 does not support "M out of N" alarms.&rdquo;</em>;
+          <em>&ldquo;Route 53 does not support alarms that use metric math to query multiple CloudWatch
+          metrics.&rdquo;</em>; and
+          <em>&ldquo;A health check can only monitor a CloudWatch alarm that exists in the same AWS account as
+          the health check.&rdquo;</em> with the same point made from the other side &mdash;
+          <em>&ldquo;Route 53 doesn't support cross-account CloudWatch alarms.&rdquo;</em>
+        </p>
+        <p>
+          Those five are the features a mature alarm tends to use. An alarm built on metric math across two
+          metrics, or on an M-out-of-N evaluation to suppress flapping, is not a candidate for this health
+          check type at all &mdash; and nothing about creating the health check tells you so at the time.
+        </p>
+        <p>
+          One setting exists for the gap, and its default matters:
+          <em>&ldquo;If the data stream doesn't provide enough information to determine the state of the alarm,
+          the health check status depends on the setting for Health check status: healthy, unhealthy, or last
+          known status.&rdquo;</em> In the API that is <code>InsufficientDataHealthStatus</code>. A metric that
+          stops being published &mdash; because the thing emitting it died &mdash; lands in exactly this
+          branch, which is the case worth choosing deliberately rather than accepting.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">4</span><strong>What a public-endpoint check actually measures, and what it does not</strong></div>
+      <div class="challenge-body">
+        <p>
+          The timings are tighter than most application SLOs:
+          <em>&ldquo;Route 53 must be able to establish a TCP connection with the endpoint within four seconds.
+          In addition, the endpoint must respond with an HTTP status code of 2xx or 3xx within two seconds after
+          connecting.&rdquo;</em> Two seconds to first byte of the status line, from a checker that may be a
+          long way from your origin.
+        </p>
+        <p>
+          String matching adds a third window and a size limit that quietly excludes a common health-page
+          design:
+          <em>&ldquo;The string must appear entirely in the first 5,120 bytes of the response body or the
+          endpoint fails the health check.&rdquo;</em> A health page that renders a page of HTML before its
+          status JSON fails on byte position rather than on health.
+        </p>
+        <p>
+          And the one I would put in front of a security reviewer:
+          <em>&ldquo;HTTPS health checks don't validate SSL/TLS certificates, so checks don't fail if a
+          certificate is invalid or expired.&rdquo;</em> An HTTPS health check is a liveness probe over TLS, not
+          a certificate monitor. Expiry is the single most common cause of a site being up and unusable, and
+          this check is documented not to see it. Certificate expiry needs its own monitoring &mdash; this is
+          not it.
+        </p>
+        <p>
+          The aggregation threshold then reads like a bug until you know why it is there:
+          <em>&ldquo;If more than 18% of health checkers report that an endpoint is healthy, Route 53 considers
+          it healthy.&rdquo;</em> and
+          <em>&ldquo;If 18% of health checkers or fewer report that an endpoint is healthy, Route 53 considers it
+          unhealthy.&rdquo;</em> A fifth of checkers saying yes outvotes four fifths saying no.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <img src="/blog/assets/diagrams/arch-158-route53-health-checks.svg" alt="Diagram: the documented behaviours of Amazon Route 53 health checks that make failover more conservative than its usual diagram - the mode of last resort, a new check that starts healthy, an alarm binding that watches the metric stream rather than the alarm, and an aggregation quorum set at a minority. On the mode of last resort, when all records are considered unhealthy the Route 53 algorithm reverts to considering all records healthy, because an application can respond to users but still fail health checks, so this provides some protection against misconfiguration; the same conservatism covers overload, where if the remaining endpoints are unable to handle the additional load and they fail, Route 53 reverts to distributing requests to all three endpoints. The architectural reading offered, rather than a documented claim, is that health-check failover protects against a partial failure and is a no-op in a total one, so a total regional loss needs a control an operator deliberately flips rather than a health check. On startup state, Route 53 considers a new health check to be healthy until there's enough data to determine the actual status, healthy or unhealthy, and if you chose the option to invert the health check status, Route 53 considers a new health check to be unhealthy until there's enough data; Route 53 changes the status to unhealthy after the number of consecutive failures set by the failure threshold, whose default is 3, and the record's DNS time to live sits on top of that. On alarm-backed checks, when you create a health check that is based on a CloudWatch alarm, Route 53 monitors the data stream for the corresponding alarm instead of monitoring the alarm state, and to improve resiliency and availability Route 53 doesn't wait for the CloudWatch alarm to go into the ALARM state; because of that, you can't force the status of a health check to change by using the CloudWatch SetAlarmState API operation, so a game day that sets an alarm state proves nothing about the failover. Five CloudWatch features do not survive the binding: high-resolution metrics aren't supported, extended statistics aren't supported, Route 53 does not support M out of N alarms, Route 53 does not support alarms that use metric math to query multiple CloudWatch metrics, and a health check can only monitor a CloudWatch alarm that exists in the same AWS account as the health check since Route 53 doesn't support cross-account CloudWatch alarms. If the data stream doesn't provide enough information to determine the state of the alarm, the health check status depends on the setting for Health check status: healthy, unhealthy, or last known status, which in the API is InsufficientDataHealthStatus, and a metric that stops being published lands in exactly that branch. On what a public-endpoint check measures, Route 53 must be able to establish a TCP connection with the endpoint within four seconds and the endpoint must respond with an HTTP status code of 2xx or 3xx within two seconds after connecting; with string matching the string must appear entirely in the first 5,120 bytes of the response body or the endpoint fails the health check; and critically, HTTPS health checks don't validate SSL/TLS certificates, so checks don't fail if a certificate is invalid or expired, which means certificate expiry needs separate monitoring. On aggregation, if more than 18% of health checkers report that an endpoint is healthy Route 53 considers it healthy, and if 18% of health checkers or fewer report that an endpoint is healthy Route 53 considers it unhealthy; the 18% value was chosen to make sure that health checkers in multiple regions consider the endpoint healthy, because during internet partitions Route 53 locations might reach different conclusions about the health status of an endpoint and might differ from the status reported to CloudWatch, which is why each Route 53 location considers an endpoint healthy when only a portion of reachable health checkers consider it healthy. A dashboard is therefore not a view of what resolvers are being told. Health checkers in different data centers don't coordinate with one another, so you'll sometimes see several requests per second regardless of the interval you chose, followed by a few seconds with no health checks at all. To express a requirement that some number of endpoints must be healthy, a calculated health check is the available mechanism, since one parent health check can monitor the health of up to 255 child health checks while the M-out-of-N alarm feature is unsupported. The closing observation is that a failover test which sets an alarm state has been testing the console rather than the mechanism, and the first real test will be the incident.">
+
+    <p>
+      The 18% figure has a stated purpose, and it is about the network between the checkers and you rather than
+      about your endpoint:
+      <em>&ldquo;The 18% value was chosen to make sure that health checkers in multiple regions consider the
+      endpoint healthy.&rdquo;</em> The failure it is defending against is an internet partition, and AWS
+      describes what happens in one:
+      <em>&ldquo;During these partitions, Route 53 locations might reach different conclusions about the health
+      status of an endpoint and might differ from the status reported to CloudWatch.&rdquo;</em> Which is the
+      conclusion the quorum follows from &mdash;
+      <em>&ldquo;This is why each Route 53 location considers an endpoint healthy when only a portion of
+      reachable health checkers consider it healthy.&rdquo;</em>
+    </p>
+    <p>
+      Note the clause about CloudWatch in the middle of that. During a partition, the health status driving DNS
+      answers in one location and the health-check status you are watching on a dashboard are documented as
+      able to disagree. A dashboard is not a view of what resolvers are being told.
+    </p>
+    <p>
+      Checker behaviour is also lumpier than the interval suggests:
+      <em>&ldquo;Note that Route 53 health checkers in different data centers don't coordinate with one another,
+      so you'll sometimes see several requests per second regardless of the interval you chose, followed by a
+      few seconds with no health checks at all.&rdquo;</em> Sizing an endpoint's health path for "one request
+      every 30 seconds" is sizing for an average that does not occur.
+    </p>
+    <p>
+      Two other check types change the shape of the problem rather than its parameters. Calculated health
+      checks aggregate others &mdash;
+      <em>&ldquo;One parent health check can monitor the health of up to 255 child health checks.&rdquo;</em>
+      &mdash; which is how you express "healthy means at least N of these" without an M-out-of-N alarm, since
+      that alarm feature is unavailable here. And private endpoint health checks move the vantage point
+      entirely:
+      <em>&ldquo;Private endpoint health checks run from a health check source that you create in your VPC, and
+      you don't expose anything to the internet.&rdquo;</em> A check from inside your VPC measures something
+      different from a check from the public internet, and for an internal application it measures the right
+      thing.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+
+    <h3>Reverting to all-healthy is the right failure mode for a naming system</h3>
+    <p>
+      DNS has no way to express "the service is down". It can only hand out addresses or refuse to. Refusing
+      removes the one chance a partially working endpoint has of serving anyone, and a health check is a model
+      of availability rather than availability itself. Given a choice between trusting a model that says
+      everything is broken and trusting the possibility that the model is wrong, answering with everything is
+      the lower-regret option &mdash; and it keeps a health-check misconfiguration from becoming an outage of
+      its own.
+    </p>
+
+    <h3>Watching the metric stream rather than the alarm removes a dependency from the failure path</h3>
+    <p>
+      An alarm's state is itself a computed, stored thing that can lag or fail to transition. Re-evaluating the
+      criteria against the metric stream means the failover path depends on the metric and not on the alarm's
+      state machine, which is one fewer component between a real failure and a DNS answer. The cost is exactly
+      the five unsupported features and the untestability via <code>SetAlarmState</code>: a simpler evaluator
+      cannot implement everything a full alarm can.
+    </p>
+
+    <h3>A minority quorum is the honest answer to an unreliable network</h3>
+    <p>
+      Health checkers measure reachability from where they are. In a partition the majority losing sight of an
+      endpoint says more about the network than about the endpoint, and a majority rule would hand every
+      partition the power to trigger a failover. Setting the bar at a documented minority inverts the default:
+      you need broad agreement that something is unreachable before Route 53 acts, not broad agreement that it
+      is fine.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+
+    <h3>What each health check type can and cannot see</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Type</th><th>Measures</th><th>Documented blind spot</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Public endpoint, HTTP/HTTPS</td>
+            <td>TCP connect within 4s, then 2xx/3xx within 2s</td>
+            <td>Certificate validity &mdash; HTTPS checks do not validate certificates</td>
+          </tr>
+          <tr>
+            <td>Public endpoint, TCP</td>
+            <td>A TCP connection within ten seconds, per the documented response-time limit</td>
+            <td>Anything above the transport layer</td>
+          </tr>
+          <tr>
+            <td>HTTP/HTTPS with string matching</td>
+            <td>A string in the response body</td>
+            <td>Anything past the first 5,120 bytes</td>
+          </tr>
+          <tr>
+            <td>CloudWatch alarm</td>
+            <td>The alarm's criteria re-evaluated against the metric stream</td>
+            <td>The alarm's own state, metric math, M-out-of-N, extended statistics, high-resolution metrics, other accounts</td>
+          </tr>
+          <tr>
+            <td>Calculated</td>
+            <td>How many of up to 255 children are healthy</td>
+            <td>Anything its children cannot see</td>
+          </tr>
+          <tr>
+            <td>Private endpoint</td>
+            <td>Reachability from a source in your VPC</td>
+            <td>Reachability from the public internet</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Writing a regional-failure runbook</td>
+            <td>Do not rely on health-check failover for a total failure</td>
+            <td>When all records are unhealthy the algorithm reverts to considering all records healthy</td>
+          </tr>
+          <tr>
+            <td>Testing failover on a game day</td>
+            <td>Move the metric, not the alarm state</td>
+            <td><code>SetAlarmState</code> cannot change a health check's status</td>
+          </tr>
+          <tr>
+            <td>Binding a health check to an existing alarm</td>
+            <td>Check it for metric math, M-out-of-N and extended statistics first</td>
+            <td>None of those are supported, and nothing warns you at creation time</td>
+          </tr>
+          <tr>
+            <td>Alarming across accounts</td>
+            <td>Put the alarm in the health check's account</td>
+            <td>Cross-account alarms are not supported for this health check type</td>
+          </tr>
+          <tr>
+            <td>A metric that can stop being published</td>
+            <td>Set <code>InsufficientDataHealthStatus</code> on purpose</td>
+            <td>A dead producer lands in the insufficient-data branch, and the setting decides what that means</td>
+          </tr>
+          <tr>
+            <td>Relying on an HTTPS check for certificate health</td>
+            <td>Monitor expiry separately</td>
+            <td>HTTPS health checks do not validate certificates, so an expired one still passes</td>
+          </tr>
+          <tr>
+            <td>Designing a health page</td>
+            <td>Put the match string in the first 5,120 bytes</td>
+            <td>A string past that point fails the check regardless of health</td>
+          </tr>
+          <tr>
+            <td>Creating a check during an incident</td>
+            <td>Do not read its first status as a measurement</td>
+            <td>A new check is healthy &mdash; or unhealthy if inverted &mdash; until there is enough data</td>
+          </tr>
+          <tr>
+            <td>Expressing "N of these must be healthy"</td>
+            <td>Use a calculated health check, not an M-out-of-N alarm</td>
+            <td>Up to 255 children with a healthy-count threshold; the alarm feature is unsupported</td>
+          </tr>
+          <tr>
+            <td>Sizing the health endpoint</td>
+            <td>Plan for bursts, not for the interval</td>
+            <td>Checkers do not coordinate, so requests arrive several per second then not at all</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running</h3>
+    <ul>
+      <li>
+        Every CloudWatch-alarm health check, against the five unsupported alarm features. An alarm using any of
+        them is bound to a health check that is not evaluating what the alarm evaluates.
+      </li>
+      <li>
+        The <code>InsufficientDataHealthStatus</code> setting on each one, read as a deliberate answer to "the
+        metric stopped arriving".
+      </li>
+      <li>
+        Whether certificate expiry is monitored anywhere, given that the HTTPS health check does not do it.
+      </li>
+      <li>
+        The byte offset of the match string in each health page that uses string matching.
+      </li>
+      <li>
+        Any runbook step phrased as "DNS fails over", against the all-unhealthy behaviour &mdash; and whether
+        the deliberate control for a total failure exists and has been exercised.
+      </li>
+      <li>
+        Failure threshold times interval, added to the record's TTL, as the real lower bound on how long a
+        failover takes &mdash; and the interval is only one of two values, since
+        <em>&ldquo;you can specify the interval between checks: every 10 seconds or every 30 seconds&rdquo;</em>.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Route 53 health checking is more conservative than its diagram. Every behaviour in this post trades
+      sensitivity for the avoidance of a self-inflicted outage: a minority quorum so a partition cannot trigger
+      a failover, a metric-stream evaluator so an alarm's state machine is not in the failure path, a new check
+      that reads healthy so a half-configured one does not black-hole traffic, and a mode of last resort so a
+      wrong health check cannot take a working application off the internet.
+    </p>
+    <p>
+      Each of those is defensible on its own. Together they mean the system is tuned to avoid acting wrongly
+      rather than to act quickly, and a runbook written against the diagram assumes the opposite.
+    </p>
+    <p>
+      The one I would act on is the game-day method. If your failover test sets an alarm state, it has been
+      testing the console rather than the mechanism, and the first real test will be the incident.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Governance &mdash; service control policies and the request your SCP never saw: which principals an SCP does not apply to, why a Deny in an SCP and a Deny in a resource policy fail differently, and what the documentation says about SCPs and service-linked roles.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-problems.html" target="_blank" rel="noopener">How Amazon Route 53 averts failover problems &#8212; the mode of last resort in which all-unhealthy reverts to all-healthy, the overload cycle that returns a shed endpoint to rotation, and how internet partitions let Route 53 locations disagree with each other and with the status reported to CloudWatch</a></li>
+      <li><a href="https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover-determining-health-of-endpoints.html" target="_blank" rel="noopener">How Route 53 determines whether a health check is healthy &#8212; the 18% aggregation threshold and its purpose, the four-second connect and two-second response windows, that HTTPS checks do not validate certificates, the 5,120-byte string-matching window, that a new or inverted check reports healthy or unhealthy until there is data, the 255-child limit on calculated checks, that alarm-backed checks monitor the data stream rather than the alarm state, the <code>InsufficientDataHealthStatus</code> behaviour, that cross-account alarms are unsupported, that <code>SetAlarmState</code> cannot move a health check, and the default failure threshold of 3</a></li>
+      <li><a href="https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/health-checks-types.html" target="_blank" rel="noopener">Types of Amazon Route 53 health checks &#8212; that Route 53 does not wait for the alarm to enter <code>ALARM</code>, the unsupported alarm features (high-resolution metrics, extended statistics, M-out-of-N, metric math, cross-account), and that private endpoint checks run from a source in your VPC without exposing anything to the internet</a></li>
+      <li><a href="https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html" target="_blank" rel="noopener">Configuring DNS failover &#8212; further reading on how health checks attach to records and routing policies; no claim in this post rests on it</a></li>
+    </ul>
+  </div>
+
+</div>
