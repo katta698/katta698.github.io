@@ -1,0 +1,171 @@
+---
+title: "GCP Architecture Series #139 — Live Migration and Host Maintenance Policy"
+date: '2026-12-30T09:00:00'
+slug: gcp-architecture-live-migration-and-host-maintenance
+labels: [GCP, "GCP Architecture Series"]
+seo_description: "What live migration actually covers, which VM types are excluded from it, how the host maintenance policy and automaticRestart interact, and why a restart returns your Persistent Disk but blank Local SSD."
+verified: '2026-12-30'
+verified_claims:
+  - claim: "performs a preventative live migration of the instance to a new host server"
+    source: https://docs.cloud.google.com/compute/docs/instances/live-migration-process
+  - claim: "If the hardware fails completely or otherwise prevents live migration, then the instance terminates and restarts automatically"
+    source: https://docs.cloud.google.com/compute/docs/instances/live-migration-process
+  - claim: "Compute Engine only performs a live migration of VMs that have the host maintenance policy set to migrate"
+    source: https://docs.cloud.google.com/compute/docs/instances/live-migration-process
+  - claim: "Compute Engine can live migrate instances with Local SSD disks attached (excluding Z3 instances with more than 18,000"
+    source: https://docs.cloud.google.com/compute/docs/instances/live-migration-process
+  - claim: "Compute Engine moves the compute instances along with their Local SSD data to a new host server in advance of any planned maintenance"
+    source: https://docs.cloud.google.com/compute/docs/instances/live-migration-process
+  - claim: "Live migration is not supported for the following VM types"
+    source: https://docs.cloud.google.com/compute/docs/instances/live-migration-process
+  - claim: "Instances that have a Cloud RDMA network interface"
+    source: https://docs.cloud.google.com/compute/docs/instances/live-migration-process
+  - claim: "The maintenance behavior for these instances is set to TERMINATE and RESTART"
+    source: https://docs.cloud.google.com/compute/docs/instances/live-migration-process
+  - claim: "Live migration for Confidential VM instances is supported on N2D and C3D machine types running AMD SEV"
+    source: https://docs.cloud.google.com/compute/docs/instances/live-migration-process
+  - claim: "performing live migration of an instance would severely impact application performance"
+    source: https://docs.cloud.google.com/compute/docs/instances/live-migration-process
+  - claim: "better for applications to start from a checkpoint"
+    source: https://docs.cloud.google.com/compute/docs/instances/live-migration-process
+  - claim: "To configure automatic restart, set the host maintenance policy field automaticRestart to true"
+    source: https://docs.cloud.google.com/compute/docs/instances/host-maintenance-overview
+  - claim: "This setting does not apply if the instance is taken offline due to a zonal outage or through manual operation"
+    source: https://docs.cloud.google.com/compute/docs/instances/host-maintenance-overview
+  - claim: "Z4D, Z4M, Z3, X4, and H4D instances have different default wait times"
+    source: https://docs.cloud.google.com/compute/docs/instances/host-maintenance-overview
+  - claim: "These instance types restart on the same host server after instance termination"
+    source: https://docs.cloud.google.com/compute/docs/instances/host-maintenance-overview
+  - claim: "Because Persistent Disk and Hyperdisk are network-attached storage, when your instance restarts, Compute Engine reattaches the boot disk and any secondary disks to the instance"
+    source: https://docs.cloud.google.com/compute/docs/instances/host-maintenance-overview
+  - claim: "The data on those disks persists through live migration and instance restarts"
+    source: https://docs.cloud.google.com/compute/docs/instances/host-maintenance-overview
+  - claim: "When the instance restarts, Compute Engine attaches blank Local SSD disks to the restarted instance"
+    source: https://docs.cloud.google.com/compute/docs/instances/host-maintenance-overview
+  - claim: "compute.instances.terminateOnHostMaintenance"
+    source: https://docs.cloud.google.com/compute/docs/instances/host-maintenance-overview
+  - claim: "compute.instances.automaticRestart"
+    source: https://docs.cloud.google.com/compute/docs/instances/host-maintenance-overview
+---
+<div id="jk-post">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      Google patches its own hardware underneath your running VMs, continuously, and most of the time you never know. The mechanism that makes that invisible is live migration, and it is the quietest piece of infrastructure in this series &mdash; until it does not apply to you.
+    </p>
+    <p>
+      Because it is on by default for ordinary instances, live migration is easy to assume as a property of Compute Engine rather than a property of a particular VM. It is the latter. A substantial and growing list of machine types cannot live migrate at all, and for those the maintenance behaviour is a stop and a restart instead. Knowing which side of that line a workload sits on decides whether a host maintenance event is a non-event or a scheduled outage with data consequences.
+    </p>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <p>
+      The default path is preventative. Where Compute Engine detects a problem or needs to service hardware, it <em>performs a preventative live migration of the instance to a new host server</em> &mdash; moving a running VM rather than interrupting it.
+    </p>
+    <img src="/blog/assets/diagrams/gcp-139-live-migration-and-host-maintenance.svg" alt="Diagram: live migration as the default host maintenance behaviour, the VM types excluded from it, how the host maintenance policy and automaticRestart interact, and what survives a restart - Persistent Disk and Hyperdisk reattach while Local SSD comes back blank." style="width:100%;max-width:860px;">
+    <p>
+      <strong>It is conditional on a policy you can change.</strong> <em>Compute Engine only performs a live migration of VMs that have the host maintenance policy set to migrate.</em> That is the hinge of the whole feature: the protection exists because of a setting, and setting it otherwise opts out. And it is not unconditional even then &mdash; <em>if the hardware fails completely or otherwise prevents live migration, then the instance terminates and restarts automatically.</em> Live migration is the preferred path, not a guarantee.
+    </p>
+    <p>
+      <strong>Local SSD travels with the VM, which surprises people.</strong> <em>Compute Engine can live migrate instances with Local SSD disks attached (excluding Z3 instances with more than 18,000</em>&nbsp;GiB of attached Titanium SSD), and <em>Compute Engine moves the compute instances along with their Local SSD data to a new host server in advance of any planned maintenance</em>. Given that Local SSD is physically attached storage, carrying its data across a host move is the non-obvious engineering here &mdash; and it is the reason a planned maintenance event does not destroy Local SSD contents the way an unplanned termination does.
+    </p>
+    <p>
+      <strong>The exclusion list is the part to read before designing.</strong> <em>Live migration is not supported for the following VM types</em>, and the list spans much of the accelerated and specialised estate: bare metal instances; <em>instances that have a Cloud RDMA network interface</em>; Cloud TPUs; most Confidential VM instances; and several storage-optimized machine types. For these, <em>the maintenance behavior for these instances is set to TERMINATE and RESTART</em>. Confidential VM has a documented carve-out worth knowing precisely &mdash; <em>live migration for Confidential VM instances is supported on N2D and C3D machine types running AMD SEV</em>, and other Confidential configurations are not.
+    </p>
+    <p>
+      <strong>For HPC, the exclusion is a deliberate design choice rather than a gap.</strong> The documentation explains the reasoning for RDMA-enabled VMs directly: <em>performing live migration of an instance would severely impact application performance</em>, and it is <em>better for applications to start from a checkpoint</em>. That is Google stating a preference about application architecture, not merely a limitation &mdash; tightly coupled HPC jobs are expected to checkpoint, and a transparent migration would be worse for them than a restart.
+    </p>
+    <p>
+      <strong>When the VM does stop, a second setting decides whether it comes back.</strong> <em>To configure automatic restart, set the host maintenance policy field automaticRestart to true.</em> Its scope is narrower than the name suggests: <em>this setting does not apply if the instance is taken offline due to a zonal outage or through manual operation</em>, such as a shutdown issued inside the guest. So it covers maintenance stops and host failures, not everything that can stop a VM.
+    </p>
+    <p>
+      <strong>Where it restarts is machine-type dependent.</strong> An instance is generally restarted on the same host or moved to another server in the same zone, but <em>Z4D, Z4M, Z3, X4, and H4D instances have different default wait times</em> and <em>these instance types restart on the same host server after instance termination</em>. For storage-heavy types that is the point &mdash; returning to the same host is what makes preserving locally attached data possible.
+    </p>
+    <p>
+      <strong>What survives a restart splits cleanly along one line.</strong> <em>Because Persistent Disk and Hyperdisk are network-attached storage, when your instance restarts, Compute Engine reattaches the boot disk and any secondary disks to the instance</em>, and <em>the data on those disks persists through live migration and instance restarts</em>. Local SSD does not share that property in the failure case: <em>when the instance restarts, Compute Engine attaches blank Local SSD disks to the restarted instance</em>. That is the #121 lesson arriving through a different door &mdash; planned maintenance carries Local SSD data across, an unrecovered restart does not.
+    </p>
+    <p>
+      <strong>Both outcomes are observable as operations.</strong> A termination on maintenance publishes <em>compute.instances.terminateOnHostMaintenance</em>, and a restart publishes <em>compute.instances.automaticRestart</em>, both to the zone operations list and System Events logs. That matters for attribution: after an unexplained VM restart, those two operation types are the difference between "Google serviced the host" and "something in my stack fell over".
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+    <p>
+      Making the default behaviour invisible and the exception explicit is the right way round. The ordinary case &mdash; a general-purpose VM on a host that needs patching &mdash; costs the operator nothing and requires no design. The cost of that approach is that the exceptions feel like surprises, which is why the exclusion list deserves reading at design time rather than discovery time.
+    </p>
+    <p>
+      The exclusions themselves are coherent once you see what they share. Bare metal has no hypervisor to migrate through. RDMA interfaces and TPUs are tied to physical topology that cannot move transparently. Confidential VM encrypts memory in a way that is only migratable on specific AMD SEV configurations. Storage-optimized machines carry so much locally attached capacity that moving it is impractical. None of these is an oversight; each is a consequence of the hardware being special in a way that live migration depends on not being.
+    </p>
+    <p>
+      The two-setting structure is also clearer than it first appears. The host maintenance policy decides what happens during planned maintenance; <code>automaticRestart</code> decides what happens after an unplanned stop. They are different questions and they are configured separately, which is correct &mdash; a workload might reasonably want to avoid migration but still be restarted, or to migrate when possible and stay down when it cannot.
+    </p>
+    <p>
+      The sharp edge is the Local SSD asymmetry, and it is sharp because the same storage behaves differently depending on which path the maintenance takes. Planned maintenance with live migration carries the data. A termination and restart returns blank disks. <strong>That is a documented behaviour, not an inference</strong> &mdash; and the practical reading is that Local SSD on a VM type that cannot live migrate should be treated as scratch space with a maintenance-shaped deadline, not merely as fast storage.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+    <div style="overflow-x:auto">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Choice</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Before choosing a machine type</td>
+            <td>Check it against the live migration exclusion list</td>
+            <td>Bare metal, Cloud RDMA, TPUs, most Confidential VM and several storage-optimized types cannot live migrate; their behaviour is TERMINATE and RESTART.</td>
+          </tr>
+          <tr>
+            <td>Host maintenance policy</td>
+            <td>Leave it on migrate unless the workload genuinely cannot tolerate migration</td>
+            <td>Compute Engine only live migrates VMs whose policy is set to migrate, so changing it is an opt-out from the invisible path.</td>
+          </tr>
+          <tr>
+            <td>Automatic restart</td>
+            <td>Set <code>automaticRestart</code> deliberately, and do not rely on it broadly</td>
+            <td>It does not apply to zonal outages or to a shutdown issued inside the guest, so it is narrower than the name implies.</td>
+          </tr>
+          <tr>
+            <td>Local SSD on non-migratable types</td>
+            <td>Treat it as scratch with a maintenance deadline</td>
+            <td>Planned maintenance moves Local SSD data with the VM, but a restart attaches blank Local SSD disks.</td>
+          </tr>
+          <tr>
+            <td>Durable state</td>
+            <td>Persistent Disk or Hyperdisk</td>
+            <td>Being network-attached, they are reattached on restart and persist through both live migration and restarts.</td>
+          </tr>
+          <tr>
+            <td>Attributing an unexplained restart</td>
+            <td>Check zone operations for the two operation types</td>
+            <td><code>terminateOnHostMaintenance</code> and <code>automaticRestart</code> distinguish Google servicing the host from a fault in your own stack.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Live migration is the feature most likely to be mistaken for a platform guarantee, and it is not one &mdash; it is a default policy on a subset of machine types, with a documented fallback to termination when hardware fails outright. The useful question is never "does Google live migrate my VMs" but "does this machine type live migrate, and what happens to this disk if it does not". For a general-purpose VM with Persistent Disk the answer is pleasantly boring. For a Confidential VM outside AMD SEV, an RDMA-enabled HPC node, or a storage-optimized machine carrying tens of thousands of gibibytes of Titanium SSD, the answer is a stop, a restart, and in the Local SSD case an empty disk &mdash; which is a design input, not an operational surprise.
+    </p>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official Google Cloud Reference</h2>
+    <ul>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instances/live-migration-process" target="_blank" rel="noopener">Live migration process</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instances/host-maintenance-overview" target="_blank" rel="noopener">About host maintenance events</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instances/host-maintenance-options" target="_blank" rel="noopener">Set VM host maintenance policy</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instances/monitor-plan-host-maintenance-event" target="_blank" rel="noopener">Monitor and plan for a host maintenance event</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instances/simulating-host-maintenance" target="_blank" rel="noopener">Simulate a host maintenance event</a></li>
+    </ul>
+  </div>
+
+</div>
