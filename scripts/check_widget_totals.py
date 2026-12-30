@@ -50,7 +50,11 @@ def main():
     for item in items:
         (key, value), = parse_qsl(urlsplit(item["href"]).query)
         compare(item["href"], item["count"], counts[key][value.lower()])
-    page = BeautifulSoup((blog / "index.html").read_text(encoding="utf8"), "html.parser")
+    # Parse the deferred rows as ordinary markup so selectors and badge text
+    # cover every service, including those outside the initial scrollport.
+    html = (blog / "index.html").read_text(encoding="utf8")
+    html = re.sub(r'<template class="svc-more">(.*?)</template>', r'\1', html, flags=re.S)
+    page = BeautifulSoup(html, "html.parser")
     buttons = page.select("button[data-service]")
     if not buttons:
         errors.append("No sidebar service filters found")

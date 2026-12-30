@@ -688,11 +688,34 @@
     // updates in place and the grid is already alongside the list.
   }
 
-  document.querySelectorAll('.svc-name').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      setService(btn.dataset.service);
+  const services = document.getElementById('services-widget');
+  if (services) {
+    services.addEventListener('click', function (event) {
+      const btn = event.target.closest('.svc-name');
+      if (btn) setService(btn.dataset.service);
     });
-  });
+    const expand = function (list) {
+      const more = list.querySelector('template.svc-more');
+      if (more) more.replaceWith(more.content);
+    };
+    const lists = services.querySelectorAll('.svc-list');
+    if (!window.IntersectionObserver || new URLSearchParams(location.search).has('service')) {
+      lists.forEach(expand);
+    } else {
+      const observer = new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          if (!entry.isIntersecting) return;
+          observer.unobserve(entry.target);
+          expand(entry.target);
+        });
+      }, {rootMargin: '300px'});
+      lists.forEach(function (list) {
+        observer.observe(list);
+        list.addEventListener('focusin', function () { expand(list); }, {once:true});
+      });
+      window.addEventListener('beforeprint', function () { lists.forEach(expand); });
+    }
+  }
 
   // Three ways out, because one control the reader has to find is not a way
   // out: the Clear link in the note, Escape, and the "All" pill that already

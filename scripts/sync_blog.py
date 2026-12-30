@@ -3280,7 +3280,14 @@ def build_index_page(posts, page_posts=None, page=1, total_pages=1):
                 f'<span class="svc-track"><span class="svc-fill" '
                 f'style="width:{width}%"></span></span></div>')
 
-    service_rows = "\n".join(_service_row(s, c) for s, c in ranked)
+    def _service_list(rows):
+        # Keep enough rows for the tallest scrollport. Templates preserve the
+        # full static catalogue for validation without laying out every button.
+        if len(rows) > 16:
+            rows = rows[:16] + ['<template class="svc-more">'] + rows[16:] + ['</template>']
+        return "\n".join(rows)
+
+    service_rows = _service_list([_service_row(s, c) for s, c in ranked])
     described = sum(1 for s, _ in ranked if s in SERVICE_INFO)
 
     # ── Azure and Google Cloud sections ───────────────────────
@@ -3339,7 +3346,7 @@ def build_index_page(posts, page_posts=None, page=1, total_pages=1):
         cloud_sections.append(
             f'      <div class="svc-group cloud cloud-{key}">\n'
             f'        <div class="svc-group-title">{escape(cloud)}</div>\n'
-            f'        <div class="svc-list">\n' + "\n".join(rows) + "\n"
+            f'        <div class="svc-list">\n' + _service_list(rows) + "\n"
             f'        </div>\n'
             f'      </div>')
     cloud_service_sections = "\n".join(cloud_sections)
