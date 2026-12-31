@@ -31,6 +31,7 @@ store treats "China", "People's Republic of China" and "Republic of China"
 as three countries -- the last of which is Taiwan, which AWS files under
 "Taiwan". Counting without fixing that produces a confident wrong answer.
 """
+import base64
 import hashlib
 import io
 import json
@@ -357,6 +358,14 @@ def places_json():
         return fh.read().strip() or "[]"
 
 
+def earth_preview():
+    path = os.path.join(ROOT, "intelligence", "clouds", "vellum-small.webp")
+    if not os.path.exists(path):
+        return ""
+    with open(path, "rb") as fh:
+        return "data:image/webp;base64," + base64.b64encode(fh.read()).decode("ascii")
+
+
 def earth_src():
     """The texture URL, carrying its own content hash.
 
@@ -402,7 +411,7 @@ def globe_html(regions, plotted):
         '<figure class="cl-globe-fig">'
         '<div class="cl-globe-box">'
         '<canvas id="cl-globe-earth" class="cl-globe-earth" width="900"'
-        ' height="900" aria-hidden="true" data-src="%s">'
+        ' height="900" aria-hidden="true" data-src="%s" data-preview="%s">'
         '</canvas>'
         '<canvas id="cl-globe" class="cl-globe" width="900" height="900"'
         ' aria-label="A globe showing where AWS, Azure and Google Cloud have'
@@ -430,7 +439,7 @@ def globe_html(regions, plotted):
         '<script id="cl-globe-land" type="application/json">%s</script>'
         '<script id="cl-globe-pts" type="application/json">%s</script>'
         '<script id="cl-globe-places" type="application/json">%s</script>'
-        '</figure>' % (earth_src(), plotted,
+        '</figure>' % (earth_src(), earth_preview(), plotted,
                        "".join(lists), rings, pts, places_json()))
 
 
@@ -883,6 +892,24 @@ GLOBE_JS = r"""
     return sh;
   }
 
+  // Start the embedded sheet during parsing. Keep it if the large file fails.
+  var paper = new Image(), paperPending = !!(ec && ec.dataset.preview);
+  if (paperPending) {
+    paper.onload = paper.onerror = function () { paperPending = false; wake(); };
+    paper.src = ec.dataset.preview;
+  }
+  function loadPaper(url, paint) {
+    var full = new Image(), ready = false;
+    function preview() {
+      if (!ready && paper.naturalWidth) paint(paper, 'preview');
+    }
+    if (paperPending) paper.addEventListener('load', preview, {once:true});
+    else preview();
+    full.decoding = 'async';
+    full.onload = function () { ready = true; paint(full, 'base'); };
+    full.src = url;
+  }
+
   function glInit() {
     if (!ec || !ec.getContext) { return; }
     var src = ec.getAttribute('data-src');
@@ -923,9 +950,8 @@ GLOBE_JS = r"""
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA,
                   gl.UNSIGNED_BYTE, new Uint8Array([43, 55, 64, 255]));
 
-    var im = new Image();
-    im.decoding = 'async';
-    im.onload = function () {
+    loadPaper(src, function (im, level) {
+      if (gl.isContextLost()) return;
       gl.bindTexture(gl.TEXTURE_2D, glTex);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, im);
@@ -944,11 +970,10 @@ GLOBE_JS = r"""
           Math.min(4, gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
       }
       glOn = true;
-      ec.setAttribute('data-tex', 'base');
+      ec.setAttribute('data-tex', level);
       ec.style.opacity = '1';
-    };
-    im.onerror = function () { glOn = false; };
-    im.src = src;
+      wake();
+    });
 
     ec.addEventListener('webglcontextlost', function (e) {
       /* Preventing the default is what allows a restore; until then the 2D
@@ -1094,17 +1119,17 @@ GLOBE_JS = r"""
     if(!softPaper){
       var tile=document.createElement('canvas');
       tile.width=2048;tile.height=1024;
-      var ink=tile.getContext('2d'),im=new Image();
+      var ink=tile.getContext('2d');
       var canvas=document.createElement('canvas'),N=512;
       canvas.width=canvas.height=N;
       var c=canvas.getContext('2d'),frame=c.createImageData(N,N);
       var src,dst=new Uint32Array(frame.data.buffer),uv=new Int32Array(N*N),lastTilt,lastZoom,shift;
-      im.onload=function(){
+      loadPaper(ec.dataset.src, function(im){
         ink.filter='saturate(.72) brightness(.89)';ink.drawImage(im,0,0,2048,1024);
+        shift=null;
         src=new Uint32Array(ink.getImageData(0,0,2048,1024).data.buffer);
         wake();
-      };
-      im.src=ec.dataset.src;
+      });
       softPaper=function(){
         if(!src)return false;
         if(phi!==lastTilt||zoom!==lastZoom){
@@ -1128,6 +1153,7 @@ GLOBE_JS = r"""
     return softPaper();
   }
   function draw() {
+    if (paperPending && !glOn) return;
     setView();
     var a = axis(), ax = a[0], ay = a[1], az = a[2];
     ctx.clearRect(0, 0, size, size);
