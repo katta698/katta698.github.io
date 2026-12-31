@@ -357,16 +357,6 @@ def places_json():
         return fh.read().strip() or "[]"
 
 
-def earth_hi_src():
-    """The sharp texture, fetched on demand rather than shipped."""
-    path = os.path.join(ROOT, "blog", "assets", "earth-hi.webp")
-    if not os.path.exists(path):
-        return ""
-    with open(path, "rb") as fh:
-        h = hashlib.md5(fh.read()).hexdigest()[:8]
-    return "/blog/assets/earth-hi.webp?v=%s" % h
-
-
 def earth_src():
     """The texture URL, carrying its own content hash.
 
@@ -374,12 +364,12 @@ def earth_src():
     token someone has to remember to bump is a token that goes stale, and a
     stale globe texture looks like a globe that was never updated.
     """
-    path = os.path.join(ROOT, "blog", "assets", "earth.webp")
+    path = os.path.join(ROOT, "intelligence", "clouds", "vellum.webp")
     if not os.path.exists(path):
         return ""
     with open(path, "rb") as fh:
         h = hashlib.md5(fh.read()).hexdigest()[:8]
-    return "/blog/assets/earth.webp?v=%s" % h
+    return "/intelligence/clouds/vellum.webp?v=%s" % h
 
 
 def globe_html(regions, plotted):
@@ -412,7 +402,7 @@ def globe_html(regions, plotted):
         '<figure class="cl-globe-fig">'
         '<div class="cl-globe-box">'
         '<canvas id="cl-globe-earth" class="cl-globe-earth" width="900"'
-        ' height="900" aria-hidden="true" data-src="%s" data-hi="%s">'
+        ' height="900" aria-hidden="true" data-src="%s">'
         '</canvas>'
         '<canvas id="cl-globe" class="cl-globe" width="900" height="900"'
         ' aria-label="A globe showing where AWS, Azure and Google Cloud have'
@@ -440,7 +430,7 @@ def globe_html(regions, plotted):
         '<script id="cl-globe-land" type="application/json">%s</script>'
         '<script id="cl-globe-pts" type="application/json">%s</script>'
         '<script id="cl-globe-places" type="application/json">%s</script>'
-        '</figure>' % (earth_src(), earth_hi_src(), plotted,
+        '</figure>' % (earth_src(), plotted,
                        "".join(lists), rings, pts, places_json()))
 
 
@@ -528,6 +518,7 @@ def build():
     # asked about within an hour of shipping. One of the four is always
     # pressed, so the state reads without instruction. It also matches the
     # blog's own filter rows, which lead with All years.
+    globe_colors = {"aws": "#C27D56", "azure": "#78929C", "gcp": "#9C9F69"}
     legend = (
         '<button type="button" class="cl-key cl-key-all" data-cloud="" '
         'aria-pressed="true">All %d</button> '
@@ -535,7 +526,7 @@ def build():
         '<button type="button" class="cl-key" data-cloud="%s" '
         'aria-pressed="false">'
         '<span class="cl-dot" style="background:%s"></span>%s %d</button>'
-        % (k, col, esc(label), counts.get(k, 0))
+        % (k, globe_colors[k], esc(label), counts.get(k, 0))
         for k, label, col, _dx, _dy in CLOUDS)
 
     body = [
@@ -750,16 +741,16 @@ GLOBE_JS = r"""
   function repalette() {
     var lt = document.body.classList.contains('light');
     pal = {
-      sea:  css('--card', lt ? '#E4E7E2' : '#171C1B'),
-      land: css('--border', lt ? '#CBCFC6' : '#2B312F'),
-      edge: lt ? 'rgba(0,0,0,.18)' : 'rgba(255,255,255,.14)',
-      grid: lt ? 'rgba(0,0,0,.07)' : 'rgba(255,255,255,.055)',
+      sea:  lt ? '#d6b990' : '#b48b5c',
+      land: lt ? '#a17a51' : '#80502f',
+      edge: 'rgba(58,32,12,.58)',
+      grid: 'rgba(62,30,10,.22)',
       limb: lt ? 'rgba(0,0,0,.25)' : 'rgba(255,255,255,.22)',
       /* Night is warm, not black -- a deep umber rather than a shadow, so
          the dark half still reads as earth. Dawn is almost nothing: a hint
          of warmth on the lit side rather than a brightening, which would
          fight the page. */
-      night: lt ? 'rgba(58,48,38,0.30)' : 'rgba(10,9,8,0.62)',
+      night: lt ? 'rgba(75,45,23,0.24)' : 'rgba(39,17,4,0.39)',
       dawn:  lt ? 'rgba(196,164,132,0.00)' : 'rgba(196,164,132,0.045)',
       /* More saturated than the card accents they come from, and
          deliberately so: the land is warm sand now, and #C4A484 on sand is
@@ -771,18 +762,18 @@ GLOBE_JS = r"""
          light-mode variant meant a dark dot and a dark region code on a dark
          halo -- unreadable, and only in light mode, which is why it survived
          every check run in the dark. */
-      aws:  '#E09244',
-      azure: '#7FB6E0',
-      gcp:  '#A6CC5C',
-      halo: 'rgba(12,10,9,0.70)',
+      aws:  '#C27D56',
+      azure: '#78929C',
+      gcp:  '#9C9F69',
+      halo: 'rgba(44,24,11,0.85)',
       /* Label colours answer to the MAP, not to the page: the texture is the
          same in light mode and dark, so these do not flip with the theme.
          Dark text with a pale halo reads on warm sand and on dark water
          alike -- one colour cannot, which is what the halo is for. */
       lab: '#241F19',
-      labHalo: 'rgba(238,233,223,0.72)',
-      sealab: '#D6DEE4',
-      sealabHalo: 'rgba(10,14,18,0.78)',
+      labHalo: 'rgba(230,198,151,0.8)',
+      sealab: '#321d0d',
+      sealabHalo: 'rgba(222,187,140,0.8)',
       codeHalo: 'rgba(12,10,9,0.82)'
     };
   }
@@ -862,7 +853,9 @@ GLOBE_JS = r"""
        hemisphere would fight the rest of the page. */
     '  float lt = dot(w, uSun);\n' +
     '  float day = smoothstep(-0.10, 0.10, lt);\n' +
-    '  vec3 night = albedo * uNight * vec3(1.06, 0.94, 0.80);\n' +
+    '  float lightMode = step(0.45, uNight);\n' +
+    '  albedo = mix(vec3(dot(albedo,vec3(.3,.58,.12))),albedo,.74) * mix(vec3(.94,.83,.86),vec3(1.02,.97,1.0),lightMode);\n' +
+    '  vec3 night = albedo * mix(vec3(.83,.76,.67),vec3(.88,.82,.76),lightMode);\n' +
     '  vec3 col = mix(night, albedo, day);\n' +
     '  float dusk = 1.0 - abs(day * 2.0 - 1.0);\n' +
     '  col += vec3(0.20, 0.09, 0.02) * dusk * 0.55;\n' +
@@ -873,12 +866,12 @@ GLOBE_JS = r"""
     '  float w1 = min(fwidth(a1), 0.06), w2 = min(fwidth(a2), 0.06);\n' +
     '  float d1 = abs(fract(a1 + 0.5) - 0.5), d2 = abs(fract(a2 + 0.5) - 0.5);\n' +
     '  float g = 1.0 - min(smoothstep(0.0, w1, d1), smoothstep(0.0, w2, d2));\n' +
-    '  col = mix(col, col + vec3(0.05, 0.05, 0.04), g * uGrat);\n' +
+    '  col = mix(col, col - vec3(0.10, 0.09, 0.07), g * uGrat);\n' +
     /* Limb darkening, then a thin bright atmosphere just inside the edge.
        Both are functions of z alone, which is what makes a flat disc read as
        a ball rather than as a circle with a map on it. */
     '  col *= 1.0 - 0.34 * pow(1.0 - z, 2.5);\n' +
-    '  col += vec3(0.10, 0.12, 0.13) * pow(1.0 - z, 7.0);\n' +
+    '  col += vec3(0.09, 0.055, 0.025) * pow(1.0 - z, 7.0);\n' +
     '  o = vec4(col, 1.0);\n' +
     '}';
 
@@ -965,48 +958,6 @@ GLOBE_JS = r"""
     ec.addEventListener('webglcontextrestored', function () { glInit(); });
   }
 
-  var hiAsked = false;
-  function wantHi() {
-    /* Past this the base texture is being enlarged rather than reduced, so
-       this is the moment the extra 728KB starts buying something. */
-    if (hiAsked || !gl || zoom < 2.4) { return; }
-    var src = ec.getAttribute('data-hi');
-    if (!src) { return; }
-    /* 8192 needs 134MB of texture memory with its mipmaps. Most GPUs have
-       it; the ones that do not report a smaller maximum, and the upload is
-       checked for an error afterwards either way -- if it fails, the base
-       texture is still bound and the globe carries on softer rather than
-       blank. */
-    if (gl.getParameter(gl.MAX_TEXTURE_SIZE) < 8192) { hiAsked = true; return; }
-    hiAsked = true;
-    var im = new Image();
-    im.decoding = 'async';
-    im.onload = function () {
-      gl.bindTexture(gl.TEXTURE_2D, glTex);
-      while (gl.getError() !== gl.NO_ERROR) { /* drain */ }
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, im);
-      if (gl.getError() !== gl.NO_ERROR) {
-        var fb = new Image();
-        fb.onload = function () {
-          gl.bindTexture(gl.TEXTURE_2D, glTex);
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA,
-                        gl.UNSIGNED_BYTE, fb);
-          gl.generateMipmap(gl.TEXTURE_2D);
-        };
-        fb.src = ec.getAttribute('data-src');
-        ec.setAttribute('data-tex', 'base-after-hi-failed');
-        return;
-      }
-      gl.generateMipmap(gl.TEXTURE_2D);
-      /* Recorded on the element so the state is observable from outside.
-         Whether an 8192 upload succeeded is otherwise invisible: it either
-         silently works or silently falls back, and both look like a soft
-         globe. */
-      ec.setAttribute('data-tex', 'hi');
-    };
-    im.src = src;
-  }
-
   function glDraw() {
     if (!esize) { esize = size; ec.width = esize; ec.height = esize; }
     gl.viewport(0, 0, esize, esize);
@@ -1033,7 +984,6 @@ GLOBE_JS = r"""
       -sl * sp, cp, -cl * sp,
       sl * cp, sp, cl * cp]));
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    wantHi();
   }
 
   /* The rotation, as four numbers reused by every point in the frame. */
@@ -1139,6 +1089,44 @@ GLOBE_JS = r"""
       }
     }
   }
+  var softPaper;
+  function paperFallback(){
+    if(!softPaper){
+      var tile=document.createElement('canvas');
+      tile.width=2048;tile.height=1024;
+      var ink=tile.getContext('2d'),im=new Image();
+      var canvas=document.createElement('canvas'),N=512;
+      canvas.width=canvas.height=N;
+      var c=canvas.getContext('2d'),frame=c.createImageData(N,N);
+      var src,dst=new Uint32Array(frame.data.buffer),uv=new Int32Array(N*N),lastTilt,lastZoom,shift;
+      im.onload=function(){
+        ink.filter='saturate(.72) brightness(.89)';ink.drawImage(im,0,0,2048,1024);
+        src=new Uint32Array(ink.getImageData(0,0,2048,1024).data.buffer);
+        wake();
+      };
+      im.src=ec.dataset.src;
+      softPaper=function(){
+        if(!src)return false;
+        if(phi!==lastTilt||zoom!==lastZoom){
+          lastTilt=phi;lastZoom=zoom;shift=null;dst.fill(0);
+          for(var j=0,i=0;j<N;j++)for(var k=0;k<N;k++,i++){
+            var x=(k+.5-N/2)*size/N/R,y=(j+.5-N/2)*size/N/R,z=1-x*x-y*y;
+            if(z<0){uv[i]=-1;continue}
+            z=Math.sqrt(z);
+            var lat=Math.asin(Math.max(-1,Math.min(1,y*cp-z*sp))),lon=Math.atan2(x,z*cp+y*sp);
+            uv[i]=Math.min(1023,Math.floor((.5+lat/Math.PI)*1024))*2048+(Math.floor(1024*lon/Math.PI)&2047)
+          }
+        }
+        var d=Math.round(1024+lam*2048/360)&2047;
+        if(d!==shift){
+          for(var i=0;i<uv.length;i++){var a=uv[i];if(a>=0)dst[i]=src[(a&~2047)|((a+d)&2047)]}
+          c.putImageData(frame,0,0);shift=d;
+        }
+        ctx.drawImage(canvas,0,0,size,size);return true;
+      }
+    }
+    return softPaper();
+  }
   function draw() {
     setView();
     var a = axis(), ax = a[0], ay = a[1], az = a[2];
@@ -1150,7 +1138,8 @@ GLOBE_JS = r"""
     } else {
 
     ctx.beginPath(); ctx.arc(CX, CY, R, 0, 6.283185);
-    ctx.fillStyle = pal.sea; ctx.fill();
+    if (!paperFallback()) {
+      ctx.fillStyle = pal.sea; ctx.fill();
 
     /* One path for the whole graticule, one stroke. First thing dropped
        when the frame is running long: it is scaffolding, and the globe
@@ -1171,6 +1160,7 @@ GLOBE_JS = r"""
     ctx.fillStyle = pal.land; ctx.fill();
     ctx.strokeStyle = pal.edge; ctx.stroke();
 
+    }
     /* Night, as a band rather than an edge.
        The gradient runs along the projected direction of the sun, and its
        midpoint is pushed along that axis by the sun's z -- the first-order
@@ -1214,6 +1204,18 @@ GLOBE_JS = r"""
     ctx.strokeStyle = pal.limb;
     ctx.lineWidth = Math.max(1, size / 700); ctx.stroke();
     }
+
+    ctx.save();
+    ctx.beginPath(); ctx.arc(CX,CY,R,0,2*Math.PI); ctx.clip();
+    var warmDay = document.body.classList.contains('light');
+    var glow=ctx.createRadialGradient(CX-.58*R,CY-.16*R,0,CX-.58*R,CY-.16*R,1.63*R);
+    glow.addColorStop(0,warmDay?'#fff1ca36':'#ffe3b932');
+    glow.addColorStop(.28,'#ffd09906');
+    glow.addColorStop(.57,warmDay?'#411c051c':'#2b10046b');
+    glow.addColorStop(.83,warmDay?'#3018056b':'#190900c2');
+    glow.addColorStop(1,warmDay?'#2710029c':'#110701eb');
+    ctx.fillStyle=glow;ctx.fillRect(CX-R,CY-R,2*R,2*R);
+    ctx.restore();
 
     // Separate nearby marks in screen space only. The saved geographic
     // coordinates still drive selection, zoom and the fly-to destination.
