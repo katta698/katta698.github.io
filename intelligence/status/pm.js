@@ -489,7 +489,7 @@
    */
   var mapHost = document.getElementById('outage-map');
   if (mapHost) {
-    var W = 720, H = 360;               // 2:1, equirectangular
+    var W = 720, H = 720;
     var mapIdx = null, mapPending = null, world = null;
     var mapCloud = '', mapFoot = [], mapRegions = null;
     // The archive has its own copy; this block is a separate scope.
@@ -573,14 +573,38 @@
                  0.4340, 0.4958, 0.5571, 0.6176, 0.6769, 0.7346, 0.7903,
                  0.8435, 0.8936, 0.9394, 0.9761, 1.0000];
 
+    // Compress the dateline into a circular rim, retaining both hemispheres.
     function proj(lat, lon) {
-      var a = Math.min(Math.abs(lat), 90) / 5;
-      var i = Math.min(Math.floor(a), 17);
-      var t = a - i;
-      var xf = ROB_X[i] + (ROB_X[i + 1] - ROB_X[i]) * t;
-      var yf = ROB_Y[i] + (ROB_Y[i + 1] - ROB_Y[i]) * t;
-      if (lat < 0) yf = -yf;
-      return [W / 2 + (lon / 180) * xf * (W / 2), H / 2 - yf * (H / 2)];
+      var y = lat / 90;
+      var x = (0.55 * lon / 180 + 0.45 * Math.sin(lon * Math.PI / 360)) * Math.sqrt(Math.max(0, 1-y*y));
+      y *= 1 + 0.14 * (1 - y*y - x*x);
+      return [360 + 333*x, 360 - 333*y];
+    }
+    // Invert the shared Robinson file once. Markers and coastlines then
+    // use the same projection at every zoom level.
+    function atlas(w) {
+      function point(x, y) {
+        var f = Math.min(1, Math.abs(180-y)/180), i = 0;
+        while (i < 17 && ROB_Y[i+1] < f) i++;
+        var t = (f-ROB_Y[i])/(ROB_Y[i+1]-ROB_Y[i]);
+        var scale = ROB_X[i]+t*(ROB_X[i+1]-ROB_X[i]);
+        return proj((y>180?-5:5)*(i+t), (x-360)/(2*scale));
+      }
+      w.countries.concat(w.water).forEach(function(c) {
+        if (c.c) c.c = point(c.c[0], c.c[1]);
+        if (c.d) c.d = c.d.replace(/([0-9.]+),([0-9.]+)/g,function(_,x,y){
+          var a = point(+x,+y);
+          return a[0].toFixed(2)+','+a[1].toFixed(2);
+        });
+      });
+      return w;
+    }
+    function rim() {
+      var ticks = '';
+      for (var i=0; i<360; i++) {
+        ticks += '<path transform="rotate('+i+' 360 360)" d="M360 26v-'+(i%5?3:8)+'"/>';
+      }
+      return '<g stroke="#543014" stroke-width=".8" fill="none"><circle cx="360" cy="360" r="343" stroke-width="2"/>'+ticks+'</g>';
     }
 
     // Solar declination and the subsolar longitude, from UTC. Standard
@@ -689,14 +713,14 @@
      */
     function graticule() {
       var g = '', lon, lat, pts;
-      for (lon = -150; lon <= 150; lon += 30) {
+      for (lon = -150; lon <= 150; lon += 15) {
         pts = [];
         for (lat = -90; lat <= 90; lat += 3) pts.push(proj(lat, lon));
         g += '<path d="M' + pts.map(function (p) {
           return p[0].toFixed(1) + ',' + p[1].toFixed(1);
         }).join('L') + '"/>';
       }
-      for (lat = -60; lat <= 60; lat += 30) {
+      for (lat = -60; lat <= 60; lat += 15) {
         pts = [];
         for (lon = -180; lon <= 180; lon += 3) pts.push(proj(lat, lon));
         g += '<path d="M' + pts.map(function (p) {
@@ -823,9 +847,9 @@
       function resize(){
         if(!svg.isConnected||!stage.clientWidth)return;
         if(big()){
-          var width=Math.max(stage.clientWidth,stage.clientHeight*2);
-          svg.style.width=width+'px';svg.style.height=width/2+'px';
-          sx=stage.clientWidth/width;sy=stage.clientHeight*2/width;
+          var width=Math.max(stage.clientWidth,stage.clientHeight);
+          svg.style.width=width+'px';svg.style.height=width+'px';
+          sx=stage.clientWidth/width;sy=stage.clientHeight/width;
         }else{svg.style.width=svg.style.height='';sx=sy=1}
         if(expanded!==big()){
           expanded=big(); cancelAnimationFrame(mapFrame);
@@ -1365,8 +1389,8 @@
         '<svg class="om-svg" viewBox="0 0 ' + W + ' ' + H + '" role="img" ' +
         'aria-label="World map of every AWS, Azure and Google Cloud region, ' +
         'with the ones that have had incidents lit in their vendor colour">' +
-          '<defs>' +
-          '</defs>' +
+          '<defs><pattern id="sepia" patternUnits="userSpaceOnUse" width="3" height="3"><rect width="3" height="3" fill="#4c210b" opacity=".18"/><path d="M0 3L3 0" stroke="#461f08" stroke-opacity=".5" stroke-width=".65"/></pattern>' +
+          '</defs>' + rim() +
           /* The ocean traces the map's own outline. Robinson's edge is the
            * 180th meridian, which is a curve -- not an ellipse and not a box. */
           '<path class="om-sea" d="' + (function () {
@@ -1564,7 +1588,7 @@
               .then(function (r) { return r.ok ? r.json() : null; })
               .then(function (w2) { return usable(w2) ? w2 : null; });
           })
-          .then(function (w) { world = w; })
+          .then(function (w) { world = atlas(w); })
           .catch(function () { world = null; });
       })(),
       // The footprint is a separate fetch for the same reason as the

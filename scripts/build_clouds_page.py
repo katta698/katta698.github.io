@@ -410,17 +410,19 @@ def globe_html(regions, plotted):
                      % (esc(label), esc(", ".join(names))))
     return (
         '<figure class="cl-globe-fig">'
-        '<div class="cl-globe-box">'
+        '<div class="cl-study"><div class="cl-globe-box cl-art"><canvas id="cl-engraving" width="720" height="720" aria-hidden="true"></canvas>'
         '<canvas id="cl-globe-earth" class="cl-globe-earth" width="900"'
         ' height="900" aria-hidden="true" data-src="%s" data-hi="%s">'
         '</canvas>'
         '<canvas id="cl-globe" class="cl-globe" width="900" height="900"'
-        ' aria-label="A globe showing where AWS, Azure and Google Cloud have'
+        ' aria-label="Rotating antique globe. Choose Show regions for cloud'
         ' regions. Drag to turn it, pinch to zoom, double-tap a region to go'
         ' to it. Every region is also listed below."'
         ' role="img"></canvas>'
         '</div>'
-        '<figcaption class="cl-globe-cap">%d regions, shown by approximate '
+        '</div><div class="cl-views"><button type="button" id="cl-switch">Show regions</button>'
+        '<button type="button" id="cl-motion">Pause</button></div>'
+        '<figcaption class="cl-globe-cap">%d regions. Choose Show regions for approximate '
         'location. Drag to turn, pinch or ctrl+scroll to zoom, '
         'double-tap a dot to go to it. Tap it and it takes the whole '
         'gesture until you tap away. The lit half is the lit half '
@@ -1139,10 +1141,92 @@ GLOBE_JS = r"""
       }
     }
   }
+  var regionMode = false, paused = false;
+  var viewButton = document.getElementById('cl-switch');
+  var motion = document.getElementById('cl-motion');
+  var art = document.getElementById('cl-engraving');
+  function showRegions(on) {
+    regionMode = on;
+    viewButton.textContent = on ? 'Show engraving' : 'Show regions';
+    art.hidden = on;
+    cv.parentNode.classList.toggle('cl-art', !on);
+  }
+  viewButton.onclick = function(){
+    if (regionMode) {
+      stopSpin(); ease = null; zoom = ZMIN; phi = 20; picked = null;
+    }
+    showRegions(!regionMode);
+    wake();
+  };
+  paused = !!still;
+  motion.textContent = paused ? 'Rotate' : 'Pause';
+  motion.onclick = function(){
+    paused = !paused;
+    if (paused) stopSpin();
+    motion.textContent = paused ? 'Rotate' : 'Pause';
+    wake();
+  };
+  // Cache the spherical coordinates while the globe turns on its axis.
+  var paintAtlas = (function(){
+    const ctx=art.getContext('2d'), N=720, W=3072, H=1536, PI=Math.PI;
+    let tilt, source, tex, previous, failed=false;
+    const uv=new Int32Array(N*N),frame=ctx.createImageData(N,N),pixels=new Uint32Array(frame.data.buffer)
+    function project(){
+     let a=Math.cos(.30),b=Math.sin(.30),c=Math.cos(tilt),s=Math.sin(tilt)
+     for(let j=0,i=0;j<N;j++)for(let k=0;k<N;k++,i++){
+     let x=(k+.5)*2/N-1,y=(j+.5)*2/N-1,z=1-x*x-y*y
+     if(z<0){uv[i]=-1;continue}
+     let u=x*a+y*b,v=y*a-x*b;z=Math.sqrt(z)
+     let lat=Math.asin(Math.max(-1,Math.min(1,v*c-z*s))),lon=Math.atan2(u,z*c+v*s)
+     uv[i]=Math.min(H-1,Math.floor((.5+lat/PI)*H))*W+Math.floor((1+lon/2/PI)*W)%W
+     }
+    }
+    return function(){
+      const day=document.body.classList.contains('light');
+      const name=day?'world':'stars';
+      if(source!==name){
+        source=name;
+        failed=false;
+        const img=new Image();
+        img.onload=function(){
+          if(name!==source)return;
+          const tile=document.createElement('canvas');
+          tile.width=W; tile.height=H;
+          const pen=tile.getContext('2d');
+          pen.drawImage(img,0,0,W,H);
+          tex=new Uint32Array(pen.getImageData(0,0,W,H).data.buffer);
+          previous=null;
+          wake();
+        };
+        img.onerror=function(){if(name===source){failed=true;showRegions(true);wake();}};
+        img.src='/intelligence/atlas/'+name+'.webp';
+      }
+      if(failed){showRegions(true);return false;}
+      if(!tex)return true;
+      const angle=(day ? .53 : .078)+(phi-20)*PI/180;
+      if(tilt!==angle){tilt=angle;project();previous=null;}
+      const shift=((Math.floor((day?1395:1510)+(lam+15)*W/360)%W)+W)%W;
+      if(previous!==shift){
+        for(let i=0;i<uv.length;i++){
+          const v=uv[i];
+          if(v>=0)pixels[i]=tex[v+shift-(v%W+shift>=W?W:0)];
+        }
+        ctx.putImageData(frame,0,0);
+        previous=shift;
+      }
+      return true;
+    };
+  })();
   function draw() {
     setView();
     var a = axis(), ax = a[0], ay = a[1], az = a[2];
     ctx.clearRect(0, 0, size, size);
+    if (!regionMode && zoom > ZMIN) showRegions(true);
+    if (!regionMode && paintAtlas()) {
+      if (!cv.parentNode.classList.contains('cl-art')) showRegions(false);
+      regions.forEach(function(r){r.on=false;});
+      return;
+    }
 
     if (glOn) {
       /* The GPU has the earth; this canvas is only the dots from here on. */
@@ -1495,7 +1579,7 @@ GLOBE_JS = r"""
     new IntersectionObserver(function (entries) {
       visible = entries[entries.length - 1].isIntersecting;
       wake();
-    }).observe(cv);
+    }).observe(cv.closest('.cl-globe-fig'));
   }
   document.addEventListener('visibilitychange', wake);
   function frame(now) {
@@ -1534,7 +1618,7 @@ GLOBE_JS = r"""
       spinX *= decay; spinY *= decay;
       if (Math.abs(spinX) + Math.abs(spinY) < 0.25) stopSpin();
     }
-    if (!drag && !ease && now > idleUntil && !still) {
+    if (!drag && !ease && now > idleUntil && !paused) {
       lam -= DEG_PER_SEC * dt * Math.min(1, (now - idleUntil) / 850) / Math.sqrt(zoom);
     }
     var home = zoom <= ZMIN + 0.01 && Math.abs(phi - 20) < 0.5 && !engaged;
@@ -1882,6 +1966,7 @@ GLOBE_JS = r"""
     row.parentNode.classList.add('cl-can-filter');
 
     function apply(next) {
+      showRegions(true);
       onlyCloud = next;
       if (fly) destinations();
       row.classList.toggle('cl-filtered', !!next);
@@ -1976,9 +2061,10 @@ GLOBE_JS = r"""
     });
   }
   destinations();
-  gbox.after(fly);
+  gbox.parentNode.after(fly);
   fly.onchange=function(){
     if (!fly.value) return;
+    showRegions(true);
     var r=regions[Number(fly.value)];
     stopSpin(); picked=r; say(r);
     ease={lam:r.lon,phi:r.lat,zoom:3.6};
@@ -2092,6 +2178,22 @@ body.light .cl-card .cl-growth{color:#605F5B}
    holds this page to 12px and a canvas that reflows on load spends all of
    it. */
 .cl-globe-fig{margin:1.1rem 0 0}
+@media(min-width:360px) and (max-width:420px){body main.cl .section-strip a{padding-inline:5px;min-width:44px}}
+.cl-study{position:relative;width:min(100%,460px);margin:auto;aspect-ratio:2/3;isolation:isolate;overflow:hidden;background:#302015 url(/intelligence/atlas/desk.webp) center/100% 100%}
+.cl-study .cl-globe-box{position:absolute;left:21.6%;top:13.1%;width:70%;height:48%;margin:0}
+#cl-engraving{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;mix-blend-mode:multiply}
+.cl-art .cl-globe-earth{visibility:hidden}
+.cl-views{display:flex;justify-content:center;gap:10px;margin:12px auto}
+.cl-views button{font:inherit;color:inherit;background:transparent;border:1px solid currentColor;border-radius:8px;padding:9px 14px;min-height:44px;cursor:pointer}
+.cl-study:after{content:'';position:absolute;pointer-events:none}
+.cl-study{filter:saturate(.63) brightness(.88) contrast(1.06);transition:filter .4s}
+.cl-study:before{content:"";position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse 41% 32% at 42% 35%,transparent 30%,#0e050032 65%,#0c03004a 85%,transparent 94%),linear-gradient(110deg,transparent 40%,#10080145 63%,transparent 85%);z-index:2}
+#cl-engraving{filter:contrast(1.16) saturate(.7);opacity:.91}
+.cl-study:after{z-index:3}
+body.light .cl-study{filter:saturate(.49) brightness(1.03)}
+body.light #cl-engraving{opacity:.93}
+body.light .cl-study:before{background:linear-gradient(112deg,#f6dcb12d,transparent 42%),radial-gradient(ellipse 27% 29% at 79% 34%,#16080282,transparent)}
+body.light .cl-study:after{inset:13.1% auto auto 21.6%;width:70%;height:48%;border-radius:50%;animation:none;background:radial-gradient(ellipse 42% 55% at 9% 33%,#fffae451,transparent 90%)}
 .cl-globe-box{position:relative;width:100%;max-width:520px;margin:0 auto;
   aspect-ratio:1/1}
 /* pan-y, not none. The globe is 352px tall on a 390px phone -- 45% of the
