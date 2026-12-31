@@ -518,7 +518,7 @@ def build():
     # asked about within an hour of shipping. One of the four is always
     # pressed, so the state reads without instruction. It also matches the
     # blog's own filter rows, which lead with All years.
-    globe_colors = {"aws": "#C27D56", "azure": "#78929C", "gcp": "#9C9F69"}
+    globe_colors = {"aws": "#992D30", "azure": "#78929C", "gcp": "#9C9F69"}
     legend = (
         '<button type="button" class="cl-key cl-key-all" data-cloud="" '
         'aria-pressed="true">All %d</button> '
@@ -762,7 +762,7 @@ GLOBE_JS = r"""
          light-mode variant meant a dark dot and a dark region code on a dark
          halo -- unreadable, and only in light mode, which is why it survived
          every check run in the dark. */
-      aws:  '#C27D56',
+      aws:  '#992D30',
       azure: '#78929C',
       gcp:  '#9C9F69',
       halo: 'rgba(44,24,11,0.85)',
@@ -1249,8 +1249,8 @@ GLOBE_JS = r"""
       }
       /* Ringed before filling, so the dark edge sits under the colour
          rather than over the next dot along. */
-      ctx.strokeStyle = pal.halo;
-      ctx.lineWidth = Math.max(1.1, size / 420);
+      ctx.strokeStyle = key === "aws" ? "#FFE1A5" : pal.halo;
+      ctx.lineWidth = key === "aws" ? 1.95 * pxr : Math.max(1.1, size / 420);
       ctx.stroke();
       ctx.fill();
     }
@@ -1261,7 +1261,7 @@ GLOBE_JS = r"""
     if (picked && picked.on) {
       ctx.beginPath();
       ctx.arc(picked.sx, picked.sy, rad * 2.6, 0, 6.283185);
-      ctx.strokeStyle = pal[picked.cloud] || pal.limb;
+      ctx.strokeStyle = picked.cloud === "aws" ? "#FFE1A5" : pal[picked.cloud] || pal.limb;
       ctx.lineWidth = Math.max(1.2, size / 440);
       ctx.stroke();
     }
@@ -1343,7 +1343,7 @@ GLOBE_JS = r"""
            ever drew, which is the half of "at least we know what it is"
            that matters most. */
         label(zoom >= 4 && r.city ? r.city + " · " + r.code : r.code, r.sx + rad * 1.9, r.sy, fs * 0.92, false,
-              pal[r.cloud] || pal.lab, pal.codeHalo, boxes);
+              r.cloud === "aws" ? "#FFD9AC" : pal[r.cloud] || pal.lab, pal.codeHalo, boxes);
       }
     }
 
@@ -2087,6 +2087,7 @@ body.light .cl-card .cl-growth{color:#605F5B}
   .cl-legend .cl-dot{width:7px;height:7px}
 }
 
+.cl-legend [data-cloud="aws"] .cl-dot{box-shadow:0 0 0 1px #FFE1A5}
 .cl-dot{display:inline-block;width:10px;height:10px;border-radius:50%;flex:none}
 /* ---- the globe ---------------------------------------------------------
    A square box with its height reserved by aspect-ratio, so the canvas
