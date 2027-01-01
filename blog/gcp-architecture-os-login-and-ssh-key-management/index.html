@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>GCP Architecture Series #141 — OS Login and SSH Key Management | Jayanth Katta Blog</title>
+<meta name="description" content="OS Login moves SSH authorisation into IAM and makes the guest agent ignore metadata keys. The two roles, the 32-character username truncation, key expiry, 2FA and certificates - and why blocking project SSH keys does not block instance ones."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="OS Login and SSH Key Management"/>
+<meta property="og:description" content="OS Login moves SSH authorisation into IAM and makes the guest agent ignore metadata keys. The two roles, the 32-character username truncation, key expiry, 2FA and certificates - and why blocking project SSH keys does not block instance ones."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/gcp-architecture-os-login-and-ssh-key-management/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="OS Login and SSH Key Management"/>
+<meta name="twitter:description" content="OS Login moves SSH authorisation into IAM and makes the guest agent ignore metadata keys. The two roles, the 32-character username truncation, key expiry, 2FA and certificates - and why blocking project SSH keys does not block instance ones."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/gcp-architecture-os-login-and-ssh-key-management/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/brand-mark-96.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=b6826ef1"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=3de025b7" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=3de025b7">
+<script src="/blog/assets/site-footer.js?v=3de025b7" data-site-footer defer></script>
+<script type="application/ld+json" id="blog-schema">{"@context":"https://schema.org","@graph":[{"@type":"BlogPosting","headline":"GCP Architecture Series #141 — OS Login and SSH Key Management","url":"https://jayanthkatta.com/blog/gcp-architecture-os-login-and-ssh-key-management/","mainEntityOfPage":"https://jayanthkatta.com/blog/gcp-architecture-os-login-and-ssh-key-management/","datePublished":"2027-01-01","author":{"@type":"Person","name":"Jayanth Katta","url":"https://jayanthkatta.com/"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://jayanthkatta.com/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://jayanthkatta.com/blog/"},{"@type":"ListItem","position":3,"name":"GCP Architecture Series #141 — OS Login and SSH Key Management","item":"https://jayanthkatta.com/blog/gcp-architecture-os-login-and-ssh-key-management/"}]}]}</script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>GCP Architecture Series #141 — OS Login and SSH Key Management…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">GCP</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">GCP Architecture Series</span></div>
+      <h1>GCP Architecture Series #141 — OS Login and SSH Key Management</h1>
+      <p class="post-description"></p>
+      <div class="post-info">
+        <span>Jan 1, 2027</span>
+        <span class="post-info-dot"></span>
+        <span>8 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 1 January 2027.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="gcp-architecture-os-login-and-ssh-key-management" data-topics="GCP,Architecture,GCP Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official Google Cloud Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      Six posts on cost and lifecycle have all assumed you can get into the machine. This one is about that assumption, and about the fact that Compute Engine offers two entirely different answers to it which do not compose.
+    </p>
+    <p>
+      The older answer is SSH keys in metadata: a public key on the project or the instance, and anyone holding the private half gets in as whatever user the key names. It works, it needs no identity system, and it has the property every security review eventually objects to &mdash; the key is the identity, revocation means editing metadata, and nothing in IAM knows who logged in. OS Login is the other answer, and choosing it changes where authorisation lives.
+    </p>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <p>
+      The one-sentence version is a relocation of authority: <em>OS Login uses IAM to authorize login access.</em> Shell access stops being a property of a key file and becomes a property of a principal.
+    </p>
+    <img src="/blog/assets/diagrams/gcp-141-os-login-and-ssh-key-management.svg" alt="Diagram: OS Login moving SSH authorisation into IAM with two predefined roles, the guest agent ignoring metadata keys once enabled, the 32-character username truncation, and why blocking project SSH keys leaves instance-level keys working." style="width:100%;max-width:860px;">
+    <p>
+      <strong>Two roles carry the whole model.</strong> <em>roles/compute.osLogin : grants login access without sudo access to compute instances</em>, and <em>roles/compute.osAdminLogin : grants login access with sudo access to compute instances.</em> That is the privilege boundary, expressed as an IAM grant rather than as membership of a group inside the guest. And the grant is placeable: <em>you can grant OS Login IAM roles at the instance, folder, or organization level</em> &mdash; so "who can get a root shell on anything in this folder" becomes a question IAM can answer.
+    </p>
+    <p>
+      <strong>Enabling it switches off the old path, not alongside it.</strong> <em>When you enable OS Login, the compute instance fetches the SSH keys associated with the Linux user account from the OS Login service to authenticate a login attempt</em>, and on that instance the <em>guest agent ignores the keys stored in metadata</em>. This is the part worth being precise about: metadata keys are not merely deprecated on an OS Login instance, they stop working. Any automation that provisions access by writing project metadata silently loses its effect the moment OS Login is enabled.
+    </p>
+    <p>
+      <strong>There is one documented way back in, and it is a local account.</strong> <em>You can configure an authorized_keys file to provision access for a local user account even when OS Login is enabled</em>, and those keys authenticate that local user. The constraint is strict and worth designing around: <em>local user accounts and OS Login users must have different usernames and UIDs.</em> So a break-glass local account is supported, but it must not collide with the namespace OS Login manages.
+    </p>
+    <p>
+      <strong>That namespace has a length limit, and the limit truncates.</strong> OS Login derives POSIX usernames from Google account identities, and <em>usernames cannot exceed 32 characters</em>; <em>usernames that exceed 32 characters are truncated</em>. For an organisation with long email local-parts this is not cosmetic &mdash; truncation is how two distinct principals can end up contending for one POSIX name, and it is the sort of thing discovered late and confusingly.
+    </p>
+    <p>
+      <strong>Authentication strength is configurable beyond the key.</strong> An organisation <em>can optionally require that OS Login users validate their identity using 2-step verification (2FA) when connecting to compute instances</em>, and <em>OS Login supports the following challenge types: Google Authenticator , text message or phone call verification, phone prompts , and security key one-time password (OTP)</em>. Separately, <em>you can use SSH certificate authentication to connect to compute instances that use OS Login</em> &mdash; which replaces the long-lived public key with a short-lived certificate, the same direction of travel as #042.
+    </p>
+    <p>
+      <strong>And logins become auditable.</strong> <em>OS Login provides audit logging that you can use to monitor connection</em> attempts. With metadata keys there is no equivalent: the connection is between a key holder and sshd, and Google has no view of which principal it was.
+    </p>
+    <p>
+      <strong>If you stay on metadata keys, the blocking control is narrower than its name.</strong> <em>You can prevent VMs from accepting SSH keys that are stored in project metadata by blocking project SSH keys from VMs</em> &mdash; but read the warning that accompanies it: <em>Caution: Users with SSH keys in instance metadata can access VMs that block project SSH keys.</em> Blocking project keys closes the project-wide door and leaves the per-instance one open. A VM with <code>block-project-ssh-keys</code> set is not a VM with metadata access disabled.
+    </p>
+    <p>
+      <strong>Keys can expire, and that is underused.</strong> When adding a metadata key you may set an expiry &mdash; <em>if you specify 30m the SSH key expires after 30 minutes</em>. For the cases where metadata keys remain the right tool, a short expiry turns a standing credential into a temporary one without any identity infrastructure.
+    </p>
+    <p>
+      <strong>Revocation differs by model.</strong> <em>You can remove SSH keys from VMs that use OS Login and VMs that use metadata-based SSH keys</em>, but the act is different in each: under OS Login you remove a key from a user account, since <em>VMs that use OS Login accept SSH keys that are associated with your Google account</em>; under metadata you edit the metadata on every project or instance that carries it.
+    </p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <p>
+      Moving authorisation into IAM is the correct direction for the reason that shows up in every access review: it makes the question answerable in one place. With metadata keys, "who can reach this machine" is a search across project metadata, instance metadata and whatever is in <code>authorized_keys</code> on disk. With OS Login it is an IAM policy query, and the two roles make the sudo boundary explicit rather than implicit in guest group membership.
+    </p>
+    <p>
+      Making enablement exclusive rather than additive is also right, even though it breaks things. If metadata keys kept working alongside OS Login, the IAM answer would be incomplete and the guarantee worthless &mdash; you could always be wrong about who has access. The documented cost of that decision is the one genuine migration hazard here, and it is worth stating plainly: automation that grants access by writing metadata stops having any effect, silently, at the moment OS Login is turned on.
+    </p>
+    <p>
+      The 32-character truncation is the detail I would flag hardest to anyone rolling this out at organisation scale. It is a POSIX constraint surfacing through a Google identity, and the failure it produces is a collision rather than an error. <strong>Auditing derived usernames for collisions before enabling OS Login widely is a recommendation, not a documented requirement</strong> &mdash; the documentation states the limit and the truncation, and leaves the consequence to you.
+    </p>
+    <p>
+      The <code>block-project-ssh-keys</code> caution deserves the same emphasis. The control does exactly what it says and rather less than people assume it says, and Google flags this in a caution box rather than burying it. Anyone treating that flag as "metadata SSH is off for this VM" has a gap precisely the size of instance-level keys, which are also the keys most likely to have been added by hand during an incident and never removed.
+    </p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <div style="overflow-x:auto">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Choice</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Which access model</td>
+            <td>OS Login wherever Linux shell access matters</td>
+            <td>It moves authorisation into IAM, grantable at instance, folder or organization level, and provides audit logging metadata keys cannot.</td>
+          </tr>
+          <tr>
+            <td>The sudo boundary</td>
+            <td><code>osLogin</code> by default, <code>osAdminLogin</code> by exception</td>
+            <td>The two predefined roles differ only in sudo, making privilege an IAM grant rather than guest group membership.</td>
+          </tr>
+          <tr>
+            <td>Before enabling OS Login</td>
+            <td>Find every pipeline that writes SSH keys to metadata</td>
+            <td>The guest agent ignores metadata keys once OS Login is enabled, so that automation stops working without erroring.</td>
+          </tr>
+          <tr>
+            <td>Break-glass access</td>
+            <td>A local account with <code>authorized_keys</code>, namespaced away from OS Login</td>
+            <td>Supported explicitly, but local accounts and OS Login users must have different usernames and UIDs.</td>
+          </tr>
+          <tr>
+            <td>Organisation-scale rollout</td>
+            <td>Audit derived usernames for truncation collisions first</td>
+            <td>Usernames cannot exceed 32 characters and longer ones are truncated, so distinct principals can contend for one POSIX name.</td>
+          </tr>
+          <tr>
+            <td>If metadata keys must remain</td>
+            <td>Set expiry, and do not rely on blocking project keys alone</td>
+            <td>A key can be given a short lifetime, and blocking project keys explicitly leaves instance-metadata keys working.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      The choice between OS Login and metadata SSH keys is not really about SSH. It is about whether shell access is a fact about an identity or a fact about a file, and everything else follows: auditability, revocation, the sudo boundary, whether 2FA or certificates are even possible. OS Login answers it the way a security review wants and charges two prices for doing so &mdash; metadata keys stop working, which will break some automation, and POSIX usernames truncate at 32 characters, which will collide for somebody. Both are documented, both are discoverable in advance, and neither is a reason to keep authorising shell access with a file nobody can query.
+    </p>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official Google Cloud Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official Google Cloud Reference</h2>
+    <ul>
+      <li><a href="https://docs.cloud.google.com/compute/docs/oslogin" target="_blank" rel="noopener">About OS Login</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/oslogin/set-up-oslogin" target="_blank" rel="noopener">Set up OS Login</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/oslogin/manage-oslogin-in-an-org" target="_blank" rel="noopener">Manage OS Login in an organization</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/connect/restrict-ssh-keys" target="_blank" rel="noopener">Restrict SSH keys from VMs</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/connect/add-ssh-keys" target="_blank" rel="noopener">Add SSH keys to VMs</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/oslogin/certificates" target="_blank" rel="noopener">Require SSH certificates with OS Login</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">GCP</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">GCP Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/observability-architecture-cloudwatch-composite-alarms/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">Observability Architecture Series #5 — A composite alarm does not silence its children, and its suppression window expires on a timer</span></a><a href="/blog/dataplatform-architecture-time-travel-and-vacuum/" class="post-nav-link next"><span class="post-nav-dir">Next →</span><span class="post-nav-title">Data Series #6 — Your Delta recovery window is seven days by default, and a job you didn't schedule closes it</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/gcp-architecture-os-login-and-ssh-key-management/';
+      this.page.identifier = 'gcp-architecture-os-login-and-ssh-key-management';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=3de025b7"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>

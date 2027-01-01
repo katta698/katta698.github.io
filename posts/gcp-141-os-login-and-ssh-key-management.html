@@ -1,0 +1,173 @@
+---
+title: "GCP Architecture Series #141 — OS Login and SSH Key Management"
+date: '2027-01-01T09:00:00'
+slug: gcp-architecture-os-login-and-ssh-key-management
+labels: [GCP, "GCP Architecture Series"]
+seo_description: "OS Login moves SSH authorisation into IAM and makes the guest agent ignore metadata keys. The two roles, the 32-character username truncation, key expiry, 2FA and certificates - and why blocking project SSH keys does not block instance ones."
+verified: '2027-01-01'
+verified_claims:
+  - claim: "OS Login uses IAM to authorize login access"
+    source: https://docs.cloud.google.com/compute/docs/oslogin
+  - claim: "You can grant OS Login IAM roles at the instance, folder, or organization level"
+    source: https://docs.cloud.google.com/compute/docs/oslogin
+  - claim: "roles/compute.osLogin : grants login access without sudo access to compute instances"
+    source: https://docs.cloud.google.com/compute/docs/oslogin
+  - claim: "roles/compute.osAdminLogin : grants login access with sudo access to compute instances"
+    source: https://docs.cloud.google.com/compute/docs/oslogin
+  - claim: "When you enable OS Login, the compute instance fetches the SSH keys associated with the Linux user account from the OS Login service to authenticate a login attempt"
+    source: https://docs.cloud.google.com/compute/docs/oslogin
+  - claim: "guest agent ignores the keys stored in metadata"
+    source: https://docs.cloud.google.com/compute/docs/oslogin
+  - claim: "You can configure an authorized_keys file to provision access for a local user account even when OS Login is enabled"
+    source: https://docs.cloud.google.com/compute/docs/oslogin
+  - claim: "Local user accounts and OS Login users must have different usernames and UIDs"
+    source: https://docs.cloud.google.com/compute/docs/oslogin
+  - claim: "Usernames cannot exceed 32 characters"
+    source: https://docs.cloud.google.com/compute/docs/oslogin
+  - claim: "Usernames that exceed 32 characters are truncated"
+    source: https://docs.cloud.google.com/compute/docs/oslogin
+  - claim: "can optionally require that OS Login users validate their identity using 2-step verification (2FA) when connecting to compute instances"
+    source: https://docs.cloud.google.com/compute/docs/oslogin
+  - claim: "OS Login supports the following challenge types: Google Authenticator , text message or phone call verification, phone prompts , and security key one-time password (OTP)"
+    source: https://docs.cloud.google.com/compute/docs/oslogin
+  - claim: "You can use SSH certificate authentication to connect to compute instances that use OS Login"
+    source: https://docs.cloud.google.com/compute/docs/oslogin
+  - claim: "OS Login provides audit logging that you can use to monitor connection"
+    source: https://docs.cloud.google.com/compute/docs/oslogin
+  - claim: "VMs that use OS Login accept SSH keys that are associated with your Google account"
+    source: https://docs.cloud.google.com/compute/docs/connect/restrict-ssh-keys
+  - claim: "You can prevent VMs from accepting SSH keys that are stored in project metadata by blocking project SSH keys from VMs"
+    source: https://docs.cloud.google.com/compute/docs/connect/restrict-ssh-keys
+  - claim: "Caution: Users with SSH keys in instance metadata can access VMs that block project SSH keys"
+    source: https://docs.cloud.google.com/compute/docs/connect/restrict-ssh-keys
+  - claim: "You can remove SSH keys from VMs that use OS Login and VMs that use metadata-based SSH keys"
+    source: https://docs.cloud.google.com/compute/docs/connect/restrict-ssh-keys
+  - claim: "if you specify 30m the SSH key expires after 30 minutes"
+    source: https://docs.cloud.google.com/compute/docs/connect/add-ssh-keys
+---
+<div id="jk-post">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      Six posts on cost and lifecycle have all assumed you can get into the machine. This one is about that assumption, and about the fact that Compute Engine offers two entirely different answers to it which do not compose.
+    </p>
+    <p>
+      The older answer is SSH keys in metadata: a public key on the project or the instance, and anyone holding the private half gets in as whatever user the key names. It works, it needs no identity system, and it has the property every security review eventually objects to &mdash; the key is the identity, revocation means editing metadata, and nothing in IAM knows who logged in. OS Login is the other answer, and choosing it changes where authorisation lives.
+    </p>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <p>
+      The one-sentence version is a relocation of authority: <em>OS Login uses IAM to authorize login access.</em> Shell access stops being a property of a key file and becomes a property of a principal.
+    </p>
+    <img src="/blog/assets/diagrams/gcp-141-os-login-and-ssh-key-management.svg" alt="Diagram: OS Login moving SSH authorisation into IAM with two predefined roles, the guest agent ignoring metadata keys once enabled, the 32-character username truncation, and why blocking project SSH keys leaves instance-level keys working." style="width:100%;max-width:860px;">
+    <p>
+      <strong>Two roles carry the whole model.</strong> <em>roles/compute.osLogin : grants login access without sudo access to compute instances</em>, and <em>roles/compute.osAdminLogin : grants login access with sudo access to compute instances.</em> That is the privilege boundary, expressed as an IAM grant rather than as membership of a group inside the guest. And the grant is placeable: <em>you can grant OS Login IAM roles at the instance, folder, or organization level</em> &mdash; so "who can get a root shell on anything in this folder" becomes a question IAM can answer.
+    </p>
+    <p>
+      <strong>Enabling it switches off the old path, not alongside it.</strong> <em>When you enable OS Login, the compute instance fetches the SSH keys associated with the Linux user account from the OS Login service to authenticate a login attempt</em>, and on that instance the <em>guest agent ignores the keys stored in metadata</em>. This is the part worth being precise about: metadata keys are not merely deprecated on an OS Login instance, they stop working. Any automation that provisions access by writing project metadata silently loses its effect the moment OS Login is enabled.
+    </p>
+    <p>
+      <strong>There is one documented way back in, and it is a local account.</strong> <em>You can configure an authorized_keys file to provision access for a local user account even when OS Login is enabled</em>, and those keys authenticate that local user. The constraint is strict and worth designing around: <em>local user accounts and OS Login users must have different usernames and UIDs.</em> So a break-glass local account is supported, but it must not collide with the namespace OS Login manages.
+    </p>
+    <p>
+      <strong>That namespace has a length limit, and the limit truncates.</strong> OS Login derives POSIX usernames from Google account identities, and <em>usernames cannot exceed 32 characters</em>; <em>usernames that exceed 32 characters are truncated</em>. For an organisation with long email local-parts this is not cosmetic &mdash; truncation is how two distinct principals can end up contending for one POSIX name, and it is the sort of thing discovered late and confusingly.
+    </p>
+    <p>
+      <strong>Authentication strength is configurable beyond the key.</strong> An organisation <em>can optionally require that OS Login users validate their identity using 2-step verification (2FA) when connecting to compute instances</em>, and <em>OS Login supports the following challenge types: Google Authenticator , text message or phone call verification, phone prompts , and security key one-time password (OTP)</em>. Separately, <em>you can use SSH certificate authentication to connect to compute instances that use OS Login</em> &mdash; which replaces the long-lived public key with a short-lived certificate, the same direction of travel as #042.
+    </p>
+    <p>
+      <strong>And logins become auditable.</strong> <em>OS Login provides audit logging that you can use to monitor connection</em> attempts. With metadata keys there is no equivalent: the connection is between a key holder and sshd, and Google has no view of which principal it was.
+    </p>
+    <p>
+      <strong>If you stay on metadata keys, the blocking control is narrower than its name.</strong> <em>You can prevent VMs from accepting SSH keys that are stored in project metadata by blocking project SSH keys from VMs</em> &mdash; but read the warning that accompanies it: <em>Caution: Users with SSH keys in instance metadata can access VMs that block project SSH keys.</em> Blocking project keys closes the project-wide door and leaves the per-instance one open. A VM with <code>block-project-ssh-keys</code> set is not a VM with metadata access disabled.
+    </p>
+    <p>
+      <strong>Keys can expire, and that is underused.</strong> When adding a metadata key you may set an expiry &mdash; <em>if you specify 30m the SSH key expires after 30 minutes</em>. For the cases where metadata keys remain the right tool, a short expiry turns a standing credential into a temporary one without any identity infrastructure.
+    </p>
+    <p>
+      <strong>Revocation differs by model.</strong> <em>You can remove SSH keys from VMs that use OS Login and VMs that use metadata-based SSH keys</em>, but the act is different in each: under OS Login you remove a key from a user account, since <em>VMs that use OS Login accept SSH keys that are associated with your Google account</em>; under metadata you edit the metadata on every project or instance that carries it.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+    <p>
+      Moving authorisation into IAM is the correct direction for the reason that shows up in every access review: it makes the question answerable in one place. With metadata keys, "who can reach this machine" is a search across project metadata, instance metadata and whatever is in <code>authorized_keys</code> on disk. With OS Login it is an IAM policy query, and the two roles make the sudo boundary explicit rather than implicit in guest group membership.
+    </p>
+    <p>
+      Making enablement exclusive rather than additive is also right, even though it breaks things. If metadata keys kept working alongside OS Login, the IAM answer would be incomplete and the guarantee worthless &mdash; you could always be wrong about who has access. The documented cost of that decision is the one genuine migration hazard here, and it is worth stating plainly: automation that grants access by writing metadata stops having any effect, silently, at the moment OS Login is turned on.
+    </p>
+    <p>
+      The 32-character truncation is the detail I would flag hardest to anyone rolling this out at organisation scale. It is a POSIX constraint surfacing through a Google identity, and the failure it produces is a collision rather than an error. <strong>Auditing derived usernames for collisions before enabling OS Login widely is a recommendation, not a documented requirement</strong> &mdash; the documentation states the limit and the truncation, and leaves the consequence to you.
+    </p>
+    <p>
+      The <code>block-project-ssh-keys</code> caution deserves the same emphasis. The control does exactly what it says and rather less than people assume it says, and Google flags this in a caution box rather than burying it. Anyone treating that flag as "metadata SSH is off for this VM" has a gap precisely the size of instance-level keys, which are also the keys most likely to have been added by hand during an incident and never removed.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+    <div style="overflow-x:auto">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Choice</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Which access model</td>
+            <td>OS Login wherever Linux shell access matters</td>
+            <td>It moves authorisation into IAM, grantable at instance, folder or organization level, and provides audit logging metadata keys cannot.</td>
+          </tr>
+          <tr>
+            <td>The sudo boundary</td>
+            <td><code>osLogin</code> by default, <code>osAdminLogin</code> by exception</td>
+            <td>The two predefined roles differ only in sudo, making privilege an IAM grant rather than guest group membership.</td>
+          </tr>
+          <tr>
+            <td>Before enabling OS Login</td>
+            <td>Find every pipeline that writes SSH keys to metadata</td>
+            <td>The guest agent ignores metadata keys once OS Login is enabled, so that automation stops working without erroring.</td>
+          </tr>
+          <tr>
+            <td>Break-glass access</td>
+            <td>A local account with <code>authorized_keys</code>, namespaced away from OS Login</td>
+            <td>Supported explicitly, but local accounts and OS Login users must have different usernames and UIDs.</td>
+          </tr>
+          <tr>
+            <td>Organisation-scale rollout</td>
+            <td>Audit derived usernames for truncation collisions first</td>
+            <td>Usernames cannot exceed 32 characters and longer ones are truncated, so distinct principals can contend for one POSIX name.</td>
+          </tr>
+          <tr>
+            <td>If metadata keys must remain</td>
+            <td>Set expiry, and do not rely on blocking project keys alone</td>
+            <td>A key can be given a short lifetime, and blocking project keys explicitly leaves instance-metadata keys working.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      The choice between OS Login and metadata SSH keys is not really about SSH. It is about whether shell access is a fact about an identity or a fact about a file, and everything else follows: auditability, revocation, the sudo boundary, whether 2FA or certificates are even possible. OS Login answers it the way a security review wants and charges two prices for doing so &mdash; metadata keys stop working, which will break some automation, and POSIX usernames truncate at 32 characters, which will collide for somebody. Both are documented, both are discoverable in advance, and neither is a reason to keep authorising shell access with a file nobody can query.
+    </p>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official Google Cloud Reference</h2>
+    <ul>
+      <li><a href="https://docs.cloud.google.com/compute/docs/oslogin" target="_blank" rel="noopener">About OS Login</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/oslogin/set-up-oslogin" target="_blank" rel="noopener">Set up OS Login</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/oslogin/manage-oslogin-in-an-org" target="_blank" rel="noopener">Manage OS Login in an organization</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/connect/restrict-ssh-keys" target="_blank" rel="noopener">Restrict SSH keys from VMs</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/connect/add-ssh-keys" target="_blank" rel="noopener">Add SSH keys to VMs</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/oslogin/certificates" target="_blank" rel="noopener">Require SSH certificates with OS Login</a></li>
+    </ul>
+  </div>
+
+</div>
