@@ -1,0 +1,167 @@
+---
+title: "GCP Architecture Series #140 — Instance Scheduling, Suspend and Resume"
+date: '2026-12-31T09:00:00'
+slug: gcp-architecture-instance-scheduling-suspend-and-resume
+labels: [GCP, "GCP Architecture Series"]
+seo_description: "What suspend actually does: memory migrated to storage at a charge, compute released back to the zone, a 60-day ceiling after which state is lost, no GPU support, and Local SSD preserved only through the CLI or API."
+verified: '2026-12-31'
+verified_claims:
+  - claim: "Suspending an instance preserves the instance and migrates the contents of the instance"
+    source: https://docs.cloud.google.com/compute/docs/instances/suspend-resume-instance
+  - claim: "Caution: Suspending a compute instance releases its compute resources back to the zone"
+    source: https://docs.cloud.google.com/compute/docs/instances/suspend-resume-instance
+  - claim: "You can suspend an instance for only up to 60 days before Compute Engine automatically transitions its state to TERMINATED"
+    source: https://docs.cloud.google.com/compute/docs/instances/suspend-resume-instance
+  - claim: "if Compute Engine preempts the instance before the suspend operation completes, Compute Engine ends the suspend operation and preempts the instance"
+    source: https://docs.cloud.google.com/compute/docs/instances/suspend-resume-instance
+  - claim: "To preserve the data of the Local SSD disks attached to an instance (excluding instances with Titanium SSD disks), suspend the instance using the gcloud CLI or REST API"
+    source: https://docs.cloud.google.com/compute/docs/instances/suspend-resume-instance
+  - claim: "Compute Engine uses persistent storage to store your Local SSD data"
+    source: https://docs.cloud.google.com/compute/docs/instances/suspend-resume-instance
+  - claim: "Before suspending an instance, ensure that you have enough quota for the storage space used. Otherwise, suspending the instance fails"
+    source: https://docs.cloud.google.com/compute/docs/instances/suspend-resume-instance
+  - claim: "You can only suspend an instance that uses the following OS images if you configure their OS"
+    source: https://docs.cloud.google.com/compute/docs/instances/suspend-resume-instance
+  - claim: "the instance remains in the SUSPENDED state for up to 60 days"
+    source: https://docs.cloud.google.com/compute/docs/instances/suspend-stop-reset-instances-overview
+  - claim: "the instance loses the preserved guest OS memory, device state, and application state"
+    source: https://docs.cloud.google.com/compute/docs/instances/suspend-stop-reset-instances-overview
+  - claim: "any ephemeral IP addresses are released unless you promote them to a static IP address"
+    source: https://docs.cloud.google.com/compute/docs/instances/suspend-stop-reset-instances-overview
+  - claim: "The guest OS and application state are preserved and restored when the instance is resumed"
+    source: https://docs.cloud.google.com/compute/docs/instances/suspend-stop-reset-instances-overview
+  - claim: "You incur charges at a specific rate for storing the preserved data"
+    source: https://docs.cloud.google.com/compute/docs/instances/suspend-stop-reset-instances-overview
+  - claim: "The instance resets to power-on state and no data is saved"
+    source: https://docs.cloud.google.com/compute/docs/instances/suspend-stop-reset-instances-overview
+  - claim: "you no longer incur charges for CPU usage"
+    source: https://docs.cloud.google.com/compute/docs/instances/suspend-stop-reset-instances-overview
+  - claim: "you continue incurring charges for the following resources attached to the instance until you delete them"
+    source: https://docs.cloud.google.com/compute/docs/instances/suspend-stop-reset-instances-overview
+  - claim: "if you suspend Windows Server instances"
+    source: https://docs.cloud.google.com/compute/docs/instances/suspend-stop-reset-instances-overview
+  - claim: "Internal IP and MAC addresses are maintained"
+    source: https://docs.cloud.google.com/compute/docs/instances/suspend-stop-reset-instances-overview
+---
+<div id="jk-post">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      A development VM is idle overnight and at weekends. A licence-bound appliance is needed four hours a day. A training box holds a long-running session you do not want to rebuild. In each case stopping the machine loses what is in memory, and leaving it running pays for CPU nobody is using.
+    </p>
+    <p>
+      Suspend is the answer Compute Engine offers to exactly that gap, and it is the least understood of the three lifecycle operations. It is not a stop and it is not a pause &mdash; it writes the machine&rsquo;s memory to storage, hands the compute back, and charges you for the parking space. Each half of that sentence has consequences, and the one most likely to hurt is the half about handing the compute back.
+    </p>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <p>
+      The mechanism is a memory migration. <em>Suspending an instance preserves the instance and migrates the contents of the instance</em>&rsquo;s memory to storage; on resume, that memory is migrated back and the instance starts running again.
+    </p>
+    <img src="/blog/assets/diagrams/gcp-140-instance-scheduling-suspend-and-resume.svg" alt="Diagram: the three lifecycle operations compared - suspend preserving memory to storage at a charge with compute released to the zone and a 60-day ceiling, stop discarding memory, and reset discarding everything - plus the suspend exclusions for GPUs and Local SSD." style="width:100%;max-width:860px;">
+    <p>
+      <strong>The caution in the documentation is the most important sentence on the page.</strong> <em>Caution: Suspending a compute instance releases its compute resources back to the zone.</em> So a suspended instance is not a machine held for you in a dormant state &mdash; the capacity goes back to the pool. Resume is therefore a request for capacity, subject to whatever the zone has when you ask. Everything #137 said about reservations being the only instrument that holds capacity applies directly: suspend preserves your <em>state</em>, not your <em>machine</em>.
+    </p>
+    <p>
+      <strong>State is preserved, and you pay for the preservation.</strong> <em>The guest OS and application state are preserved and restored when the instance is resumed</em>, and <em>you incur charges at a specific rate for storing the preserved data</em>. That is the trade in plain terms: suspend converts a compute charge into a storage charge. Contrast with the other two operations &mdash; for a reset, <em>the instance resets to power-on state and no data is saved</em>.
+    </p>
+    <p>
+      <strong>There is a hard ceiling, and crossing it destroys the state.</strong> <em>You can suspend an instance for only up to 60 days before Compute Engine automatically transitions its state to TERMINATED</em>, and at that point <em>the instance loses the preserved guest OS memory, device state, and application state</em>. Sixty days is generous for an overnight pattern and fatal for a machine somebody suspended and forgot. A suspended VM is on a timer that silently discards exactly the thing you suspended it to keep.
+    </p>
+    <p>
+      <strong>The billing boundary is narrower than people hope.</strong> On suspend, <em>you no longer incur charges for CPU usage</em> &mdash; but <em>you continue incurring charges for the following resources attached to the instance until you delete them</em>: the memory itself, the attached disks, and any static IP addresses. One genuine saving beyond CPU is licensing: <em>if you suspend Windows Server instances</em>, the Windows Server licence fees stop, though other licence types may continue.
+    </p>
+    <p>
+      <strong>Addressing survives selectively.</strong> <em>Internal IP and MAC addresses are maintained</em> across the suspend, which is what lets cluster members find each other again. External addressing does not get the same treatment: <em>any ephemeral IP addresses are released unless you promote them to a static IP address</em>. A suspended VM that readers reach by ephemeral IP comes back on a different one.
+    </p>
+    <p>
+      <strong>Two classes of hardware are excluded or conditional.</strong> GPUs are not supported for suspend at all. Local SSD is conditional and the condition is a surprise: <em>to preserve the data of the Local SSD disks attached to an instance (excluding instances with Titanium SSD disks), suspend the instance using the gcloud CLI or REST API</em> &mdash; the console path does not do it. And the preservation has a prerequisite, because <em>Compute Engine uses persistent storage to store your Local SSD data</em>: <em>before suspending an instance, ensure that you have enough quota for the storage space used. Otherwise, suspending the instance fails.</em> A suspend that fails for want of quota is a better outcome than one that succeeds and loses the data, but it is still a failure you have to have anticipated.
+    </p>
+    <p>
+      <strong>Guest OS support is not universal either.</strong> <em>You can only suspend an instance that uses the following OS images if you configure their OS</em> &mdash; Debian 8 or 9, and any Windows OS &mdash; as described in the documentation. Suspend depends on the guest cooperating with ACPI suspend-to-RAM, so this is a guest capability as much as a platform one.
+    </p>
+    <p>
+      <strong>Spot VMs can be suspended, with a race.</strong> You can suspend Spot and preemptible instances, but <em>if Compute Engine preempts the instance before the suspend operation completes, Compute Engine ends the suspend operation and preempts the instance</em>. Preemption wins. Given #133&rsquo;s shutdown window of at most 30 seconds, a suspend started late in a preemption notice is unlikely to finish.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why This Architecture Holds Up</h2>
+    <p>
+      Separating three operations rather than offering one "off" is the right decomposition, and the distinction is memory. Reset discards everything and returns to power-on. Stop discards memory and keeps disks. Suspend keeps memory, at a price. Those are three genuinely different needs, and a single control could not express them.
+    </p>
+    <p>
+      Releasing compute back to the zone is the design decision that makes suspend cheap, and it is also the one that makes it risky. Google can only stop charging for CPU because it has genuinely reclaimed the CPU, and the honest consequence is that resume is a fresh capacity request. The documentation says so directly rather than leaving it to be discovered, which is what makes it designable: pair suspend with a reservation if resume must be reliable, and accept best-effort if it need not.
+    </p>
+    <p>
+      The 60-day ceiling is the sharpest edge, because it fails in the direction of data loss and on a timescale long enough to be forgotten. Nothing about a suspended instance looks urgent at day 50. <strong>Treating suspend as a scheduled pattern rather than an open-ended park is a recommendation, not a documented requirement</strong> &mdash; but the ceiling and the silent transition to TERMINATED are both documented, and they point the same way.
+    </p>
+    <p>
+      The Local SSD clause is the most quietly consequential detail here, and it connects back to #121 and #139. Local SSD data survives a suspend only through the CLI or API, only outside Titanium SSD instances, and only if you have persistent-disk quota to hold it. Three conditions, each of which silently changes the outcome, on a disk type whose entire reputation is for losing data at state transitions.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+    <div style="overflow-x:auto">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Choice</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Which operation to use</td>
+            <td>Suspend only when in-memory state is worth keeping</td>
+            <td>Stop discards memory and keeps disks; reset returns to power-on with no data saved. Suspend is the only one that pays to keep memory.</td>
+          </tr>
+          <tr>
+            <td>If resume must be reliable</td>
+            <td>Pair with a reservation, or accept best-effort</td>
+            <td>Suspending releases compute resources back to the zone, so resume is a capacity request like any other.</td>
+          </tr>
+          <tr>
+            <td>Long pauses</td>
+            <td>Never leave an instance suspended indefinitely</td>
+            <td>Suspension is capped at 60 days, after which the instance transitions to TERMINATED and loses memory, device and application state.</td>
+          </tr>
+          <tr>
+            <td>External reachability</td>
+            <td>Promote to a static IP before suspending</td>
+            <td>Ephemeral IP addresses are released unless promoted; internal IP and MAC addresses are maintained.</td>
+          </tr>
+          <tr>
+            <td>Instances with Local SSD</td>
+            <td>Suspend via gcloud or REST, and check quota first</td>
+            <td>Preservation excludes Titanium SSD instances, requires the CLI or API path, and fails outright without enough persistent storage quota.</td>
+          </tr>
+          <tr>
+            <td>GPU and Spot instances</td>
+            <td>Do not plan around suspend</td>
+            <td>GPUs are not supported, and a preemption that lands mid-suspend ends the suspend and preempts the instance instead.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Suspend reads like a pause button and behaves like a careful hand-off: your memory goes to storage, your compute goes back to the zone, and a clock starts running. Used as intended &mdash; an overnight or weekend pattern on a VM whose in-memory state is expensive to rebuild &mdash; it is the cheapest way to keep a machine meaningfully alive. Used as a parking space, it is a 60-day fuse on the state you were trying to protect, with no guarantee the capacity will be there when you come back. The three operations differ in exactly one dimension, memory, and choosing between them is really a question about what you would lose if the RAM went away.
+    </p>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official Google Cloud Reference</h2>
+    <ul>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instances/suspend-stop-reset-instances-overview" target="_blank" rel="noopener">Suspend, stop, or reset Compute Engine instances</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instances/suspend-resume-instance" target="_blank" rel="noopener">Suspend and resume an instance</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instances/schedule-instance-start-stop" target="_blank" rel="noopener">Schedule instances to start and stop</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instances/stop-start-instance" target="_blank" rel="noopener">Stop and start an instance</a></li>
+      <li><a href="https://docs.cloud.google.com/compute/docs/instances/changing-machine-type-of-stopped-instance" target="_blank" rel="noopener">Change the machine type of a stopped instance</a></li>
+    </ul>
+  </div>
+
+</div>
