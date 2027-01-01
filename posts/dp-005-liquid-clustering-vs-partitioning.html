@@ -1,0 +1,164 @@
+---
+title: "Data Series #5 — Databricks says don't partition under 100 TB, and almost every table you own is under it"
+date: '2026-12-31T17:30:00'
+labels:
+- Databases & Ops
+- Data Series
+- Databricks
+- Delta Lake
+slug: dataplatform-architecture-liquid-clustering-vs-partitioning
+verified: '2026-12-31'
+verified_claims:
+  - claim: "Most tables on Databricks with less than 100 TB of data don't need partitioning."
+    source: https://docs.databricks.com/aws/en/tables/partitions
+  - claim: "With less than 1 TB of data, don't partition."
+    source: https://docs.databricks.com/aws/en/tables/partitions
+  - claim: "With more than 1 TB to 100 TB of data, use liquid clustering instead of partitioning."
+    source: https://docs.databricks.com/aws/en/tables/partitions
+  - claim: "With 100 TB or more of data, partitioning might improve performance, but Databricks recommends using liquid clustering first."
+    source: https://docs.databricks.com/aws/en/tables/partitions
+  - claim: "Verify that each partition contains at least 1 GB of data."
+    source: https://docs.databricks.com/aws/en/tables/partitions
+  - claim: "Partitioning works well only for low or known cardinality fields (for example, date fields or physical locations), but not for fields with high cardinality such as timestamps."
+    source: https://docs.databricks.com/aws/en/tables/partitions
+  - claim: "Databricks recommends liquid clustering for all managed tables, and liquid clustering over Z-ordering for all new tables."
+    source: https://docs.databricks.com/aws/en/tables/partitions
+  - claim: "Liquid clustering is a data layout optimization technique that replaces table partitioning and ZORDER."
+    source: https://docs.databricks.com/aws/en/delta/clustering
+  - claim: "Unlike traditional partitioning, you can redefine clustering keys without rewriting existing data; OPTIMIZE FULL reclusters all existing data as necessary and can take hours for large tables."
+    source: https://docs.databricks.com/aws/en/delta/clustering
+  - claim: "Databricks recommends using automatic liquid clustering, which selects clustering keys based on the table's query workload. Automatic liquid clustering requires predictive optimization."
+    source: https://docs.databricks.com/aws/en/delta/clustering
+  - claim: "Liquid clustering is generally available for Delta Lake tables with Databricks Runtime 15.4 LTS and above, and for managed Apache Iceberg tables in Databricks Runtime 16.4 LTS and above."
+    source: https://docs.databricks.com/aws/en/delta/clustering
+  - claim: "Search optimization requires that the table is partitioned, uses liquid clustering with clustering columns, or uses automatic liquid clustering; if the table isn't partitioned or clustered by a DATE, TIMESTAMP, or TIMESTAMP_NTZ column, the table contains 1 TB of data or less."
+    source: https://docs.databricks.com/aws/en/optimizations/search-optimization
+---
+
+<div class="section">
+<h2>Business Challenge</h2>
+
+<p>The design review reaches the table definition, and someone asks what you are partitioning on.</p>
+
+<p>Nobody asks whether. Partitioning is the thing you do to a large table — it has been since Oracle 8i shipped range partitioning in 1999, and the instinct survived the move to Hive, to Spark, and into the lakehouse. The question is always which column, never whether there should be one.</p>
+
+<p>Databricks' own documentation now answers the question nobody asked, and the answer is blunt: <strong>"Most tables on Databricks with less than 100 TB of data don't need partitioning."</strong></p>
+
+<p>Read that number again. Not 100 GB. A hundred terabytes. On the thresholds Databricks publishes, the overwhelming majority of tables in the overwhelming majority of organisations should have no partitioning scheme at all — and a good number of the ones that do are slower for it.</p>
+
+<p>This post is about why that changed, what replaced it, and the one place the guidance pulls in two directions.</p>
+</div>
+
+<div class="section">
+<h2>Architecture</h2>
+
+<img src="/blog/assets/diagrams/dp005-clustering-vs-partitioning.svg" alt="Diagram: Databricks size thresholds — under 1 TB, don't partition; 1 TB to 100 TB, use liquid clustering instead of partitioning; 100 TB and above, partitioning might help but try clustering first, with each partition holding at least 1 GB. Below, the cardinality rule: partitioning works only for low or known cardinality fields, not high-cardinality fields such as timestamps, while clustering carries no such restriction. At the bottom, the interaction with search optimization, whose 1 TB cap lifts only for a DATE, TIMESTAMP or TIMESTAMP_NTZ partitioning or clustering column." style="width:100%;max-width:1040px">
+
+<p class="obs-diagcap">Three size bands and one column rule. The bottom bar is where this guidance and search optimization's conditions have to be read together.</p>
+
+<h3>The thresholds, as published</h3>
+
+<p>The partitioning page gives a ladder, and it is unusually specific for vendor documentation:</p>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Table size</th><th>Documented guidance</th></tr></thead>
+<tbody>
+<tr><td>Under 1 TB</td><td>"With less than 1 TB of data, don't partition."</td></tr>
+<tr><td>1 TB – 100 TB</td><td>"With more than 1 TB to 100 TB of data, use liquid clustering instead of partitioning."</td></tr>
+<tr><td>100 TB and above</td><td>"With 100 TB or more of data, partitioning might improve performance, but Databricks recommends using liquid clustering first."</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>Even at the top of the ladder the recommendation is to try clustering before partitioning. And the general statement is categorical: <strong>"Databricks recommends liquid clustering for all managed tables,"</strong> and <strong>"liquid clustering over Z-ordering for all new tables."</strong></p>
+
+<h3>What replaced it, and what that buys</h3>
+
+<p>Liquid clustering is described as <strong>"a data layout optimization technique that replaces table partitioning and <code>ZORDER</code>."</strong> Not supplements — replaces.</p>
+
+<p>The property that matters most to anyone who has lived with a partitioning scheme is this: <strong>"Unlike traditional partitioning, you can redefine clustering keys without rewriting existing data."</strong></p>
+
+<p>That sentence is the whole argument, and it is easy to skim past. A partitioning scheme is a decision you make once, with incomplete information, at the moment you know least about how the table will be queried — and changing it later means rewriting the table. Every DBA has inherited a partition key chosen in year one for a reporting pattern that stopped mattering in year two, and has quietly decided the rewrite is not worth it. Clustering keys are not that kind of decision. You can be wrong and fix it.</p>
+
+<p>Existing data is not re-laid-out automatically when keys change. <code>OPTIMIZE FULL</code> "reclusters all existing data as necessary" and "may take hours for large tables" — so the rewrite is available when you want it, rather than compulsory before you can change your mind.</p>
+
+<p>Databricks goes further and recommends not choosing the keys yourself: <strong>"Databricks recommends using automatic liquid clustering, which selects clustering keys based on the table's query workload. Automatic liquid clustering requires predictive optimization."</strong></p>
+
+<h3>Version floors</h3>
+
+<p>Liquid clustering is "generally available for Delta Lake tables with Databricks Runtime 15.4 LTS and above, and for managed Apache Iceberg tables in Databricks Runtime 16.4 LTS and above." Two different floors, worth checking before planning a migration across a mixed estate.</p>
+</div>
+
+<div class="section">
+<h2>Why This Matters</h2>
+
+<p>There is a reason the old instinct was right for twenty-five years and is wrong now, and it is worth naming rather than just accepting the recommendation.</p>
+
+<p>Partitioning is a <em>directory</em> technique. It encodes a column's value into the storage path so that a query with a matching predicate can skip whole directories without reading anything. That works beautifully when the column has few distinct values and queries filter on it — and it fails in two directions. Too many distinct values and you get a file-per-row catastrophe; too few queries filtering on it and you have paid the cost for nothing.</p>
+
+<p>The documentation states the first failure precisely: partitioning <strong>"works well only for low or known cardinality fields (for example, date fields or physical locations), but not for fields with high cardinality such as timestamps."</strong> And it sets a floor on the other side: <strong>"Verify that each partition contains at least 1 GB of data."</strong></p>
+
+<p>That 1 GB floor is the arithmetic that makes the 100 TB threshold make sense. If every partition must hold at least a gigabyte, then a table has to be enormous before a partitioning scheme with useful selectivity can exist at all. Below that, partitioning does not organise the table — it shatters it, and the small-file problem that follows costs more than the skipping saves.</p>
+
+<p>Clustering has no such floor because it is not a directory technique. It orders data within files and records the ranges, so selectivity comes from statistics rather than from paths. High cardinality is not a problem for it, which is exactly why the cardinality restriction appears on one page and not the other.</p>
+
+<h3>Where two documents pull against each other</h3>
+
+<p>This is the part worth carrying away, and it only appears if you read the partitioning guidance next to <a href="/blog/dataplatform-architecture-search-optimization/">search optimization's conditions</a>.</p>
+
+<p>Search optimization's size cap lifts only when the table "is partitioned, uses liquid clustering with clustering columns, or uses automatic liquid clustering" — and specifically, "if the table isn't partitioned or clustered by a <code>DATE</code>, <code>TIMESTAMP</code>, or <code>TIMESTAMP_NTZ</code> column, the table contains 1 TB of data or less."</p>
+
+<p>So above 1 TB, that feature wants a temporal column. Meanwhile the partitioning page says partitioning is unsuitable "for fields with high cardinality such as timestamps."</p>
+
+<p>Both are correct, and the resolution is the point: <strong>cluster on the timestamp, do not partition on it.</strong> Clustering satisfies search optimization's temporal-column condition and carries no cardinality restriction. Partitioning on a timestamp would satisfy one document while contradicting the other's explicit warning.</p>
+
+<p>That is a reading of two pages set side by side, not a statement either page makes. I have not measured it, and this post asserts nothing about the performance of either choice — only about what the documentation requires and forbids.</p>
+</div>
+
+<div class="section">
+<h2>Design Decisions</h2>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Decision</th><th>Choose this when</th><th>What it costs</th></tr></thead>
+<tbody>
+<tr><td><strong>Automatic liquid clustering</strong></td><td>The default for a managed table, per the documentation's own recommendation</td><td>Requires predictive optimization, so key selection runs on Databricks' schedule rather than yours</td></tr>
+<tr><td><strong>Liquid clustering with chosen keys</strong></td><td>You know the query pattern and want it explicit, or you need a specific temporal column for search optimization</td><td>You own the choice — though unlike partitioning you can change it later without a rewrite</td></tr>
+<tr><td><strong>No layout scheme at all</strong></td><td>Under 1 TB. "With less than 1 TB of data, don't partition."</td><td>Nothing. This is the documented answer, not an omission</td></tr>
+<tr><td><strong>Partitioning</strong></td><td>100 TB or more, a low-cardinality column, and every partition holds 1 GB or more — after trying clustering</td><td>A scheme you cannot change without rewriting the table</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>Three rules that follow</h3>
+
+<p><strong>Make "whether" an explicit question.</strong> The design review asks which column. Ask first whether the table clears 1 TB, because below that the documented answer is to do nothing — and doing nothing is faster to implement and impossible to get wrong.</p>
+
+<p><strong>Check the 1 GB-per-partition floor before defending an existing scheme.</strong> It is one query. A table partitioned into thousands of sub-gigabyte partitions is not benefiting from its scheme; it is paying for it, and that is measurable on your own tables rather than arguable in the abstract.</p>
+
+<p><strong>Treat a clustering key as revisable and a partition key as permanent.</strong> That asymmetry should change how much time the decision deserves. Weeks of debate over a clustering key is effort spent on something you can change next quarter; ten minutes over a partition key is too few on something you cannot.</p>
+</div>
+
+<div class="section">
+<h2>Closing Thought</h2>
+
+<p>Partitioning was never really about performance. It was about making a decision early because the storage engine would not let you make it late.</p>
+
+<p>That constraint is what has gone. When the layout can be redefined without rewriting the data, the expensive part of the old design — committing to a query pattern before you have seen one — stops being necessary. The technique did not become wrong; the thing it was working around got fixed.</p>
+
+<p>Which is the useful habit here, and it is older than any of these products: when a long-standing practice stops being recommended, find the constraint it existed to work around and check whether that constraint is still there. Usually the practice outlives the reason by about a decade, carried forward by people who learned it when it was correct.</p>
+</div>
+
+<div class="section">
+<h2>Official Data Platform Reference</h2>
+
+<ul>
+<li><a href="https://docs.databricks.com/aws/en/tables/partitions">When to partition tables on Databricks</a> — the size ladder, the 1 GB partition floor and the cardinality rule</li>
+<li><a href="https://docs.databricks.com/aws/en/delta/clustering">Use liquid clustering for tables</a> — what it replaces, redefining keys without a rewrite, <code>OPTIMIZE FULL</code>, automatic clustering and the runtime floors</li>
+<li><a href="https://docs.databricks.com/aws/en/optimizations/search-optimization">Search optimization</a> — the temporal-column condition that interacts with this choice</li>
+<li><a href="https://docs.databricks.com/aws/en/optimizations/predictive-optimization">Predictive optimization</a> — required for automatic liquid clustering</li>
+</ul>
+
+<p>Earlier in this series: <a href="/blog/dataplatform-architecture-search-optimization/">#3, the conditions attached to a 95% claim</a>, and <a href="/blog/dataplatform-architecture-lakebase-synced-tables/">#4, Lakebase and the cost of freshness</a>. Measured lab work on Delta file layout: <a href="/blog/data-02-deletion-vector-read-cost/">what deletion vectors cost a reader</a>.</p>
+</div>
