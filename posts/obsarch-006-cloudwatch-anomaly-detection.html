@@ -1,0 +1,305 @@
+---
+title: "Observability Architecture Series #6 — An anomaly detection band retrains on your regression, so a fault that persists becomes the baseline it is measured against"
+date: '2027-01-01T18:00:00'
+slug: observability-architecture-cloudwatch-anomaly-detection
+labels: ["Observability Architecture Series", "AWS"]
+verified: '2027-01-01'
+verified_claims:
+  - claim: "The algorithm trains on up to two weeks of metric data, but you can enable anomaly detection on a metric even if the metric does not have a full two weeks of data."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Anomaly_Detection.html
+  - claim: "After you create a model, CloudWatch anomaly detection continually evaluates the model and makes adjustments to it to make sure that it is as accurate as possible. This includes re-training the model to adjust if the metric values evolve over time or have sudden changes, and also includes predictors to improve the models of metrics that are seasonal, spiky, or sparse."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Anomaly_Detection.html
+  - claim: "After you enable anomaly detection on a metric, you can choose to exclude specified time periods of the metric from being used to train the model. This way, you can exclude deployments or other unusual events from being used for model training, ensuring the most accurate model is created."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Anomaly_Detection.html
+  - claim: "The machine learning model is specific to a metric and a statistic. For example, if you enable anomaly detection for a metric using the AVG statistic, the model is specific to the AVG statistic."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Anomaly_Detection.html
+  - claim: "You specify a value for the anomaly detection threshold that CloudWatch uses along with the model to determine the normal range of values for the metric. A higher value for the anomaly detection threshold produces a thicker band of normal values."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Anomaly_Detection.html
+  - claim: "The model assesses both trends and hourly, daily, and weekly patterns of the metric."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Anomaly_Detection.html
+  - claim: "When CloudWatch creates a model for many common metrics from AWS services, it ensures that the band doesn't extend outside of logical values. For example, the band for MemoryUtilization of an EC2 instance will stay between 0 and 100, and the bands tracking CloudFront Requests, which can't be negative, will never extend below zero."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Anomaly_Detection.html
+  - claim: "These types of alarms don't have a static threshold for determining alarm state. Instead, they compare the metric's value to the expected value based on the anomaly detection model. You can choose whether the alarm is triggered when the metric value is above the band of expected values, below the band, or both."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Anomaly_Detection.html
+  - claim: "Using anomaly detection models for alarms incurs charges on your AWS account."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Anomaly_Detection.html
+  - claim: "For every anomaly detection alarm, there are three standard resolution metrics per alarm. One is the actual metric being evaluated, the second is the upper bound of expected behavior, and the third is the lower bound of the expected behavior."
+    source: https://aws.amazon.com/cloudwatch/pricing/
+  - claim: "Standard resolution metric alarms are charged at $0.10 per alarm metric per month, and one composite alarm costs $0.50 per month, regardless of the number of metric alarms it combines."
+    source: https://aws.amazon.com/cloudwatch/pricing/
+    derive: 0.10 * 3
+    expect: 0.30
+problem: "An anomaly detection alarm has no fixed threshold — it compares the metric against a model of its own recent history. That model is not frozen. CloudWatch continually retrains it, explicitly including adjustment for sudden changes, so a regression that persists is gradually absorbed into the expected range. The alarm fires on the transition and then goes quiet while the fault is still happening. The documented control is to exclude the period from training, which is manual, retrospective, and only available to someone who already knows the regression occurred. Two further details shape what the band means: it trains on up to two weeks of data but can be enabled with far less, and it is bound to one statistic, so a detector on the average says nothing about the tail."
+builds: "A reading of CloudWatch's anomaly detection documentation and pricing: what the model trains on and for how long, how the threshold changes the band width, why the model is per statistic rather than per metric, what continual retraining does to a sustained regression, the exclusion control and its timing, and why the alarm is billed as three metrics rather than one."
+---
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+
+    <p>
+      Day 4 and Day 5 were about alarms with a number in them. This one has no number at all:
+      <em>&ldquo;These types of alarms don't have a static threshold for determining alarm state. Instead,
+      they compare the metric's value to the expected value based on the anomaly detection model.&rdquo;</em>
+    </p>
+
+    <p>
+      That is the appeal. It is also the whole of the risk, because the thing being compared against is
+      derived from the same system you are watching, and it keeps moving.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>The model retrains on the regression it just alarmed about</strong></div>
+      <div class="challenge-body">
+        <p>
+          The retraining behaviour is documented plainly, and the clause in the middle is the one that
+          matters: <em>&ldquo;After you create a model, CloudWatch anomaly detection continually evaluates
+          the model and makes adjustments to it to make sure that it is as accurate as possible. This
+          includes re-training the model to adjust if the metric values evolve over time <strong>or have
+          sudden changes</strong>.&rdquo;</em>
+        </p>
+        <p>
+          A sudden change is what a regression looks like. Latency steps up after a deploy and stays there;
+          the band is breached and the alarm fires. Then the model does exactly what it says it does — it
+          adjusts to the sudden change. The expected range widens to contain the new level, the metric is
+          no longer outside it, and the alarm returns to OK with the regression still in production.
+        </p>
+        <p>
+          The alarm was not wrong. It detected a <em>change</em>, which is what it is for, and a change
+          stops being a change once it has been the state of the world for long enough. But an engineer
+          reading a green anomaly alarm reasonably concludes the problem went away.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>The control for this is retrospective and manual</strong></div>
+      <div class="challenge-body">
+        <p>
+          AWS provides the answer, and names the exact scenario:
+          <em>&ldquo;After you enable anomaly detection on a metric, you can choose to exclude specified
+          time periods of the metric from being used to train the model. This way, you can exclude
+          deployments or other unusual events from being used for model training, ensuring the most
+          accurate model is created.&rdquo;</em>
+        </p>
+        <p>
+          Read the ordering. You exclude <em>specified time periods</em> — which means you must already
+          know which period was abnormal. The feature cannot run ahead of the incident; it is a correction
+          applied by somebody who has worked out that the last fortnight of data was poisoned.
+        </p>
+        <p>
+          So the operational pattern anomaly detection actually requires is: detect, investigate, fix, and
+          then go back and tell the model to forget. The fourth step has no alarm attached to it and no
+          prompt in the console, and skipping it leaves every future band trained on the bad period.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>You can enable it with no history, and it is bound to one statistic</strong></div>
+      <div class="challenge-body">
+        <p>
+          <em>&ldquo;The algorithm trains on up to two weeks of metric data, but you can enable anomaly
+          detection on a metric even if the metric does not have a full two weeks of data.&rdquo;</em> Up
+          to two weeks, and no floor. Enable it on a service deployed yesterday and a band appears — drawn
+          from a day of data, with nothing in the console distinguishing it from one with a fortnight
+          behind it.
+        </p>
+        <p>
+          The second constraint narrows it further:
+          <em>&ldquo;The machine learning model is specific to a metric and a statistic. For example, if
+          you enable anomaly detection for a metric using the AVG statistic, the model is specific to the
+          AVG statistic.&rdquo;</em>
+        </p>
+        <p>
+          A detector on the average of a latency metric knows nothing about the tail. If you want anomaly
+          detection on <code>p99</code> — assuming your metric can even produce one, which
+          <a href="/blog/observability-architecture-cloudwatch-percentiles-raw-datapoints/">Day 3</a>
+          showed is a publishing decision — that is a second model, and a second alarm.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <p>
+      What a band does across a regression that does not get fixed quickly.
+    </p>
+
+    <!-- obsarch06-anomaly-band -->
+    <img src="/blog/assets/diagrams/obsarch06-anomaly-band.svg" alt="Diagram: the life of a CloudWatch anomaly detection band across a sustained regression. The model trains on up to two weeks of data, the regression breaches the band and the alarm fires, continual retraining adjusts the model to the sudden change, and the band widens until the new level sits inside it and the alarm goes quiet. Excluding the period from training is the documented control, and the alarm is charged as three metrics." style="width:100%;max-width:1020px">
+    <!-- obsarch06-anomaly-band -->
+    <p class="obs-diagcap">The alarm fires on the transition, not on the condition. Steps 3 and 4 are the model working as documented.</p>
+
+    <h3>What the threshold number actually does</h3>
+
+    <p>
+      The number you supply is not a value the metric is compared against — it is a width:
+      <em>&ldquo;You specify a value for the anomaly detection threshold that CloudWatch uses along with
+      the model to determine the normal range of values for the metric. A higher value for the anomaly
+      detection threshold produces a thicker band of normal values.&rdquo;</em>
+    </p>
+
+    <p>
+      So tuning an anomaly alarm means trading false positives against a band wide enough to swallow a real
+      regression. That is the same trade as a static threshold, made less legibly — you cannot read the
+      current band width off the configuration, only off a graph.
+    </p>
+
+    <h3>What the model does account for</h3>
+
+    <p>
+      It is worth being fair about the parts that are genuinely good.
+      <em>&ldquo;The model assesses both trends and hourly, daily, and weekly patterns of the
+      metric&rdquo;</em> — so a Monday-morning peak is not an anomaly, which is exactly the thing static
+      thresholds handle badly. And the bands are sanity-checked against the metric's meaning:
+      <em>&ldquo;the band for MemoryUtilization of an EC2 instance will stay between 0 and 100, and the
+      bands tracking CloudFront Requests, which can't be negative, will never extend below zero.&rdquo;</em>
+    </p>
+
+    <p>
+      You can also alarm in one direction only:
+      <em>&ldquo;You can choose whether the alarm is triggered when the metric value is above the band of
+      expected values, below the band, or both.&rdquo;</em> For latency or error rate, above-only is almost
+      always what you want — an unusually <em>good</em> afternoon is not an incident, though an unusually
+      quiet request count often is.
+    </p>
+
+    <h3>Three metrics, one alarm</h3>
+
+    <pre><code>standard metric alarm        $0.10 per alarm metric / month
+anomaly detection alarm      $0.10 x 3 = $0.30 / month
+composite alarm              $0.50 / month, any number of children</code></pre>
+
+    <p>
+      The multiplier is not arbitrary:
+      <em>&ldquo;For every anomaly detection alarm, there are three standard resolution metrics per alarm.
+      One is the actual metric being evaluated, the second is the upper bound of expected behavior, and
+      the third is the lower bound of the expected behavior.&rdquo;</em> The band is two real metrics, which
+      is also why you can retrieve it with <code>ANOMALY_DETECTION_BAND</code> and graph it.
+    </p>
+
+    <p>
+      Three times the price of a static alarm is not much in isolation. Applied as a default across a few
+      hundred metrics — which is the temptation, since it needs no threshold chosen — it is the line item
+      that gets queried later.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why It Behaves This Way</h2>
+
+    <h3>A model that did not retrain would be worse, faster</h3>
+
+    <p>
+      The obvious complaint — stop adapting to bad data — has a worse failure on the other side. Traffic
+      grows, a service is resized, a feature ships and the metric legitimately moves to a new level. A
+      frozen model alarms continuously from that point on, and an alarm that is always firing is an alarm
+      that gets muted. Continual retraining is what keeps the thing usable over months.
+    </p>
+
+    <p>
+      The cost is that the model cannot distinguish "the system changed" from "the system broke". Nothing
+      in the data tells it which, because they look identical. That judgement is the part that was never
+      automatable, and the exclusion feature is AWS handing it back to you explicitly.
+    </p>
+
+    <h3>Bounding the band to logical values is a small, good detail</h3>
+
+    <p>
+      Clamping <code>MemoryUtilization</code> to 0–100 costs nothing and removes a class of nonsense —
+      a lower bound below zero makes the "below the band" alarm unreachable and the graph misleading. It
+      applies to <em>&ldquo;many common metrics from AWS services&rdquo;</em>, which is a deliberate
+      qualifier: on a custom metric, the band is whatever the statistics produce.
+    </p>
+
+    <h3>Per-statistic models are a consequence of how the data is stored</h3>
+
+    <p>
+      A model of the average and a model of the 99th percentile are modelling different distributions, and
+      as Day 3 covered, the percentile may not even be computable from what you published. Binding the
+      model to a statistic is the honest design. It just means "we have anomaly detection on latency" is
+      an incomplete sentence until someone says which statistic.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+
+    <h3>Before you replace a threshold with a band</h3>
+
+    <ul>
+      <li>
+        <strong>Keep a static alarm underneath it.</strong> Anomaly detection finds changes; a static
+        threshold finds conditions. A band cannot tell you "latency is above 2 seconds" once 2 seconds has
+        become normal. The two answer different questions and the cheap one is $0.10.
+      </li>
+      <li>
+        <strong>Make training exclusion part of incident close-out.</strong> It is the documented control
+        and it only works if somebody runs it. Put it in the runbook next to the post-incident review,
+        because by then you know the exact window.
+      </li>
+      <li>
+        <strong>Do not enable it on a metric younger than its seasonality.</strong> The model looks for
+        hourly, daily and weekly patterns; on three days of data it cannot have found the weekly one, and
+        nothing will tell you that.
+      </li>
+      <li>
+        <strong>Name the statistic.</strong> A detector on <code>Average</code> is not coverage of the
+        tail. Decide whether you need a second model, and price it.
+      </li>
+      <li>
+        <strong>Alarm in one direction where that is the truth.</strong> Above-band for latency and errors;
+        below-band is the one worth having on throughput and request count, where a drop is the incident.
+      </li>
+    </ul>
+
+    <h3>What this does not cover</h3>
+
+    <p>
+      <strong>Nothing here is measured.</strong> Every behaviour is quoted from CloudWatch's current
+      documentation and every price from its pricing page, both dated at the top of this page; no anomaly
+      detector was created for this post. In particular the sequence in the diagram — fire, retrain, go
+      quiet — follows from the documented retraining behaviour rather than from an observed band, and
+      <strong>how quickly a band absorbs a sustained change is not something AWS publishes</strong>. It
+      will depend on the metric, the threshold and the period, and anyone who needs that number should
+      measure it on their own metric rather than take one from an article.
+      <strong>Anomaly detection on metric math is out of scope</strong>, as is the feedback mechanism for
+      improving alarm accuracy.
+    </p>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+
+    <p>
+      An anomaly detection alarm answers "is this different from recently?" A static threshold answers "is
+      this bad?" Those coincide on the day a regression ships and diverge on every day after it.
+    </p>
+
+    <p>
+      The useful framing is that the band is a memory, not a standard — and it is a short memory that
+      forgives. <strong>Anything you tolerate for long enough stops being an anomaly.</strong> That is true
+      of the model and, less comfortably, of the team reading it.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Metric math and the SEARCH function — alarming on an expression rather than a metric, what happens to the alarm when the search returns a different set of metrics tomorrow, and why that is not the same as monitoring everything.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official References</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Anomaly_Detection.html" target="_blank" rel="noopener">Using CloudWatch anomaly detection</a> &#8212; that the algorithm trains on up to two weeks of data and can be enabled with less; that the model assesses trends and hourly, daily and weekly patterns; that it is specific to a metric and a statistic; that a higher threshold produces a thicker band; that the band is clamped to logical values for many common AWS metrics; that the model is continually retrained to adjust for evolving values and sudden changes; that time periods can be excluded from training to keep deployments out of the model; that the alarm compares against the expected value rather than a static threshold and can fire above, below or both; and that using anomaly detection models for alarms incurs charges</li>
+      <li><a href="https://aws.amazon.com/cloudwatch/pricing/" target="_blank" rel="noopener">Amazon CloudWatch pricing</a> &#8212; $0.10 per standard resolution alarm metric, $0.50 per composite alarm regardless of children, and that an anomaly detection alarm is billed as three standard resolution metrics: the value, the upper bound and the lower bound</li>
+      <li><a href="/blog/observability-architecture-cloudwatch-alarm-evaluation/">Observability Architecture Series #4</a> &#8212; how the alarm underneath the band reaches its state</li>
+      <li><a href="/blog/observability-architecture-cloudwatch-percentiles-raw-datapoints/">Observability Architecture Series #3</a> &#8212; whether the statistic you want a model of exists at all</li>
+    </ul>
+  </div>
+
+</div>
