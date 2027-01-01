@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Azure Architecture Series #141 — Boot Diagnostics, and Recovering a Broken VM | Jayanth Katta Blog</title>
+<meta name="description" content="A screenshot and a console log are the only evidence you get from a VM that will not boot, and both depend on a setting made before the failure. When reading is not enough, the repair commands copy the OS disk to a fresh VM, fix it offline and swap it back."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="Boot Diagnostics, and Recovering a Broken VM"/>
+<meta property="og:description" content="A screenshot and a console log are the only evidence you get from a VM that will not boot, and both depend on a setting made before the failure. When reading is not enough, the repair commands copy the OS disk to a fresh VM, fix it offline and swap it back."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/azure-architecture-boot-diagnostics-and-recovering-a-broken-vm/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="Boot Diagnostics, and Recovering a Broken VM"/>
+<meta name="twitter:description" content="A screenshot and a console log are the only evidence you get from a VM that will not boot, and both depend on a setting made before the failure. When reading is not enough, the repair commands copy the OS disk to a fresh VM, fix it offline and swap it back."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/azure-architecture-boot-diagnostics-and-recovering-a-broken-vm/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/brand-mark-96.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=b6826ef1"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=3de025b7" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=3de025b7">
+<script src="/blog/assets/site-footer.js?v=3de025b7" data-site-footer defer></script>
+<script type="application/ld+json" id="blog-schema">{"@context":"https://schema.org","@graph":[{"@type":"BlogPosting","headline":"Azure Architecture Series #141 — Boot Diagnostics, and Recovering a Broken VM","url":"https://jayanthkatta.com/blog/azure-architecture-boot-diagnostics-and-recovering-a-broken-vm/","mainEntityOfPage":"https://jayanthkatta.com/blog/azure-architecture-boot-diagnostics-and-recovering-a-broken-vm/","datePublished":"2027-01-01","author":{"@type":"Person","name":"Jayanth Katta","url":"https://jayanthkatta.com/"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://jayanthkatta.com/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://jayanthkatta.com/blog/"},{"@type":"ListItem","position":3,"name":"Azure Architecture Series #141 — Boot Diagnostics, and Recovering a Broken VM","item":"https://jayanthkatta.com/blog/azure-architecture-boot-diagnostics-and-recovering-a-broken-vm/"}]}]}</script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>Azure Architecture Series #141 — Boot Diagnostics, and Recovering a Broken VM…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">Azure</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">Azure Architecture Series</span></div>
+      <h1>Azure Architecture Series #141 — Boot Diagnostics, and Recovering a Broken VM</h1>
+      <p class="post-description"></p>
+      <div class="post-info">
+        <span>Jan 1, 2027</span>
+        <span class="post-info-dot"></span>
+        <span>25 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 1 January 2027.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="azure-architecture-boot-diagnostics-and-recovering-a-broken-vm" data-topics="Azure,Architecture,Azure Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official Azure Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>#140 covered the two ways into a VM you cannot reach. This post covers the case underneath that: a VM that is not merely unreachable but <em>not booting</em>, where there is no shell to get to and the serial console shows you a boot loader or nothing at all.</p>
+    <p>Azure's answer comes in two halves, and they sit at different points in the incident. First, evidence &mdash; "console Output and Screenshot support for Azure virtual machines", which is what the platform shows you of a machine that never finished starting. Then, action &mdash; a set of commands that copy the OS disk to a working VM, let you repair it offline, and swap it back.</p>
+    <p>The architectural content is in what each half requires in advance:</p>
+    <div class="callout red">
+      <p>Boot diagnostics is a <strong>prerequisite</strong>, not a diagnostic you can enable once something breaks and expect to see history. And it is a setting with storage constraints: "the Boot diagnostics feature <strong>doesn't support premium storage account or Zone Redundant Storage Account Types</strong>."</p>
+      <p>The repair route is decided by choices made much earlier: "the steps you should use to attach a failed OS disk to a repair VM depend on whether the disk is encrypted with Azure Disk Encryption (ADE), <strong>whether it's managed or unmanaged</strong>, and some other factors."</p>
+    </div>
+    <p>So #136's encryption decision and the managed-disk decision before it have already chosen your recovery procedure. That is worth knowing on a calm day rather than reading a decision tree during an outage.</p>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <figure class="screenshot">
+      <img src="/blog/assets/diagrams/az-141-boot-diagnostics-and-recovering-a-broken-vm.svg" alt="Diagram: boot diagnostics and VM recovery in four bands. The first band covers the two artefacts and the storage boot diagnostics will not use. The screenshot is a screenshot of the VM from the hypervisor, available for Windows and Linux both. The console output is the output of your console log, Linux only, from the portal. Neither is instant, because they can take up to 10 minutes to appear in your storage account. The default storage is a managed storage account, or you bring your own. The refused storage types are premium and zone-redundant, where the error surfaces when you start the VM. The band notes this is also post 140's prerequisite and where its transcript lands, so one setting has three features depending on it. The second band presents the decision tree to work through before touching anything, mapping disk state to method. A managed unencrypted disk goes to az vm repair, the automated and preferred method. A managed disk with ADE single-pass encryption goes to az vm repair with the unlock-encrypted-vm flag. A managed disk encrypted by any other ADE method goes to a separate unlock-and-attach procedure. An unmanaged disk goes to a different article again. The band notes that post 136's encryption choice decides the recovery procedure months before anything breaks. The third band describes the three repair commands and what they quietly create. Create copies the OS disk, builds a repair VM in a new resource group, and attaches the copy. Run executes a library script against the attached disk, or you fix it by hand. Restore swaps the repaired OS disk with the original OS disk of the VM. The band warns not to touch the tags, because they are necessary for the restore command to function correctly, and that case matters because run and restore need the same case as used in the create command. The scripts are unforgiving: one at a time, cannot be cancelled, a 90-minute ceiling, and outbound port 443 required. It highlights the permission nobody budgets for, quoting that the VM Contributor role does not provide enough permissions to run the scripts and that roles such as Contributor or Owner at the resource group level are required, whereas post 140's tools needed only VM Contributor. The fourth band sets out the manual path for when the automated one does not apply: snapshot the OS disk, create a disk from it, attach it to a new VM as a data disk, repair, then swap the OS disk. It advises shutting down cleanly before taking a snapshot where possible, recording both region and availability zone because the repair VM must match both, ensuring the repair VM is operating correctly before trusting it, and waiting 10 to 15 minutes if the repaired disk is missing from the swap list. It notes the snapshot is the safety net, being a full read-only copy so the original disk is never the thing being edited, and observes a recurring time tax of 10 minutes for diagnostics, 10 to 15 for a disk to appear and 90 for a script, so recovery is not fast. The diagram closes by noting that a stale screenshot is usually the guest rather than Azure, specifically the virtual display timeout, and that the provisioning agent disables it for generalized images but does not need to run for VMs created from a specialized VHD, so specialized images need powercfg or xset run by hand. It summarises: turn boot diagnostics on everywhere, and know which branch of the tree your disks are on before you need it." />
+      <figcaption>Two artefacts, one decision tree, and a disk swap.</figcaption>
+    </figure>
+
+    <h3>What boot diagnostics actually gives you</h3>
+    <p>Two artefacts, and they are not symmetrical across platforms. "For Linux virtual machines, you can view the output of your console log from the Portal. For both Windows and Linux virtual machines, Azure enables you to see a <strong>screenshot of the VM from the hypervisor</strong>." So Windows gets a picture and Linux gets a picture plus the text, which matters because a Windows stop code has to be read off an image.</p>
+    <p>Both are available everywhere &mdash; "both features are supported for Azure virtual machines in all regions" &mdash; and neither is immediate:</p>
+    <div class="callout">
+      <p>"Note, screenshots, and output can take up to <strong>10 minutes</strong> to appear in your storage account."</p>
+    </div>
+    <p>Ten minutes is a long time when a service is down and someone is asking what is wrong. It is also the first instance of a pattern this post keeps running into: every step in Azure's recovery story has a waiting period attached, and the sum of them is the real mean time to repair.</p>
+    <p>The screenshot captures the hypervisor's view, which is why it works on a machine with no agent, no network and no booted OS &mdash; the same property that made #140's serial console valuable. The boot errors the documentation enumerates are the ones you would expect to read off it: a list of <code>0xC000xxxx</code> stop codes, "an operating system wasn't found", and "boot failure or <code>INACCESSIBLE_BOOT_DEVICE</code>".</p>
+
+    <h3>The storage constraint, which fails at an awkward moment</h3>
+    <p>Enabling boot diagnostics is easy and the default is sensible: "the default setting is to have boot diagnostics enabled using a <strong>managed storage account</strong>." You can substitute your own, and that is where the constraint bites:</p>
+    <div class="callout red">
+      <p>"The Boot diagnostics feature <strong>doesn't support premium storage account or Zone Redundant Storage Account Types</strong>. If you use the premium storage account for Boot diagnostics, you might receive the <code>StorageAccountTypeNotSupported</code> error <strong>when you start the VM</strong>."</p>
+    </div>
+    <p>Read the timing in that last clause. The error is documented as surfacing when the VM starts &mdash; so a storage choice made for good reasons elsewhere in an architecture turns into a VM that will not start, and the message names a storage account type rather than the diagnostics setting that depends on it.</p>
+    <p>That is also a direct conflict with advice this series has given before. #120 made the case for zone redundancy wherever it is available, and ZRS is exactly one of the two types boot diagnostics refuses. The resolution is simple once you know it &mdash; use the managed storage account, which is the default anyway, and keep your own storage accounts for things that benefit from ZRS &mdash; but the two recommendations do collide if you try to standardise every storage account in a subscription on one redundancy setting.</p>
+    <p>In a template it is a <code>diagnosticsProfile</code> block with a <code>storageUri</code>, needing API version "2015-06-15 or later. The latest version is 2018-10-01", and it can be turned on after the fact &mdash; on an existing VM through the portal's Boot diagnostics settings, or with <code>az vm boot-diagnostics enable</code>. Enabling it later does not retroactively produce evidence, which is the whole reason it belongs in the image or the template rather than in a runbook.</p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <h3>Because a stale screenshot is usually the guest, not the platform</h3>
+    <p>The most common complaint about boot diagnostics is that the screenshot is old, and the documented cause is not Azure at all: "if you notice the Boot Diagnostics screenshot for your Azure VM is stale in the Azure portal, first make sure the <strong>virtual display timeout</strong> is disabled in the guest operating system. For example, you might see the time shown on the sign in screen is stale for a Windows VM."</p>
+    <p>The fix is one command per platform &mdash; <code>powercfg /setacvalueindex SCHEME_CURRENT SUB_VIDEO VIDEOIDLE 0</code> on Windows, <code>xset s off</code> on Linux &mdash; and the interesting part is who normally runs it, because it closes a loop back to #138:</p>
+    <div class="callout">
+      <p>"For Windows VMs, the <strong>Azure provisioning agent is different than the VM agent.</strong> It runs the above command during provisioning for VMs created from a <strong>generalized</strong> image&hellip; But since the provisioning agent <strong>doesn't need to run for VMs created from a specialized VHD</strong>, that is a scenario where you would need to run the <code>powercfg</code> command manually."</p>
+    </div>
+    <p>#138 established the PA/WinGA split as a question about extension capability. Here the same split has a diagnostic consequence: a VM built from a specialised disk never had its virtual display timeout disabled, so its boot screenshot will be stale by default, and the symptom is a diagnostic tool that appears broken rather than a provisioning step that did not happen. Microsoft even tells you where to look for the evidence &mdash; "search for <code>powercfg</code> in <code>C:\Windows\Panther\WaSetup.xml</code>, which is the provisioning agent log."</p>
+    <p>There is a second population with the same problem for a different reason: "it's possible to have a particularly old Azure VM created from generalized image that might not have it set because it was created <strong>before the provisioning agent was updated</strong> to disable the virtual display timeout." So the check is worth running on anything long-lived regardless of how it was built.</p>
+
+    <h3>Because the recovery method is chosen by decisions you already made</h3>
+    <p>There are four routes, and you do not pick the one you prefer &mdash; the disk's properties pick it for you:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Disk state</th><th>Method</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Managed, not encrypted</td><td><code>az vm repair</code> &mdash; "the <strong>automated (preferred) method</strong> to attach a failed OS disk to a repair VM"</td></tr>
+          <tr><td>Managed, ADE single-pass (with or without KEK)</td><td><code>az vm repair</code>, adding <code>--unlock-encrypted-vm</code></td></tr>
+          <tr><td>Managed, ADE by any other method</td><td>"see <strong>Unlocking an encrypted disk for offline repair</strong> for instructions on attaching and unlocking the disk"</td></tr>
+          <tr><td>Unmanaged</td><td>"see <strong>Attach an unmanaged disk to a VM for offline repair</strong>"</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The ADE row is the one that connects to #136. That post documented Azure Disk Encryption's retirement on 15 September 2028 and the UDE flag that survives decryption. Here is a third cost of having chosen it: ADE puts you on a different recovery path, and if the encryption was not single-pass it puts you on a fourth path with a separate procedure. Encryption at host, which #136 recommended, leaves the disk on the simple branch.</p>
+    <p>The repair commands do say the unlock is automatic where supported &mdash; "the failed OS disk will <strong>automatically be unlocked</strong> on the second VM, called a repair VM, if the disk is encrypted with Azure Disk Encryption" &mdash; but only within the stated support boundary: "for VMs using Azure Disk Encryption, <strong>only managed disks encrypted with single pass encryption (with or without KEK) are supported.</strong>"</p>
+
+    <h3>Because the repair commands create more than they appear to</h3>
+    <p>Three commands do the work, and what <code>create</code> builds is worth knowing before you run it in a production subscription:</p>
+    <div class="callout">
+      <p>"This command will create a <strong>copy</strong> of the OS disk for the non-functional VM, create a <strong>repair VM in a new Resource Group</strong>, and attach the OS disk copy. The repair VM will be the <strong>same size and region</strong> as the non-functional VM specified."</p>
+    </div>
+    <p>So a single command provisions a new resource group, a VM the same size as the broken one, a virtual network, an NSG, a NIC, a disk and optionally a public IP. On a large VM that is a real cost and a real footprint, created in a subscription during an incident, outside whatever naming and placement conventions you normally apply. It is the right design &mdash; the copy is why the original disk is never the thing being edited &mdash; but it is not a lightweight operation and it will surprise a governance review.</p>
+    <p>The good news is that the end state is a swap rather than a rebuild: "you can now use Azure VM repair commands to change the OS disk for a VM, and you <strong>no longer need to delete and recreate the VM</strong>." The VM's identity, NICs and configuration survive.</p>
+    <p>Two operational rules about the repair VM are easy to violate and hard to diagnose afterwards:</p>
+    <ul>
+      <li><strong>Do not tidy the tags.</strong> "Do not modify the tags that are created on the repair VM" &mdash; and the documentation states they are necessary for the restore command to function correctly. An automated tagging policy that normalises tags across a subscription will break <code>restore</code>.</li>
+      <li><strong>Case is significant.</strong> "The run and restore commands will require all inputs to be entered using the <strong>same case as used in the create command</strong>, make note or refer to the tags on the repair VM to see what was used." Resource group and VM names in Azure are usually forgiving about case; here they are not.</li>
+    </ul>
+    <p>The scripts themselves are deliberately constrained, and the list reads like a warning about running them casually: "only one script may run at a time", "a running script <strong>cannot be canceled</strong>", "the maximum time a script can run is <strong>90 minutes</strong>, after which it will time out", and "outbound connectivity from the VM (<strong>port 443</strong>) is required for the script to run." That 90-minute ceiling is the same figure as #140's Run Command default timeout, which is probably not a coincidence &mdash; both are the platform's view of how long a remote script should be allowed to run.</p>
+
+    <h3>Because the permission required is higher than the rest of this chapter</h3>
+    <p>This is the detail I would flag to anyone designing an on-call role, and it appears on the Linux article rather than the Windows one:</p>
+    <div class="callout red">
+      <p>"<strong>The VM Contributor role doesn't provide enough permissions to run the scripts</strong>, as they require permissions to read, write, and delete resources in the resource group that includes the target VM. Therefore roles such as <strong>Contributor or Owner at that resource group level</strong> is required."</p>
+    </div>
+    <p>Set that against #140: Run Command needs <code>virtualMachines/runCommand/write</code>, which Virtual Machine Contributor has, and the serial console needs "Virtual Machine Contributor or higher". Both recovery tools in the previous post sit at VM Contributor. This one does not, and the reason is structural rather than arbitrary &mdash; the commands create and delete resources, so the role has to permit that. The subscription-level list is explicit: resource groups, virtual machines, resource tags, virtual networks, network security groups, network interfaces, disks, and optionally public IP addresses.</p>
+    <p>An on-call engineer holding exactly Virtual Machine Contributor can read boot diagnostics, open the serial console and run scripts through Run Command, and cannot run the repair commands. That is a coherent boundary if you intended it and an unpleasant discovery at 3 a.m. if you did not.</p>
+    <p>Tooling has floors too, which matter when the incident is the first time anyone has used this: the extension has to be added with <code>az extension add -n vm-repair</code> (or updated), and "to run the commands locally, <strong>Azure CLI version 2.0.67 or later</strong> version is required." Cloud Shell works, with one caveat worth planning around &mdash; "if you run a repair script that takes longer than <strong>20 minutes</strong>, you might prefer to run the commands locally."</p>
+
+    <h3>Because the manual path is the one you will use on the awkward cases</h3>
+    <p>When the automated route does not apply &mdash; unmanaged disks, or ADE that is not single-pass &mdash; the portal procedure is five steps, and its shape is instructive because it is what <code>az vm repair</code> automates:</p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Step</th><th>The detail that matters</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>1. "Take a snapshot of the OS disk"</td><td>"A snapshot is a <strong>full, read-only copy</strong> of a virtual hard disk." And: "we recommend that you <strong>cleanly shut down the VM</strong> before taking a snapshot, to clear out any processes that are in progress"</td></tr>
+          <tr><td>2. "Create a disk from the snapshot"</td><td>"Select a region and <strong>Availability zone</strong>, and record these choices. <strong>You will assign these same values to the repair VM</strong>"</td></tr>
+          <tr><td>3. "Create a repair VM with the new disk attached as a <strong>data</strong> disk"</td><td>"Specify the same region and availability zone that you chose for the new disk." Also: "Start and connect to the repair VM. <strong>Ensure the repair VM is operating correctly</strong>"</td></tr>
+          <tr><td>4. "Repair the failed VM's OS disk"</td><td>"With the copy of the OS disk mounted on the repair VM, you can now perform any maintenance and troubleshooting steps as needed"</td></tr>
+          <tr><td>5. "Swap the failed VM's OS disk with the repaired disk"</td><td>"Click <strong>Swap OS disk</strong>&hellip; Choose the new disk that you repaired, and then enter the name of the VM to confirm the change"</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Three details in that table are the ones people get wrong. The disk attaches as a <em>data</em> disk, not an OS disk &mdash; that is the entire trick, because a data disk is not booted from and can therefore be edited. The availability zone has to match, not just the region, which is easy to miss when you are copying a region into a creation wizard. And the instruction to verify the repair VM works before trusting it is there because a broken helper produces confusing results on the disk you are trying to fix.</p>
+    <p>Then the last wait: "if you don't see the disk in the list, <strong>wait 10 to 15 minutes</strong> after you detach the disk from the troubleshooting VM." Detaching is not instantly visible to the swap dialog, which is the third timing tax in one procedure &mdash; after ten minutes for diagnostics to appear and up to ninety for a script to finish.</p>
+    <p>The snapshot is what makes all of this safe, and it is worth stating plainly: because you repair a copy, a failed repair costs you a snapshot and some time rather than the original disk. That is the property that distinguishes this from editing a live system, and it is the reason the manual path is still a reasonable thing to do when the automated one is unavailable.</p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Recommendation</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Boot diagnostics</td>
+            <td>On, everywhere, from the template &mdash; not from a runbook</td>
+            <td>It is the cheapest evidence a non-booting VM produces, it is #140's prerequisite, and enabling it afterwards produces no history</td>
+          </tr>
+          <tr>
+            <td>Which storage account</td>
+            <td>The managed one, which is the default</td>
+            <td>Premium and zone-redundant accounts are unsupported, and the error surfaces "when you start the VM"</td>
+          </tr>
+          <tr>
+            <td>Standardising storage on ZRS</td>
+            <td>Exempt boot diagnostics from the standard</td>
+            <td>ZRS is one of the two refused types, which collides with #120's zone-redundancy advice if applied universally</td>
+          </tr>
+          <tr>
+            <td>VMs built from specialized disks</td>
+            <td>Run the <code>powercfg</code> or <code>xset</code> command yourself</td>
+            <td>The provisioning agent "doesn't need to run for VMs created from a specialized VHD", so the virtual display timeout is never disabled and screenshots go stale</td>
+          </tr>
+          <tr>
+            <td>Long-lived VMs from generalized images</td>
+            <td>Check the setting anyway</td>
+            <td>An older VM "might not have it set because it was created before the provisioning agent was updated"</td>
+          </tr>
+          <tr>
+            <td>Knowing your recovery path</td>
+            <td>Work out which of the four branches your disks are on, now</td>
+            <td>The method "depend[s] on whether the disk is encrypted with ADE, whether it's managed or unmanaged" &mdash; decided long before the incident</td>
+          </tr>
+          <tr>
+            <td>Encryption choice, revisited</td>
+            <td>Encryption at host keeps you on the simple branch</td>
+            <td>Only "single pass encryption (with or without KEK)" ADE is supported by the automated commands; anything else needs a separate procedure</td>
+          </tr>
+          <tr>
+            <td>On-call role design</td>
+            <td>Grant Contributor at the resource group, or accept that repair is an escalation</td>
+            <td>"The VM Contributor role doesn't provide enough permissions to run the scripts" &mdash; unlike every tool in #140</td>
+          </tr>
+          <tr>
+            <td>Tagging policy</td>
+            <td>Exclude repair VMs, or do not run tag normalisation during an incident</td>
+            <td>"Do not modify the tags that are created on the repair VM" &mdash; and the documentation states they are necessary for the restore command to function correctly</td>
+          </tr>
+          <tr>
+            <td>Writing the runbook</td>
+            <td>Record the exact casing used in <code>create</code></td>
+            <td>"The run and restore commands will require all inputs to be entered using the same case as used in the create command"</td>
+          </tr>
+          <tr>
+            <td>Where to run the commands from</td>
+            <td>Locally for anything substantial; Cloud Shell for quick work</td>
+            <td>"If you run a repair script that takes longer than 20 minutes, you might prefer to run the commands locally", and local needs CLI 2.0.67+</td>
+          </tr>
+          <tr>
+            <td>Network policy for repair</td>
+            <td>Confirm outbound 443 from the repair VM</td>
+            <td>"Outbound connectivity from the VM (port 443) is required for the script to run"</td>
+          </tr>
+          <tr>
+            <td>Expectations about script behaviour</td>
+            <td>Start the right script once; there is no undo</td>
+            <td>"Only one script may run at a time", "a running script cannot be canceled", and a 90-minute timeout</td>
+          </tr>
+          <tr>
+            <td>Cost and footprint of <code>create</code></td>
+            <td>Expect a full VM of the same size plus its networking, in a new resource group</td>
+            <td>That is what the command provisions, and it lands outside your usual placement conventions</td>
+          </tr>
+          <tr>
+            <td>Manual recovery</td>
+            <td>Record region <em>and</em> availability zone before creating anything</td>
+            <td>"You will assign these same values to the repair VM" &mdash; the zone has to match, not just the region</td>
+          </tr>
+          <tr>
+            <td>Snapshot timing</td>
+            <td>Shut the VM down cleanly first where the failure allows it</td>
+            <td>"To clear out any processes that are in progress"</td>
+          </tr>
+          <tr>
+            <td>Attaching the broken disk</td>
+            <td>Always as a data disk</td>
+            <td>That is what makes it editable rather than booted &mdash; the mechanism behind every variant of this procedure</td>
+          </tr>
+          <tr>
+            <td>Before repairing on the helper</td>
+            <td>Verify the repair VM itself is healthy</td>
+            <td>"Ensure the repair VM is operating correctly" &mdash; a broken helper produces misleading results</td>
+          </tr>
+          <tr>
+            <td>Setting an RTO that includes recovery</td>
+            <td>Budget the waits, not just the work</td>
+            <td>Up to 10 minutes for diagnostics, 10 to 15 for a detached disk to appear, up to 90 for a script</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The commands</h3>
+    <p>Enable boot diagnostics on an existing VM, which is the thing to have done already:</p>
+    <pre><code>az vm boot-diagnostics enable --name myVMDeployed \
+  --resource-group myResourceGroup --storage https://mystor.blob.core.windows.net/</code></pre>
+    <p>And the three-step repair, where the resource group and VM name throughout refer to the <em>broken</em> VM rather than the repair VM:</p>
+    <pre><code>az extension add -n vm-repair            # or: az extension update -n vm-repair
+
+az vm repair create  -g MyResourceGroup -n myVM \
+  --repair-username username --repair-password 'password!234' --verbose
+az vm repair run     -g MyResourceGroup -n MyVM --run-on-repair \
+  --run-id win-hello-world --verbose
+az vm repair restore -g MyResourceGroup -n MyVM --verbose</code></pre>
+    <p>The run IDs are platform-prefixed &mdash; <code>win-hello-world</code> and <code>lin-hello-world</code> are the documented smoke tests &mdash; and <code>az vm repair list-scripts</code> enumerates what is available. Two flags change what <code>create</code> builds: <code>--unlock-encrypted-vm</code> for ADE, and <code>--enable-nested</code>, which produces a repair VM "with the Hyper-V role enabled along with a nested VM using the OS disk copy" for cases where the disk has to be booted rather than merely mounted.</p>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>This is the eleventh post in a chapter that has been, in retrospect, about a single idea: Azure gives you a great deal of operational capability, and almost all of it has a prerequisite that is configured before the thing it helps with goes wrong. Host caching before the performance problem. Backup before the deletion. The guest agent before the extension. Boot diagnostics before the boot failure. The pattern is consistent enough to be a design principle rather than a coincidence.</p>
+    <p>Boot diagnostics is the purest example, because it costs essentially nothing, defaults to on with a managed storage account, and is the only evidence a non-booting VM will ever give you. There is no argument for leaving it off, and the only way to get it wrong is to point it at a premium or zone-redundant storage account &mdash; which someone standardising on ZRS for good reasons elsewhere will do, and will discover when a VM refuses to start.</p>
+    <p>The recovery half is more interesting architecturally because the method is not yours to choose. Managed or unmanaged, encrypted or not, and if encrypted then single-pass or not: those three facts select one of four procedures, and all three were settled when the disk was created. #136 argued for encryption at host on its own merits. This post adds a reason that only shows up in an incident: it keeps you on the branch where one command copies the disk, builds a helper and swaps it back, instead of the branch where you read a separate article about unlocking it first.</p>
+    <p>The practical thing I would change tomorrow is the permission. Every other tool in this chapter sits at Virtual Machine Contributor; the repair commands need Contributor or Owner at the resource group, because they create and delete resources. An on-call rotation scoped to VM Contributor can see the problem through boot diagnostics, reach the machine through the serial console, run scripts through Run Command &mdash; and cannot run the one procedure that fixes a disk. That is a defensible boundary, but it should be a decision rather than a discovery.</p>
+    <div class="callout">
+      <p><strong>The one-line version.</strong> Boot diagnostics is free, on by default with a managed storage account, refuses premium and ZRS accounts, and is the only evidence a non-booting VM gives you &mdash; so leave it on and never point it at a zone-redundant account. When a disk needs fixing, which of four procedures applies was decided by managed-versus-unmanaged and how you encrypted it; the automated path copies the OS disk, builds a same-size repair VM in a new resource group, and swaps the repaired disk back, but it needs Contributor at the resource group rather than the VM Contributor everything else in this chapter ran on.</p>
+    </div>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official Azure Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official Azure Reference</h2>
+    <ul>
+      <li><a href="https://learn.microsoft.com/en-us/troubleshoot/azure/virtual-machines/windows/boot-diagnostics" target="_blank" rel="noopener">Boot diagnostics for VMs in Azure &mdash; the diagnostics reference, carrying the statement that many reasons can put a VM into a non-bootable state and that Console Output and Screenshot support address it for Resource Manager VMs, the platform split whereby Linux VMs expose the console log in the portal while both Windows and Linux expose a hypervisor screenshot, the statement that both features are supported in all regions, the note that screenshots and output can take up to 10 minutes to appear in the storage account, the list of common boot errors covering the 0xC000000E through 0xC0000605 stop codes together with an operating system wasn't found and boot failure or INACCESSIBLE_BOOT_DEVICE, the portal enablement path with the statement that the default setting uses a managed storage account, the Note that the feature doesn't support premium or Zone Redundant Storage account types with the StorageAccountTypeNotSupported error surfacing when the VM starts, the Resource Manager template diagnosticsProfile and bootDiagnostics block with its storageUri and the API version floor of 2015-06-15 with 2018-10-01 as the latest, the procedure for enabling boot diagnostics on an existing VM through the portal's Settings tab with a managed or custom storage account, the pointer to az vm boot-diagnostics for the CLI, and the stale-screenshot section covering the virtual display timeout, the powercfg command for Windows and xset s off for Linux, the distinction between the Azure provisioning agent and the VM agent, the fact that the provisioning agent runs powercfg during provisioning for generalized images and logs it in C:\Windows\Panther\WaSetup.xml, the statement that it doesn't need to run for VMs created from a specialized VHD so the command must be run manually there, and the note that a particularly old VM from a generalized image may predate the provisioning agent change</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/troubleshoot/azure/virtual-machines/windows/repair-windows-vm-using-azure-virtual-machine-repair-commands" target="_blank" rel="noopener">Repair a Windows VM by using the Azure Virtual Machine repair commands &mdash; the automated recovery reference, carrying the description of attaching a broken OS disk to a second Windows VM for offline repair with the failed disk automatically unlocked if encrypted with Azure Disk Encryption, the failed-application-update example, the Important constraints that the scripts apply only to Resource Manager VMs, that outbound connectivity on port 443 is required, that only one script may run at a time, that a running script cannot be canceled, that the maximum script runtime is 90 minutes, that the tags created on the repair VM must not be modified because restore depends on them, and that only managed disks encrypted with single pass encryption with or without KEK are supported, the statement that the commands change the OS disk without deleting and recreating the VM, the five-step process from Cloud Shell through extension add or update, create, run and restore, the Important list of resource types the role must be able to create covering resource groups, virtual machines, resource tags, virtual networks, network security groups, network interfaces, disks and optional public IP addresses, the Cloud Shell description with the 20-minute consideration and the Azure CLI 2.0.67 floor for local execution, the az vm repair create behaviour of copying the OS disk, creating a repair VM in a new resource group and attaching the copy with the repair VM matching the size and region of the non-functional VM, the --unlock-encrypted-vm flag for ADE and the --enable-nested flag producing a Hyper-V-enabled repair VM with a nested VM on the disk copy, the Important note that run and restore require the same case as create with the repair VM tags as the record, the az vm repair run behaviour with run IDs and az vm repair list-scripts, the optional manual mitigation path, the az vm repair restore disk swap, and the az vm boot-diagnostics enable example</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/troubleshoot/azure/virtual-machines/windows/troubleshoot-recovery-disks-portal-windows" target="_blank" rel="noopener">Troubleshoot a Windows VM in the Azure portal &mdash; the manual recovery reference, carrying the statement that the process allows repair of the OS disk without affecting the original VM, the decision tree routing unmanaged disks to the unmanaged-disk article, managed unencrypted disks and managed ADE single-pass disks with or without KEK to the automated and preferred az vm repair method, and managed disks encrypted by any other ADE method to the separate unlock-for-offline-repair article, together with the pointers for determining whether a disk is managed and whether ADE is enabled, and the five-step manual procedure covering taking a snapshot of the OS disk with the definition of a snapshot as a full read-only copy and the recommendation to cleanly shut the VM down first, creating a disk from the snapshot while recording the region and availability zone for reuse on the repair VM, creating a repair VM in that same region and availability zone and verifying it operates correctly before attaching the disk as a data disk, repairing the mounted copy, and swapping the disk by detaching it from the repair VM and using Swap OS disk on the failed VM with the VM name as confirmation, including the instruction to wait 10 to 15 minutes if the disk does not appear in the list</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/troubleshoot/azure/virtual-machines/linux/repair-linux-vm-using-azure-virtual-machine-repair-commands" target="_blank" rel="noopener">Repair a Linux VM by using the Azure Virtual Machine repair commands &mdash; the Linux counterpart, carrying the same five-step workflow, resource-type list and Important constraints, the lin-hello-world run ID, and the permissions statement absent from the Windows article that the VM Contributor role doesn't provide enough permissions to run the scripts because they require read, write and delete permissions in the resource group containing the target VM, so Contributor or Owner at that resource group level is required</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/troubleshoot/azure/virtual-machines/windows/unlock-encrypted-disk-offline" target="_blank" rel="noopener">Unlocking an encrypted disk for offline repair &mdash; the fourth branch of the decision tree, for ADE disks not encrypted with single-pass encryption (no claims drawn from it here)</a></li>
+      <li><a href="https://github.com/Azure/repair-script-library" target="_blank" rel="noopener">Azure repair script library &mdash; the source of the run IDs that <code>az vm repair run</code> executes (no claims drawn from it here)</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">Azure</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">Azure Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/gcp-architecture-os-login-and-ssh-key-management/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">GCP Architecture Series #141 — OS Login and SSH Key Management</span></a><a href="/blog/dataplatform-architecture-time-travel-and-vacuum/" class="post-nav-link next"><span class="post-nav-dir">Next →</span><span class="post-nav-title">Data Series #6 — Your Delta recovery window is seven days by default, and a job you didn't schedule closes it</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/azure-architecture-boot-diagnostics-and-recovering-a-broken-vm/';
+      this.page.identifier = 'azure-architecture-boot-diagnostics-and-recovering-a-broken-vm';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=3de025b7"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>
