@@ -1,0 +1,147 @@
+---
+title: "Data Series #6 — Your Delta recovery window is seven days by default, and a job you didn't schedule closes it"
+date: '2027-01-01T12:45:00'
+labels:
+- Databases & Ops
+- Data Series
+- Databricks
+- Delta Lake
+slug: dataplatform-architecture-time-travel-and-vacuum
+verified: '2027-01-01'
+verified_claims:
+  - claim: "delta.logRetentionDuration has a default of interval 30 days."
+    source: https://docs.databricks.com/aws/en/delta/history
+  - claim: "delta.deletedFileRetentionDuration has a default of interval 7 days."
+    source: https://docs.databricks.com/aws/en/delta/history
+  - claim: "In Databricks Runtime 18.0 and above, time travel queries are blocked if they request a version older than the deletedFileRetentionDuration table property (default 7 days)."
+    source: https://docs.databricks.com/aws/en/delta/history
+  - claim: "In Databricks Runtime 18.0 and later, logRetentionDuration must be greater than or equal to deletedFileRetentionDuration, and accessing historical table versions requires keeping both log files and data files."
+    source: https://docs.databricks.com/aws/en/delta/history
+  - claim: "The default retention threshold for data files after running VACUUM is 7 days."
+    source: https://docs.databricks.com/aws/en/delta/vacuum
+  - claim: "The ability to query table versions older than the retention period is lost after running VACUUM."
+    source: https://docs.databricks.com/aws/en/delta/vacuum
+  - claim: "Predictive optimization automatically runs VACUUM on Unity Catalog managed tables."
+    source: https://docs.databricks.com/aws/en/delta/vacuum
+  - claim: "A safety check prevents VACUUM running with a short retention interval; it is disabled by setting the retentionDurationCheck Spark configuration to false for Delta, or iceberg.retentionDurationCheck.enabled for Iceberg."
+    source: https://docs.databricks.com/aws/en/delta/vacuum
+  - claim: "Running VACUUM in LITE mode will not delete any files that are not referenced in the transaction log, for example files that were created by an aborted transaction."
+    source: https://docs.databricks.com/aws/en/delta/vacuum
+  - claim: "RESTORE restores a Delta table to an earlier state, and restoring to an earlier version number or a timestamp is supported, with the syntax RESTORE TABLE table_name TO VERSION AS OF version or TO TIMESTAMP AS OF timestamp_expression."
+    source: https://docs.databricks.com/aws/en/sql/language-manual/delta-restore
+---
+
+<div class="section">
+<h2>Business Challenge</h2>
+
+<p>Someone ran the wrong merge against a production table on the 12th. It is now the 27th, and finance has noticed.</p>
+
+<p>The instinct from every previous platform is that this is survivable. There is a backup. There is a flashback window, an archive log, a snapshot, a recovery catalogue — some mechanism whose retention was decided deliberately, written down, and defended in a review. Fifteen days is nothing.</p>
+
+<p>On a Delta table with default settings, the answer is no. Not "it will be slow", not "we will need a ticket" — the data is gone, and the version you want cannot be read.</p>
+
+<p>The reason is not that time travel is weak. It is that <strong>two different retention settings control it, they have different defaults, and the one everybody quotes is the longer one.</strong></p>
+</div>
+
+<div class="section">
+<h2>Architecture</h2>
+
+<img src="/blog/assets/diagrams/dp006-recovery-window.svg" alt="Diagram: delta.logRetentionDuration defaults to 30 days and keeps the transaction log entry, while delta.deletedFileRetentionDuration defaults to 7 days and keeps the data files. What can actually be restored is the shorter of the two, seven days, because a log entry naming files that no longer exist is not a recovery point. Predictive optimization runs VACUUM automatically on Unity Catalog managed tables, and Runtime 18.0 and above blocks time travel older than deletedFileRetentionDuration." style="width:100%;max-width:1040px">
+
+<p class="obs-diagcap">The two bars are the whole problem. Recovery needs both, so the window is the shorter one.</p>
+
+<h3>Two settings, not one</h3>
+
+<p><strong><code>delta.logRetentionDuration</code></strong> has a default of "interval 30 days." This is how long the transaction log remembers that a version existed.</p>
+
+<p><strong><code>delta.deletedFileRetentionDuration</code></strong> has a default of "interval 7 days." This is how long the underlying Parquet files stay on storage after they stop being part of the current table.</p>
+
+<p>Time travel needs both. The log tells the engine which files made up version N; the files have to still be there for it to read them. The documentation is explicit that accessing historical versions means keeping log files <em>and</em> data files.</p>
+
+<p>So the recoverable window is not 30 days. It is 7 — and the 30-day figure is the one that shows up when people look up "how long does Delta keep history."</p>
+
+<h3>What closes the window</h3>
+
+<p><code>VACUUM</code> is what actually removes the files: "The default retention threshold for data files after running <code>VACUUM</code> is 7 days," and "the ability to query table versions older than the retention period is lost after running <code>VACUUM</code>."</p>
+
+<p>Here is the part that changes the operational picture, and it is one sentence: <strong>"Predictive optimization automatically runs <code>VACUUM</code> on Unity Catalog managed tables."</strong></p>
+
+<p>On a managed table you are not the one deciding when the recovery window closes. There is no cron entry to find, no job in a scheduler someone can point at. The cleanup is a platform service running on its own cadence, and it is doing exactly what it is supposed to do.</p>
+
+<p>There is a guard rail, though it guards the wrong thing for this purpose. A safety check prevents <code>VACUUM</code> running with a short retention interval, and disabling it means setting <code>retentionDurationCheck</code> to <code>false</code> for Delta, or <code>iceberg.retentionDurationCheck.enabled</code> for Iceberg. That protects you from shortening the window by accident. It does nothing about the default being shorter than you assumed.</p>
+
+<h3>Runtime 18.0 made it honest</h3>
+
+<p>"In Databricks Runtime 18.0 and above, time travel queries are blocked if they request a version older than the <code>deletedFileRetentionDuration</code> table property (default 7 days)." And "<code>logRetentionDuration</code> must be greater than or equal to <code>deletedFileRetentionDuration</code>."</p>
+
+<p>That is a better design than it first appears. Before the block, a query against a too-old version could find some of its files still present — not yet vacuumed, not yet eligible — and return a partial answer that looked like a complete one. A refusal is the correct response to a question the table can no longer answer, and the ordering constraint stops you configuring a log that outlives its own data.</p>
+
+<h3>Restoring, once you are inside the window</h3>
+
+<p><code>RESTORE</code> "restores a Delta table to an earlier state," by version or by timestamp: <code>RESTORE TABLE table_name TO VERSION AS OF version</code>, or <code>TO TIMESTAMP AS OF timestamp_expression</code>. Inside the retention window this is the recovery mechanism, and it is a single statement. Outside it, there is nothing to restore from.</p>
+</div>
+
+<div class="section">
+<h2>Why This Matters</h2>
+
+<p>The honest way to frame this for anyone who has run a database: <strong>these two properties are your RPO, and the default is seven days.</strong></p>
+
+<p>That is not a criticism of the default. Seven days of retained dead files is a real storage cost, and most tables genuinely do not need more. The problem is that it is a recovery policy that nobody chose, sitting where a recovery policy is not normally kept.</p>
+
+<p>Three consequences are worth drawing out, and none of them is a performance claim.</p>
+
+<p><strong>The number people quote is the wrong number.</strong> 30 days is the log. Ask someone how far back a Delta table can be restored and you will usually get that figure, because it is the one attached to the word "history." The window that matters is the file retention, and it is shorter by a factor of four.</p>
+
+<p><strong>The window closes without an operator.</strong> On Unity Catalog managed tables, predictive optimization runs <code>VACUUM</code> for you. That is a feature — storage does not accumulate, and nobody has to remember. But it means the answer to "can we still get the 12th back?" depends on when a background service last ran, which is not a question an incident bridge is well set up to ask.</p>
+
+<p><strong>Time travel is not a backup, and the difference is who controls the retention.</strong> A backup is a copy you own, with a retention you set, stored somewhere the source system cannot reach. Time travel is a property of the live table, bounded by settings on that table, erased by maintenance on that table. It is excellent for the thing it is for — reading what a table said last Tuesday, recovering from a bad write noticed quickly. It is not a substitute for a copy, and the seven-day default is the clearest evidence of that.</p>
+
+<p>One smaller detail with a sharp edge. "Running <code>VACUUM</code> in <code>LITE</code> mode will not delete any files that are not referenced in the transaction log. For example, files that were created by an aborted transaction." So orphaned files from failed writes survive <code>LITE</code>. If the reason for running <code>VACUUM</code> is storage cost rather than hygiene, that is the case where the cost does not go away.</p>
+</div>
+
+<div class="section">
+<h2>Design Decisions</h2>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Decision</th><th>Choose this when</th><th>What it costs</th></tr></thead>
+<tbody>
+<tr><td><strong>Leave both defaults</strong></td><td>The table is reproducible from an upstream source, or a week is genuinely enough</td><td>A seven-day recovery window, whether or not anyone decided on one</td></tr>
+<tr><td><strong>Raise <code>deletedFileRetentionDuration</code></strong></td><td>The recovery window is a stated requirement rather than an accident</td><td>Storage for every dead file across the longer window. Raise <code>logRetentionDuration</code> to match or exceed it</td></tr>
+<tr><td><strong>A separate copy — CLONE, or an export</strong></td><td>You need recovery that survives maintenance on the source table</td><td>A real second artifact to store, schedule and verify — which is what a backup has always been</td></tr>
+<tr><td><strong>Disable the retention safety check</strong></td><td>Almost never, and never to make a clean-up run faster</td><td>It exists to stop you destroying a window you still need</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>Three rules that follow</h3>
+
+<p><strong>Write the recovery window down as a number, for each table that matters.</strong> It is one property and it is currently a default. A default is not a decision, and nobody will discover the difference at a convenient moment.</p>
+
+<p><strong>Raise both properties together, or neither.</strong> Runtime 18.0 enforces <code>logRetentionDuration &gt;= deletedFileRetentionDuration</code>. Raising only the file retention leaves a log too short to name the versions you kept files for.</p>
+
+<p><strong>Stop calling time travel a backup in design documents.</strong> It is bounded by settings on the table it protects and erased by maintenance on that same table. Where a genuine recovery guarantee is required, the answer is a copy — and the copy needs its own retention, its own schedule, and someone who checks it.</p>
+</div>
+
+<div class="section">
+<h2>Closing Thought</h2>
+
+<p>Every platform eventually teaches the same lesson, and it is never the headline feature that teaches it: <strong>the recovery window is whichever component forgets first.</strong></p>
+
+<p>Oracle taught it with flashback logs that aged out before the undo retention anyone had configured. Databricks teaches it with a 30-day log over 7-day files. The mechanism changes; the arithmetic does not. Recovery needs every piece of the chain, so the guarantee is the weakest link, and the weakest link is rarely the one named in the documentation heading.</p>
+
+<p>Which makes the useful question an old one. Not "how long do we keep history?" but "what is the first thing that gets deleted, and who deletes it?" On a Unity Catalog managed table the answer to the second half is: a background service, on a schedule that is not yours.</p>
+</div>
+
+<div class="section">
+<h2>Official Data Platform Reference</h2>
+
+<ul>
+<li><a href="https://docs.databricks.com/aws/en/delta/history">Work with Delta Lake table history</a> — both retention properties, their defaults, and the Runtime 18.0 ordering constraint</li>
+<li><a href="https://docs.databricks.com/aws/en/delta/vacuum">Remove unused data files with VACUUM</a> — the 7-day threshold, the safety check, LITE mode, and predictive optimization running it for you</li>
+<li><a href="https://docs.databricks.com/aws/en/sql/language-manual/delta-restore">RESTORE</a> — recovering to a version or a timestamp, inside the window</li>
+<li><a href="https://docs.databricks.com/aws/en/optimizations/predictive-optimization">Predictive optimization</a> — the service that runs the maintenance</li>
+</ul>
+
+<p>Earlier in this series: <a href="/blog/dataplatform-architecture-liquid-clustering-vs-partitioning/">#5, why the partitioning threshold is 100 TB</a>. Measured lab work that ran into these retention limits directly: <a href="/blog/data-01-delta-merge-write-amplification/">the MERGE that rewrote 4.9 million rows</a> and <a href="/blog/data-02-deletion-vector-read-cost/">what deletion vectors cost a reader</a>.</p>
+</div>
