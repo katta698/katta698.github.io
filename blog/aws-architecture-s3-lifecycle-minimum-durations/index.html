@@ -1,0 +1,778 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>AWS Architecture Series #160 — The colder tier that charges you for the warm one you left | Jayanth Katta Blog</title>
+<meta name="description" content="A lifecycle rule that moves objects to a colder class reads as a saving and bills as three separate things: a transition request per object, a minimum storage duration you owe whether or not the object stays, and a minimum billable size that can exceed the object. S3 Standard-IA and S3 One Zone-IA are suitable for objects larger than 128 KB that you plan to store for at least 30 days, and if an object is less than 128 KB, Amazon S3 charges you for 128 KB. Objects that are deleted, overwritten, or transitioned to a different storage class before 30 days will incur the normal storage usage charge plus a pro-rated charge for the remainder of the 30-day minimum. Since September 2024 the default behavior prevents objects smaller than 128 KB from being transitioned to any storage class, because you are charged a transition request for each object and for smaller objects the transition costs can outweigh the storage savings. And a two-hop rule cannot ignore the first hop&#x27;s minimum: with S3 Glacier Instant Retrieval at 90 days, a Deep Archive transition must occur after at least 94 days."/>
+<meta property="og:type" content="article"/>
+<meta property="og:site_name" content="Jayanth Katta"/>
+<!-- og:title is the post title WITHOUT the " | Jayanth Katta Blog" suffix. -->
+<meta property="og:title" content="The colder tier that charges you for the warm one you left"/>
+<meta property="og:description" content="A lifecycle rule that moves objects to a colder class reads as a saving and bills as three separate things: a transition request per object, a minimum storage duration you owe whether or not the object stays, and a minimum billable size that can exceed the object. S3 Standard-IA and S3 One Zone-IA are suitable for objects larger than 128 KB that you plan to store for at least 30 days, and if an object is less than 128 KB, Amazon S3 charges you for 128 KB. Objects that are deleted, overwritten, or transitioned to a different storage class before 30 days will incur the normal storage usage charge plus a pro-rated charge for the remainder of the 30-day minimum. Since September 2024 the default behavior prevents objects smaller than 128 KB from being transitioned to any storage class, because you are charged a transition request for each object and for smaller objects the transition costs can outweigh the storage savings. And a two-hop rule cannot ignore the first hop&#x27;s minimum: with S3 Glacier Instant Retrieval at 90 days, a Deep Archive transition must occur after at least 94 days."/>
+<meta property="og:url" content="https://jayanthkatta.com/blog/aws-architecture-s3-lifecycle-minimum-durations/"/>
+<!-- Site image, never the post diagram: LinkedIn, X and Facebook do not render SVG. -->
+<meta property="og:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<meta name="twitter:card" content="summary"/>
+<meta name="twitter:title" content="The colder tier that charges you for the warm one you left"/>
+<meta name="twitter:description" content="A lifecycle rule that moves objects to a colder class reads as a saving and bills as three separate things: a transition request per object, a minimum storage duration you owe whether or not the object stays, and a minimum billable size that can exceed the object. S3 Standard-IA and S3 One Zone-IA are suitable for objects larger than 128 KB that you plan to store for at least 30 days, and if an object is less than 128 KB, Amazon S3 charges you for 128 KB. Objects that are deleted, overwritten, or transitioned to a different storage class before 30 days will incur the normal storage usage charge plus a pro-rated charge for the remainder of the 30-day minimum. Since September 2024 the default behavior prevents objects smaller than 128 KB from being transitioned to any storage class, because you are charged a transition request for each object and for smaller objects the transition costs can outweigh the storage savings. And a two-hop rule cannot ignore the first hop&#x27;s minimum: with S3 Glacier Instant Retrieval at 90 days, a Deep Archive transition must occur after at least 94 days."/>
+<meta name="twitter:image" content="https://jayanthkatta.com/favicon-transparent.png"/>
+<link rel="canonical" href="https://jayanthkatta.com/blog/aws-architecture-s3-lifecycle-minimum-durations/"/>
+<!-- The blog's own feed. It has existed at /blog/rss.xml all along and
+     nothing advertised it, so no reader or browser extension could find
+     it: a feed nobody can discover is a feed nobody has. -->
+<link rel="alternate" type="application/rss+xml" title="Jayanth Katta — blog" href="/blog/rss.xml"/>
+<link rel="alternate" type="application/atom+xml" title="Cloud incidents — all three clouds" href="/intelligence/status/feed.xml"/>
+<link rel="icon" href="/brand-mark-96.png" type="image/png"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D2322"/>
+<link rel="apple-touch-icon" href="/blog/assets/icons/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Jayanth Katta"/>
+<link rel="stylesheet" href="/blog/assets/blog.css?v=b6826ef1"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css"/>
+<script src="/blog/assets/occasion-banner.js?v=3de025b7" data-occasion-banner></script>
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/dm-sans-latin.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin
+      href="/blog/assets/fonts/playfair-latin.woff2">
+<link rel="stylesheet" data-site-footer-style href="/blog/assets/site-footer.css?v=3de025b7">
+<script src="/blog/assets/site-footer.js?v=3de025b7" data-site-footer defer></script>
+<script type="application/ld+json" id="blog-schema">{"@context":"https://schema.org","@graph":[{"@type":"BlogPosting","headline":"AWS Architecture Series #160 — The colder tier that charges you for the warm one you left","url":"https://jayanthkatta.com/blog/aws-architecture-s3-lifecycle-minimum-durations/","mainEntityOfPage":"https://jayanthkatta.com/blog/aws-architecture-s3-lifecycle-minimum-durations/","datePublished":"2026-12-31","author":{"@type":"Person","name":"Jayanth Katta","url":"https://jayanthkatta.com/"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://jayanthkatta.com/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://jayanthkatta.com/blog/"},{"@type":"ListItem","position":3,"name":"AWS Architecture Series #160 — The colder tier that charges you for the warm one you left","item":"https://jayanthkatta.com/blog/aws-architecture-s3-lifecycle-minimum-durations/"}]}]}</script>
+</head>
+<body>
+<nav class="nav">
+  <a class="nav-logo" href="/blog/" aria-label="Jayanth Katta blog home"><img class="brand-mark" src="/brand-mark-96.png" alt="" width="30" height="30" aria-hidden="true"><span class="brand-name">Jayanth Katta</span></a>
+  <div class="nav-spacer"></div>
+  <ul class="nav-links">
+    <li><a href="/">Portfolio</a></li>
+    <li><a href="/blog/" class="active" aria-current="page">Blog</a></li>
+    <li><a href="/data/">Data</a></li>
+    <li><a href="/intelligence/">Intelligence</a></li>
+    <li><a href="/intelligence/whats-new/">What&rsquo;s new</a></li>
+    <li><a href="/intelligence/status/">Live status</a></li>
+  </ul>
+  <button class="theme-toggle" id="nav-theme-btn" aria-label="Toggle dark mode">
+    <span id="theme-icon-moon">🌙</span><span id="theme-label-text">Dark</span>
+  </button>
+</nav>
+<div class="post-search-bar" id="post-search-bar">
+  <div class="search-bar-inner">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="post-search-input" type="search" placeholder="Search posts… (press Enter)" autocomplete="off"/>
+  </div>
+</div>
+<main class="post-page-layout">
+  <div class="post-breadcrumb">
+    <a href="/">Home</a><span class="post-breadcrumb-sep">›</span>
+    <a href="/blog/">Blog</a><span class="post-breadcrumb-sep">›</span>
+    <span>AWS Architecture Series #160 — The colder tier that charges you for the warm one you left…</span>
+  </div>
+  <article>
+    <header class="post-header">
+      <div class="post-header-meta"><span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span></div>
+      <h1>AWS Architecture Series #160 — The colder tier that charges you for the warm one you left</h1>
+      <p class="post-description">A lifecycle rule that moves objects to a colder class reads as a saving and bills as three separate things: a transition request per object, a minimum storage duration you owe whether or not the object stays, and a minimum billable size that can exceed the object. S3 Standard-IA and S3 One Zone-IA are suitable for objects larger than 128 KB that you plan to store for at least 30 days, and if an object is less than 128 KB, Amazon S3 charges you for 128 KB. Objects that are deleted, overwritten, or transitioned to a different storage class before 30 days will incur the normal storage usage charge plus a pro-rated charge for the remainder of the 30-day minimum. Since September 2024 the default behavior prevents objects smaller than 128 KB from being transitioned to any storage class, because you are charged a transition request for each object and for smaller objects the transition costs can outweigh the storage savings. And a two-hop rule cannot ignore the first hop's minimum: with S3 Glacier Instant Retrieval at 90 days, a Deep Archive transition must occur after at least 94 days.</p>
+      <div class="post-info">
+        <span>Dec 31, 2026</span>
+        <span class="post-info-dot"></span>
+        <span>14 min read</span>
+      </div>
+    </header>
+    <div class="verified-badge"><span class="verified-check" aria-hidden="true">&#10003;</span><span class="verified-text"><strong>Verified against current vendor documentation on 31 December 2026.</strong> Pricing, limits and API behaviour were checked against the official docs on that date. Cloud services change fast &mdash; if you are reading this much later, treat the specifics as a starting point and re-check the linked sources.</span></div>
+    <div class="quick-summary-mount" data-slug="aws-architecture-s3-lifecycle-minimum-durations" data-topics="AWS,Architecture,AWS Architecture Series"></div>
+    <div class="post-divider"></div>
+    <div class="post-body"><div id="jk-post">
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SHARED CSS — DO NOT MODIFY. Identical across all arch posts.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+#jk-post {
+  font-family: 'Amazon Ember', 'Segoe UI', Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #0f1111;
+  max-width: 860px;
+  margin: 0 auto;
+  background: transparent;
+}
+#jk-post * { box-sizing: border-box; }
+#jk-post .post-header { border-bottom: 3px solid #C4A484; padding-bottom: 24px; margin-bottom: 36px; }
+#jk-post .post-eyebrow { font-size: 12px; color: #6c757d; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px; }
+#jk-post .post-title { font-size: 28px; font-weight: 700; color: #0f1111; line-height: 1.25; margin-bottom: 12px; }
+#jk-post .post-subtitle { font-size: 16px; color: #3d3d3d; line-height: 1.6; margin-bottom: 14px; }
+#jk-post .post-meta { display: flex; flex-wrap: wrap; gap: 20px; font-size: 13px; color: #6c757d; border-top: 1px solid #e5e5e5; padding-top: 12px; margin-top: 12px; }
+#jk-post .post-meta span::before { content: "· "; }
+#jk-post .post-meta span:first-child::before { content: ""; }
+#jk-post .container { padding: 0; }
+#jk-post .section { padding: 36px 0; border-bottom: 1px solid #e5e5e5; }
+#jk-post .section:last-child { border-bottom: none; }
+#jk-post h2 { font-size: 22px; font-weight: 700; color: #0f1111; margin: 0 0 20px 0; padding-bottom: 10px; border-bottom: 2px solid #C4A484; display: inline-block; }
+#jk-post h3 { font-size: 17px; font-weight: 700; color: #0f1111; margin: 28px 0 10px; }
+#jk-post h4 { font-size: 14px; font-weight: 700; color: #0f1111; margin: 16px 0 6px; }
+#jk-post p  { color: #3d3d3d; margin-bottom: 14px; }
+#jk-post ul, #jk-post ol { margin: 0 0 14px 24px; color: #3d3d3d; }
+#jk-post li { margin-bottom: 6px; }
+#jk-post .toc { background: #fafafa; border: 1px solid #e5e5e5; border-left: 3px solid #C4A484; border-radius: 4px; padding: 20px 24px; margin: 28px 0; }
+#jk-post .toc h3 { margin: 0 0 12px 0; font-size: 14px; color: #0f1111; }
+#jk-post .toc ol { margin: 0; padding-left: 20px; }
+#jk-post .toc li { font-size: 14px; margin-bottom: 4px; }
+#jk-post .toc a { color: #0066c0; text-decoration: none; }
+#jk-post .toc a:hover { text-decoration: underline; }
+#jk-post .callout { border-left: 3px solid #C4A484; background: #fffbf5; border-radius: 0 4px 4px 0; padding: 16px 20px; margin: 20px 0; }
+#jk-post .callout.amber { border-color: #d97706; background: #fffbeb; }
+#jk-post .callout.green { border-color: #1d8102; background: #f4fbf4; }
+#jk-post .callout.blue  { border-color: #0055cc; background: #eff6ff; }
+#jk-post .callout.red   { border-color: #cc0c39; background: #fff5f5; }
+#jk-post .callout strong { font-size: 14px; display: block; margin-bottom: 6px; color: #0f1111; }
+#jk-post .callout p { margin: 0; font-size: 14px; color: #3d3d3d; }
+#jk-post .flow { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+#jk-post .flow-step { display: flex; gap: 16px; align-items: flex-start; padding: 14px 0; }
+#jk-post .flow-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: #C4A484; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+#jk-post .flow-content h4 { font-size: 14px; font-weight: 700; margin: 8px 0 4px; }
+#jk-post .flow-content p  { font-size: 14px; color: #3d3d3d; margin: 0; }
+#jk-post .code-block { background: #1e293b; border-radius: 4px; overflow: hidden; margin: 16px 0; border: 1px solid #2d3748; }
+#jk-post .code-header { background: #0f172a; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; }
+#jk-post .code-lang { font-size: 11px; font-weight: 700; color: #60a5fa; text-transform: uppercase; letter-spacing: 1px; }
+#jk-post .code-dots { display: flex; gap: 5px; }
+#jk-post .code-dot  { width: 9px; height: 9px; border-radius: 50%; }
+#jk-post .code-dot:nth-child(1) { background: #ef4444; }
+#jk-post .code-dot:nth-child(2) { background: #f59e0b; }
+#jk-post .code-dot:nth-child(3) { background: #10b981; }
+#jk-post pre { padding: 18px 20px; overflow-x: auto; font-family: 'Courier New', Consolas, monospace; font-size: 13px; line-height: 1.65; color: #e2e8f0; white-space: pre; margin: 0; }
+#jk-post :not(pre) > code { background: #f5f5f5; color: #0f1111; padding: 2px 6px; border-radius: 3px; font-family: 'Courier New', Consolas, monospace; font-size: 13px; border: 1px solid #e5e5e5; }
+#jk-post pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; border-radius: 0; }
+#jk-post .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+#jk-post .tag { display: flex; align-items: center; gap: 6px; background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 6px 12px; font-size: 13px; color: #3d3d3d; }
+#jk-post .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
+#jk-post .card { border: 1px solid #e5e5e5; border-radius: 4px; padding: 18px; background: #fafafa; }
+#jk-post .card h4 { margin-top: 0; }
+#jk-post .card p  { font-size: 13px; margin-bottom: 0; }
+#jk-post .challenge-card { border: 1px solid #e5e5e5; border-radius: 4px; margin: 16px 0; overflow: hidden; }
+#jk-post .challenge-header { background: #fafafa; border-bottom: 1px solid #e5e5e5; padding: 12px 16px; display: flex; align-items: center; gap: 10px; }
+#jk-post .challenge-header .num { background: #cc0c39; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; min-width: 24px; }
+#jk-post .challenge-header strong { color: #0f1111; font-size: 14px; }
+#jk-post .challenge-body { padding: 14px 16px; }
+#jk-post .challenge-body p { font-size: 14px; margin-bottom: 8px; }
+#jk-post .fix-label { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1d8102; margin-bottom: 6px; display: block; }
+#jk-post figure.screenshot { margin: 24px 0; border-radius: 4px; overflow: hidden; border: 1px solid #e5e5e5; }
+#jk-post figure.screenshot img { width: 100%; display: block; }
+#jk-post figure.screenshot figcaption { background: #fafafa; border-top: 1px solid #e5e5e5; padding: 8px 14px; font-size: 13px; color: #6c757d; font-style: italic; }
+#jk-post table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+#jk-post .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0; }
+#jk-post .table-scroll table { margin: 0; }
+#jk-post th { background: #fafafa; text-align: left; padding: 10px 14px; font-size: 13px; font-weight: 700; border-bottom: 2px solid #e5e5e5; color: #0f1111; }
+#jk-post td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #e5e5e5; color: #3d3d3d; }
+#jk-post tr:last-child td { border-bottom: none; }
+#jk-post tr:nth-child(even) td { background: #fafafa; }
+#jk-post .post-footer { background: #fafafa; border-top: 2px solid #C4A484; border-radius: 0 0 4px 4px; padding: 24px; text-align: center; font-size: 13px; color: #6c757d; margin-top: 36px; }
+#jk-post .post-footer p { color: #6c757d; margin-bottom: 0; }
+#jk-post .post-footer p + p { margin-top: 6px; }
+#jk-post .section-divider, #jk-post .separator { border: none; border-top: 2px solid #e5e5e5; margin: 32px 0; }
+#jk-post .stat-row { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+#jk-post .stat-box { background: #fafafa; border: 1px solid #e5e5e5; border-radius: 4px; padding: 14px 18px; text-align: center; min-width: 120px; flex: 1; }
+#jk-post .stat-val { font-size: 1.6em; font-weight: 700; color: #C4A484; display: block; line-height: 1; }
+#jk-post .stat-lbl { font-size: 0.78em; color: #6c757d; margin-top: 4px; display: block; }
+@media (max-width: 640px) {
+  #jk-post .grid-2 { grid-template-columns: 1fr; }
+  #jk-post .post-title { font-size: 22px; }
+}
+</style>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     POST BODY — Replace everything between these markers with post content.
+     Structure:
+       <div class="container">
+         <div class="section" id="challenge">   ← Business Challenge
+         <div class="section" id="architecture"> ← Architecture
+         <div class="section" id="why-it-matters"> ← Why This Works
+         <div class="section" id="key-decisions"> ← Key Decisions
+         <div class="section" id="closing">     ← Closing Thought
+           (ends with .callout "Next in this series")
+         <div class="section" id="reference">   ← Official AWS Reference
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+    <p>
+      Somebody adds a lifecycle rule, the storage line falls, and nobody checks the request line or the
+      next month's floor. A transition is not a move; it is a priced operation with a per-object request charge,
+      a minimum duration attached to the destination, and in some classes a minimum billable size larger than
+      the object itself. All three are in the documentation, and the arithmetic is the whole post.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>Three charges, one rule</strong></div>
+      <div class="challenge-body">
+        <p>
+          <strong>The request.</strong> AWS states it while recommending against the obvious mistake:
+          <em>&ldquo;We don't recommend transitioning objects less than 128 KB because you are charged a
+          transition request for each object. This means, for smaller objects, the transition costs can outweigh
+          the storage savings.&rdquo;</em> Per object, not per rule, not per gigabyte.
+        </p>
+        <p>
+          <strong>The minimum duration.</strong> This is the one that outlives the object:
+          <em>&ldquo;Certain storage classes have a minimum object storage duration. If you transition objects
+          out of these storage classes before the minimum duration, you are charged for the remainder of that
+          duration.&rdquo;</em> With the Standard-IA case spelled out:
+          <em>&ldquo;Objects that are deleted, overwritten, or transitioned to a different storage class before
+          30 days will incur the normal storage usage charge plus a pro-rated charge for the remainder of the
+          30-day minimum.&rdquo;</em> Note <em>overwritten</em> in that list &mdash; a workload that rewrites
+          objects in place pays the remainder every time.
+        </p>
+        <p>
+          <strong>The minimum billable size.</strong>
+          <em>&ldquo;The S3 Standard-IA and S3 One Zone-IA storage classes are suitable for objects larger than
+          128 KB that you plan to store for at least 30 days. If an object is less than 128 KB, Amazon S3
+          charges you for 128 KB.&rdquo;</em> A 10 KB object in Standard-IA is billed as 128 KB, for at least 30
+          days, after paying a request to get there.
+        </p>
+        <p>
+          Interpretation rather than quotation, and the thing I would take to a cost review: for small,
+          short-lived objects all three charges point the same way, and the colder class can cost more than
+          leaving the data in S3 Standard. The documentation's own framing of the archive classes says as much
+          &mdash;
+          <em>&ldquo;These storage classes require minimum storage durations and retrieval fees making them most
+          effective for rarely accessed data.&rdquo;</em>
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>Since September 2024, small objects do not transition at all</strong></div>
+      <div class="challenge-body">
+        <p>
+          The default changed, and it changed in your favour:
+          <em>&ldquo;Amazon S3 applies a default behavior to S3 Lifecycle configurations that prevents objects
+          smaller than 128 KB from being transitioned to any storage class.&rdquo;</em> dated precisely &mdash;
+          <em>&ldquo;Starting September 2024, the default behavior prevents objects smaller than 128 KB from
+          being transitioned to any storage class.&rdquo;</em>
+        </p>
+        <p>
+          Which means a rule written before that date and a rule written after it can behave differently against
+          the same bucket, and the difference is invisible in the rule. If you inherited a lifecycle
+          configuration and the small objects are not moving, this is the first thing to check rather than a
+          bug.
+        </p>
+        <p>
+          Two deliberate overrides exist, and they are different instruments. Per rule:
+          <em>&ldquo;To allow smaller objects to transition, you can add an object size filter to your Lifecycle
+          transition rules that specifies a custom minimum size ( ObjectSizeGreaterThan ) or maximum size (
+          ObjectSizeLessThan ).&rdquo;</em> Per bucket configuration:
+          <em>&ldquo;To do this, use the optional x-amz-transition-default-minimum-object-size header in a
+          PutBucketLifecycleConfiguration request.&rdquo;</em>
+        </p>
+        <p>
+          Reach for either only with the request-per-object charge in front of you. The default exists because
+          the arithmetic usually loses.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>Minimum durations compose, and the second hop has to wait</strong></div>
+      <div class="challenge-body">
+        <p>
+          A two-stage rule cannot skip the first stage's minimum:
+          <em>&ldquo;You can't create a single Lifecycle rule that transitions objects from one storage class to
+          another before the minimum storage duration period has passed.&rdquo;</em> AWS does the arithmetic:
+          <em>&ldquo;For example, S3 Glacier Instant Retrieval has a minimum storage duration of 90 days. You
+          can't specify a lifecycle rule that transitions objects to S3 Glacier Instant Retrieval after 4 days,
+          and then transitions objects to S3 Glacier Deep Archive after 20 days. In this case the S3 Glacier Deep
+          Archive transition must occur after at least 94 days.&rdquo;</em>
+        </p>
+        <p>
+          Four plus ninety. The second transition's day count is measured from object creation, so the minimum
+          of the first destination is added to the day you entered it &mdash; which is why the answer is 94
+          rather than 90.
+        </p>
+        <p>
+          And the escape hatch is not free:
+          <em>&ldquo;You can specify two rules to accomplish this, but you pay the minimum duration storage
+          charges.&rdquo;</em> So S3 will let you express the faster path across two rules, and bill you for the
+          duration you skipped. The constraint on a single rule is a guard rail, not a difference in cost.
+        </p>
+        <p>
+          The published minimums are the inputs to that arithmetic: 30 days for S3 Standard-IA and S3 One
+          Zone-IA, 90 days for S3 Glacier Instant Retrieval and S3 Glacier Flexible Retrieval, and 180 days for
+          S3 Glacier Deep Archive. A Standard &rarr; Standard-IA &rarr; Glacier Flexible Retrieval &rarr; Deep
+          Archive chain therefore has a floor of 30, then 90, then 90 again before the last hop can be free of
+          remainders &mdash; and that is the sum to check a rule against, not the retention policy it was
+          written from.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">4</span><strong>A tag-based rule is evaluated twice, with a gap you cannot time</strong></div>
+      <div class="challenge-body">
+        <p>
+          This is the operational surprise rather than the cost one, and it matters to anyone using tags as a
+          control:
+          <em>&ldquo;S3 Lifecycle evaluates objects against tag-based filters daily. When an object matches a
+          tag-based transition rule, Amazon S3 queues the action for asynchronous processing. At execution time,
+          Amazon S3 re-evaluates the object's current tags.&rdquo;</em> Two evaluations, one queue between them.
+        </p>
+        <p>
+          If the tag is gone by the second evaluation the transition does not proceed &mdash; but the timing is
+          explicitly not yours to control:
+          <em>&ldquo;Because the time between evaluation and execution is not deterministic, removing a tag does
+          not guarantee an immediate cancellation&rdquo;</em>. The action may run before the removal is
+          observed, or the removal may land first.
+        </p>
+        <p>
+          The guidance that follows is counterintuitive enough to be worth memorising, because the instinct is
+          the opposite:
+          <em>&ldquo;If you need to prevent a transition before it executes, remove the tag rather than
+          disabling the rule (rule policy updates can take up to 15 minutes to propagate).&rdquo;</em> Disabling
+          the rule is the slower lever.
+        </p>
+        <p>
+          One more eligibility condition sits nearby and is easy to miss in a replicated bucket:
+          <em>&ldquo;For versioning enabled or versioning suspended buckets, you can't transition objects with a
+          Pending or Failed replication status.&rdquo;</em>
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+    <img src="/blog/assets/diagrams/arch-160-s3-lifecycle-minimum-durations.svg" alt="Diagram: the three charges a single Amazon S3 Lifecycle transition rule can incur, the published minimum storage durations and how they compose across a multi-hop rule, the 128 KB default that blocks small transitions, and the non-deterministic gap in a tag-based rule. On charges, a transition costs a request per object, because AWS says it does not recommend transitioning objects less than 128 KB since you are charged a transition request for each object and for smaller objects the transition costs can outweigh the storage savings. It also commits you to a minimum duration, because certain storage classes have a minimum object storage duration and if you transition objects out of these storage classes before the minimum duration, you are charged for the remainder of that duration. And in some classes it rounds the object up, because the S3 Standard-IA and S3 One Zone-IA storage classes are suitable for objects larger than 128 KB that you plan to store for at least 30 days, and if an object is less than 128 KB, Amazon S3 charges you for 128 KB. The early-departure rule names three triggers, not one: objects that are deleted, overwritten, or transitioned to a different storage class before 30 days will incur the normal storage usage charge plus a pro-rated charge for the remainder of the 30-day minimum, so a workload that overwrites objects in place pays the remainder each time. The published minimum storage durations are none for S3 Standard, 30 days for S3 Standard-IA and S3 One Zone-IA, 90 days for S3 Glacier Instant Retrieval and S3 Glacier Flexible Retrieval, and 180 days for S3 Glacier Deep Archive. Those minimums compose across hops: you can't create a single Lifecycle rule that transitions objects from one storage class to another before the minimum storage duration period has passed, and AWS's worked example is that because S3 Glacier Instant Retrieval has a minimum storage duration of 90 days, a rule transitioning to it after 4 days cannot then transition to S3 Glacier Deep Archive after 20 days - in that case the Deep Archive transition must occur after at least 94 days. Splitting the chain is allowed but is not a saving, since you can specify two rules to accomplish this but you pay the minimum duration storage charges. On small objects, Amazon S3 applies a default behavior to S3 Lifecycle configurations that prevents objects smaller than 128 KB from being transitioned to any storage class, and that default started in September 2024, which means a configuration written before that date and one written after can behave differently against the same bucket. Two deliberate overrides exist: a per-rule object size filter specifying a custom minimum size with ObjectSizeGreaterThan or maximum size with ObjectSizeLessThan, and the optional x-amz-transition-default-minimum-object-size header in a PutBucketLifecycleConfiguration request, which changes the configuration default. On tag-based rules, S3 Lifecycle evaluates objects against tag-based filters daily, queues the action for asynchronous processing when an object matches, and re-evaluates the object's current tags at execution time; because the time between evaluation and execution is not deterministic, removing a tag does not guarantee an immediate cancellation, and if you need to prevent a transition before it executes you should remove the tag rather than disabling the rule, since rule policy updates can take up to 15 minutes to propagate. A further eligibility condition is that for versioning enabled or versioning suspended buckets, you can't transition objects with a Pending or Failed replication status. The decision rule offered is that a transition is worth making when the object is large enough that the per-gigabyte difference dominates the request charge and long-lived enough that you were going to keep it past the destination's minimum anyway; objects failing either test are the cases where a colder class costs more. No price appears in this post - every figure is a duration, a size threshold or a charge structure from the documentation, while the per-gigabyte and per-request rates live on the pricing page. The worst case named is a transition rule paired with an expiration rule that fires inside the destination's minimum duration, which is strictly worse than doing nothing.">
+
+    <p>
+      Put the three charges beside the minimums and a decision rule falls out that needs no pricing page: a
+      transition is worth making when the object is large enough that the per-GB difference dominates the
+      request charge, and long-lived enough that you were going to keep it past the destination's minimum
+      anyway. Objects that fail either test are the ones where a colder class costs more, and the 128 KB default
+      exists precisely to stop the first failure happening by accident.
+    </p>
+    <p>
+      The deletion case is the one most often left out of a model. A minimum storage duration is not a discount
+      condition; it is a liability that attaches on arrival. An object deleted on day 3 of Standard-IA still
+      incurs
+      <em>&ldquo;a pro-rated charge for the remainder of the 30-day minimum&rdquo;</em>, which for a pipeline
+      that writes, transitions and expires data on a short cycle means the lifecycle rule has added cost and
+      removed nothing.
+    </p>
+    <p>
+      One class exists mainly as a warning, and it belongs in any storage-class discussion for completeness:
+      <em>&ldquo;The Reduced Redundancy Storage (RRS) class is designed for noncritical, reproducible data that
+      can be stored with less redundancy than the S3 Standard storage class.&rdquo;</em> followed immediately by
+      <em>&ldquo;We recommend not using this storage class. The S3 Standard storage class is more
+      cost-effective.&rdquo;</em> A cheaper-sounding class that AWS tells you costs more is a useful reminder
+      that class names are not a cost ordering.
+    </p>
+    <p>
+      One alternative belongs beside all of this, because for a large class of buckets it removes the decision
+      rather than optimising it:
+      <em>&ldquo;S3 Intelligent-Tiering ( INTELLIGENT_TIERING ) is an Amazon S3 storage class that's designed to
+      optimize storage costs by automatically moving data to the most cost-effective access tier, without
+      performance impact or operational overhead.&rdquo;</em> Where access patterns are changing or unknown,
+      that is the documented answer, and it is a different trade from the one this post analyses &mdash; you are
+      not choosing day counts at all. Everything above applies to the case where you have decided the lifecycle
+      yourself.
+    </p>
+    <p>
+      This post makes no claim about any specific price. Every figure here is a duration, a size threshold or a
+      charge <em>structure</em> from the documentation; the per-GB and per-request rates live on the pricing
+      page and change, and the arithmetic that matters is yours to do against your own object size and lifetime
+      distribution. What the documentation settles is the shape of the bill, not its total.
+    </p>
+  </div>
+
+  <div class="section" id="why-it-matters">
+    <h2>Why This Architecture Holds Up</h2>
+    <h3>A minimum duration is how a cheaper per-GB rate is funded</h3>
+    <p>
+      Colder classes are cheaper per gigabyte-month because the storage behind them is optimised for data that
+      sits still. A customer who writes, transitions and deletes within days consumes the expensive part of that
+      arrangement and none of the cheap part. The minimum duration is the mechanism that keeps the per-GB rate
+      honest, and stating it as a charge on early departure rather than as a restriction is the clearer design:
+      you are never blocked, only billed.
+    </p>
+
+    <h3>Blocking small transitions by default is the right default for a per-request charge</h3>
+    <p>
+      The cost of transitioning a million tiny objects is dominated by a million requests, and the storage saved
+      on a million tiny objects is close to nothing. Before September 2024 that arithmetic was available to
+      anyone who did it and invisible to everyone who did not. Making the safe case the default and the override
+      explicit puts the cost where the decision is, and the two override mechanisms &mdash; per rule and per
+      configuration &mdash; let you be specific about which objects you meant.
+    </p>
+
+    <h3>Re-evaluating tags at execution is the only correct behaviour for an asynchronous queue</h3>
+    <p>
+      A lifecycle action decided a day in advance and executed later must either trust the old decision or check
+      again. Checking again is the only option that respects a tag change, and the non-determinism AWS warns
+      about is inherent to the queue rather than a defect in it. Saying so plainly &mdash; and naming tag removal
+      as the faster lever than a rule change &mdash; is more useful than a promise about timing that could not
+      be kept.
+    </p>
+  </div>
+
+  <div class="section" id="key-decisions">
+    <h2>Key Architecture Decisions</h2>
+    <h3>What each destination costs you on arrival</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Storage class</th><th>Minimum storage duration</th><th>Minimum billable object size</th><th>Transition request</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>S3 Standard</td>
+            <td>None</td>
+            <td>None</td>
+            <td>n/a &mdash; the usual origin</td>
+          </tr>
+          <tr>
+            <td>S3 Standard-IA</td>
+            <td>30 days</td>
+            <td>128 KB, charged as 128 KB if smaller</td>
+            <td>Per object</td>
+          </tr>
+          <tr>
+            <td>S3 One Zone-IA</td>
+            <td>30 days</td>
+            <td>128 KB, charged as 128 KB if smaller</td>
+            <td>Per object</td>
+          </tr>
+          <tr>
+            <td>S3 Glacier Instant Retrieval</td>
+            <td>90 days</td>
+            <td>128 KB</td>
+            <td>Per object, plus per-GB retrieval fees later</td>
+          </tr>
+          <tr>
+            <td>S3 Glacier Flexible Retrieval</td>
+            <td>90 days</td>
+            <td>Not applicable per the comparison table</td>
+            <td>Per object, plus retrieval and a restore step</td>
+          </tr>
+          <tr>
+            <td>S3 Glacier Deep Archive</td>
+            <td>180 days</td>
+            <td>Not applicable per the comparison table</td>
+            <td>Per object, plus retrieval and a restore step</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Decisions this leads to</h3>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Decision</th><th>Take</th><th>Why</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Writing a transition rule</td>
+            <td>Check the object size distribution before the retention policy</td>
+            <td>A per-object request charge plus a minimum billable size can exceed the storage saved</td>
+          </tr>
+          <tr>
+            <td>Small objects not transitioning</td>
+            <td>Check the 128 KB default before assuming a bug</td>
+            <td>Since September 2024 the default prevents transitions below 128 KB to any class</td>
+          </tr>
+          <tr>
+            <td>Needing small objects to move anyway</td>
+            <td>Pick the instrument deliberately: per-rule filter or per-configuration header</td>
+            <td><code>ObjectSizeGreaterThan</code> scopes one rule; the header changes the configuration default</td>
+          </tr>
+          <tr>
+            <td>Chaining transitions</td>
+            <td>Add the first destination's minimum to the day you enter it</td>
+            <td>Glacier Instant Retrieval at day 4 makes the Deep Archive hop day 94, not day 90</td>
+          </tr>
+          <tr>
+            <td>Splitting a chain into two rules to go faster</td>
+            <td>Know you are buying speed, not saving money</td>
+            <td>Two rules are allowed and you still pay the minimum duration charges</td>
+          </tr>
+          <tr>
+            <td>A pipeline that expires data within a month</td>
+            <td>Leave it in S3 Standard</td>
+            <td>Deleting before 30 days still owes the pro-rated remainder of the minimum</td>
+          </tr>
+          <tr>
+            <td>A workload that overwrites objects in place</td>
+            <td>Treat an overwrite as an early departure</td>
+            <td>Overwritten is in the same sentence as deleted and transitioned</td>
+          </tr>
+          <tr>
+            <td>Stopping a tag-triggered transition</td>
+            <td>Remove the tag, not the rule</td>
+            <td>Rule policy updates can take up to 15 minutes to propagate</td>
+          </tr>
+          <tr>
+            <td>Lifecycle on a replicated bucket</td>
+            <td>Check replication status before expecting transitions</td>
+            <td>Objects with a Pending or Failed replication status will not transition</td>
+          </tr>
+          <tr>
+            <td>Reaching for Reduced Redundancy Storage</td>
+            <td>Don't</td>
+            <td>AWS recommends against it and says S3 Standard is more cost-effective</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>The checks worth running</h3>
+    <ul>
+      <li>
+        The object count and size histogram per prefix a transition rule covers &mdash; the request charge
+        scales with the count, and the saving with the bytes.
+      </li>
+      <li>
+        Whether any rule's day counts clear the destination's minimum, and whether chained hops add the previous
+        minimum.
+      </li>
+      <li>
+        Expiration rules that fire inside a destination's minimum duration, which pay the remainder for nothing.
+      </li>
+      <li>
+        Whether a lifecycle configuration predates September 2024, and whether anyone has since set the
+        minimum-object-size header on it.
+      </li>
+      <li>
+        Any runbook step that says "disable the lifecycle rule" as an emergency stop for a tag-based rule.
+      </li>
+      <li>
+        Objects in a replicated bucket sitting in Pending or Failed replication status, if transitions appear
+        stalled.
+      </li>
+    </ul>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+    <p>
+      Every number in this post is a structural one &mdash; a duration, a size threshold, a per-object charge
+      &mdash; and none of them is a price. That is what makes the arithmetic durable: rates move, and the shape
+      of the bill does not. A transition costs a request now, commits you to a duration you may not use, and
+      may round the object up to a size it is not.
+    </p>
+    <p>
+      The failure mode is not that any one of those is hidden. It is that a lifecycle rule is one line of
+      configuration expressing a decision with three cost terms, and the line itself shows only the intent.
+    </p>
+    <p>
+      The one I would act on is the expiration side. A transition rule paired with an expiration rule that fires
+      inside the destination's minimum is the specific case where the optimisation is strictly worse than doing
+      nothing, and it is common because the two rules are usually written by different people at different
+      times.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Observability &mdash; CloudWatch Logs retention and the data you cannot get back: what happens to log events when you shorten a retention period, which retention values are actually selectable, and why a log group's storage charge and its ingestion charge behave differently.</p>
+    </div>
+
+    <!-- REQUIRED: "Next in this series" callout — always last item in closing section -->
+  </div>
+
+  <!-- REQUIRED: section heading must be "Official AWS Reference", not "Reference" -->
+  <div class="section" id="reference">
+    <h2>Official AWS Reference</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-transition-general-considerations.html" target="_blank" rel="noopener">Transitioning objects using Amazon S3 Lifecycle &#8212; the 128 KB default transition behaviour and its September 2024 start, the recommendation against transitioning small objects and the per-object request charge, the <code>ObjectSizeGreaterThan</code> and <code>ObjectSizeLessThan</code> filters, the <code>x-amz-transition-default-minimum-object-size</code> header, the charge for transitioning out before a minimum storage duration, the single-rule constraint with the 90/94-day worked example, the two-rule alternative that still pays the minimums, the daily tag-filter evaluation with re-evaluation at execution and its non-determinism, the guidance to remove a tag rather than disable a rule, and the replication-status constraint</a></li>
+      <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html" target="_blank" rel="noopener">Understanding and managing Amazon S3 storage classes &#8212; the 30-day minimum and 128 KB minimum billable size for S3 Standard-IA and S3 One Zone-IA, that deleted, overwritten or transitioned objects before 30 days incur the pro-rated remainder, the 90-day and 180-day minimums in the storage class comparison, that the archive classes require minimum storage durations and retrieval fees, and the recommendation against Reduced Redundancy Storage</a></li>
+      <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lifecycle-mgmt.html" target="_blank" rel="noopener">Managing the lifecycle of objects &#8212; further reading on lifecycle configuration structure; no claim in this post rests on it</a></li>
+    </ul>
+  </div>
+
+</div>
+</div>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     END POST BODY
+     ═══════════════════════════════════════════════════════════════════════ -->
+
+    </div>
+    <div class="post-tags">
+      <span class="post-tags-label">Topics:</span>
+      <span class="tag-badge">AWS</span> <span class="tag-badge">Architecture</span> <span class="tag-badge">AWS Architecture Series</span>
+    </div>
+    <!-- post-nav: include prev and/or next links as applicable -->
+    <nav class="post-nav"><a href="/blog/gcp-architecture-instance-scheduling-suspend-and-resume/" class="post-nav-link prev"><span class="post-nav-dir">← Previous</span><span class="post-nav-title">GCP Architecture Series #140 — Instance Scheduling, Suspend and Resume</span></a><a href="/blog/dataplatform-architecture-liquid-clustering-vs-partitioning/" class="post-nav-link next"><span class="post-nav-dir">Next →</span><span class="post-nav-title">Data Series #5 — Databricks says don't partition under 100 TB, and almost every table you own is under it</span></a></nav>
+  </article>
+  <div class="comments-section">
+  <h3>Comments</h3>
+  <div id="disqus_thread"></div>
+  <script>
+    var disqus_config = function () {
+      this.page.url = 'https://jayanthkatta.com/blog/aws-architecture-s3-lifecycle-minimum-durations/';
+      this.page.identifier = 'aws-architecture-s3-lifecycle-minimum-durations';
+    };
+    (function() {
+      var d = document, s = d.createElement('script');
+      s.src = 'https://jayanthkatta.disqus.com/embed.js';
+      s.setAttribute('data-timestamp', +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  </script>
+  <noscript>Please enable JavaScript to view comments.</noscript>
+</div>
+</main>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     WIDGETS + SCRIPTS — DO NOT MODIFY
+     ═══════════════════════════════════════════════════════════════════════ -->
+<button class="fb-btn" id="fb-btn" aria-label="Give feedback" title="Give feedback">&#9733;</button>
+<div class="fb-overlay" id="fb-overlay" data-page="">
+  <div class="fb-modal" id="fb-modal">
+    <div class="fb-title">How was your experience?</div>
+    <div class="fb-sub">Your feedback helps improve this site.</div>
+    <div class="fb-stars" id="fb-stars">
+      <button class="fb-star" data-v="1" aria-label="1 star">&#9733;</button>
+      <button class="fb-star" data-v="2" aria-label="2 stars">&#9733;</button>
+      <button class="fb-star" data-v="3" aria-label="3 stars">&#9733;</button>
+      <button class="fb-star" data-v="4" aria-label="4 stars">&#9733;</button>
+      <button class="fb-star" data-v="5" aria-label="5 stars">&#9733;</button>
+    </div>
+    <div class="fb-labels"><span>Poor</span><span>Excellent</span></div>
+    <textarea class="fb-textarea" id="fb-text" placeholder="Any thoughts? (optional)"></textarea>
+    <div class="fb-footer">
+      <button class="fb-skip" id="fb-skip">Skip</button>
+      <button class="fb-send" id="fb-send">Send feedback</button>
+    </div>
+  </div>
+</div>
+<script src="/blog/assets/feedback.js?v=5f3acc71" defer></script>
+
+<button class="ask-launcher" id="ask-launcher" aria-label="Ask about me" title="Ask about me">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+    <path d="M12 2l1.6 4.8L18.4 8.4l-4.8 1.6L12 14.8l-1.6-4.8L5.6 8.4l4.8-1.6L12 2z"/>
+    <path d="M19.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" opacity=".55"/>
+    <path d="M5 17.5l.6 1.9 1.9.6-1.9.6L5 22.5l-.6-1.9-1.9-.6 1.9-.6L5 17.5z" opacity=".35"/>
+  </svg>
+</button>
+<div class="ask-overlay" id="ask-overlay" role="dialog" aria-modal="true" aria-label="Ask about me">
+  <div class="ask-terminal">
+    <div class="ask-titlebar">
+      <span class="ask-dot ask-dot-red"></span>
+      <span class="ask-dot ask-dot-yellow"></span>
+      <span class="ask-dot ask-dot-green"></span>
+      <span class="ask-titlebar-label">ask-jay — about me</span>
+      <button class="ask-close" id="ask-close" aria-label="Close">✕</button>
+    </div>
+    <div class="ask-body">
+      <form id="ask-form">
+        <div class="ask-prompt-row">
+          <span class="ask-prompt-label">jay@me :~$</span>
+          <textarea class="ask-input" id="ask-input" rows="1" placeholder='ask "your question here"' autocomplete="off"></textarea>
+        </div>
+        <div class="ask-send-row">
+          <button class="ask-send-btn" id="ask-send" type="submit">Run ↵</button>
+        </div>
+      </form>
+    </div>
+    <div class="ask-output" id="ask-output"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/search';
+  var launcher=document.getElementById('ask-launcher'),overlay=document.getElementById('ask-overlay'),
+      closeBtn=document.getElementById('ask-close'),form=document.getElementById('ask-form'),
+      input=document.getElementById('ask-input'),sendBtn=document.getElementById('ask-send'),
+      output=document.getElementById('ask-output');
+  function openModal(){overlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){input.focus();},220);}
+  function closeModal(){overlay.classList.remove('open');document.body.style.overflow='';}
+  launcher.addEventListener('click',openModal);
+  closeBtn.addEventListener('click',closeModal);
+  overlay.addEventListener('click',function(e){if(e.target===overlay)closeModal();});
+  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeModal();});
+  input.addEventListener('input',function(){this.style.height='auto';this.style.height=this.scrollHeight+'px';});
+  input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();form.dispatchEvent(new Event('submit'));}});
+  form.addEventListener('submit',function(e){
+    e.preventDefault();var q=input.value.trim();if(!q)return;
+    sendBtn.disabled=true;output.className='ask-output visible';
+    output.innerHTML='<p class="ask-spinner">▌ thinking…</p>';
+    fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})})
+      .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+      .then(function(data){
+        var answer=esc(data.answer).replace(/`([^`]+)`/g,'<code>$1</code>');
+        var src='';
+        if(data.sources&&data.sources.length){
+          src='<div class="ask-sources-label">Sources</div><div class="ask-sources">'+
+            data.sources.map(function(s){return '<a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.title)+'</a>';}).join('')+'</div>';
+        }
+        output.innerHTML='<div class="ask-output-label">Answer</div><div class="ask-answer">'+answer+'</div>'+src;
+      })
+      .catch(function(){output.innerHTML='<p class="ask-error">Error — check your connection and try again.</p>';})
+      .finally(function(){sendBtn.disabled=false;});
+  });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<script>
+(function(){
+  var SUMMARY_API_URL = 'https://37arp5b92a.execute-api.us-east-1.amazonaws.com/summary';
+  var mount = document.querySelector('.quick-summary-mount');
+  if (!mount) return;
+  var slug = mount.getAttribute('data-slug');
+  if (!slug) return;
+  fetch(SUMMARY_API_URL + '?slug=' + encodeURIComponent(slug))
+    .then(function(r){
+      if (r.status === 404) { var e = new Error('no summary generated yet'); e.pending = true; throw e; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var rows = [
+        ['Overview', data.overview],
+        ['Key detail', data.key_detail],
+        ['Takeaway', data.takeaway]
+      ].filter(function(r){ return r[1]; });
+      if (!rows.length) throw new Error('summary record has no overview, key detail or takeaway');
+      var rowsHtml = rows.map(function(r){
+        return '<div class="qs-row"><span class="qs-row-label">'+esc(r[0])+'</span><p class="qs-row-text">'+esc(r[1])+'</p></div>';
+      }).join('');
+      var topicsHtml = (mount.getAttribute('data-topics')||'').split(',').filter(Boolean).map(function(t){
+        return '<span class="quick-summary-topic">'+esc(t)+'</span>';
+      }).join('');
+      mount.outerHTML =
+        '<details class="quick-summary" open>' +
+        '<summary><span class="quick-summary-icon" aria-hidden="true">&#10022;</span>' +
+        '<span class="quick-summary-heading"><strong>At a glance</strong><small>What this post covers</small></span>' +
+        '<span class="quick-summary-toggle" aria-hidden="true"></span></summary>' +
+        '<div class="quick-summary-content"><div class="qs-rows">'+rowsHtml+'</div>' +
+        '<div class="quick-summary-topics">'+topicsHtml+'</div></div>' +
+        '</details>';
+    })
+    .catch(function(err){
+      // Never swallow this. An empty catch here meant a 404 on a brand-new post,
+      // a dead endpoint and a CORS failure all rendered identically as "the
+      // section does not exist" -- with nothing in the console, on every page,
+      // indefinitely. It had to be found by eye and then diagnosed by querying
+      // the API by hand.
+      var pending = !!(err && err.pending);
+      var detail = (err && err.message) || 'unknown error';
+      var msg = '[at-a-glance] ' + (pending ? 'pending' : 'FAILED') +
+                ' for "' + slug + '": ' + detail;
+      if (pending) { console.warn(msg); } else { console.error(msg); }
+      mount.innerHTML =
+        '<div class="quick-summary-status" style="font-size:12px;color:var(--text-muted);' +
+        'padding:8px 0;border-top:0.5px solid var(--border)">' +
+        esc(pending
+              ? 'At a glance is still being generated for this post.'
+              : 'At a glance could not be loaded: ' + detail) +
+        '</div>';
+    });
+  function esc(str){return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+})();
+</script>
+<button class="back-top" id="back-top" aria-label="Back to top">↑</button>
+<footer class="footer">
+  <p>&copy; <span data-current-year>2026</span> Jayanth Katta &mdash; <a href="https://jayanthkatta.com/">jayanthkatta.com</a></p>
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="/blog/assets/blog.js?v=3de025b7"></script>
+<script>hljs.highlightAll();</script>
+</body>
+</html>
