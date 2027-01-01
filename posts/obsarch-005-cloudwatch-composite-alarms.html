@@ -1,0 +1,312 @@
+---
+title: "Observability Architecture Series #5 — A composite alarm does not silence its children, and its suppression window expires on a timer"
+date: '2026-12-31T18:00:00'
+slug: observability-architecture-cloudwatch-composite-alarms
+labels: ["Observability Architecture Series", "AWS"]
+verified: '2026-12-31'
+verified_claims:
+  - claim: "A composite alarm's rule expression can reference other alarms as children, including standard metric alarms and PromQL alarms. Composite alarms evaluate only the states of the alarms they reference. They don't evaluate metrics directly."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Create_Composite_Alarm.html
+  - claim: "Automatically, the alarms that you selected from the list of alarms are listed in the Conditions box. By default, the ALARM function has been designated to each of your alarms, and each of your alarms is joined by the logical operator OR."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Create_Composite_Alarm.html
+  - claim: "You can create a cycle of composite alarms, where one composite alarm and another composite alarm depend on each other. If you find yourself in this scenario, your composite alarms stop being evaluated, and you can't delete your composite alarms because they're dependent on each other. The easiest way to break the cycle of dependecy between your composite alarms is to change the function AlarmRule in one of your composite alarms to False."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Create_Composite_Alarm.html
+  - claim: "Actions will be suppressed if the suppressor alarm is in the ALARM state. ActionsSuppressor can be an AlarmName or an Amazon Resource Name (ARN) from an existing alarm."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_CompositeAlarm.html
+  - claim: "ActionsSuppressorWaitPeriod is the maximum time in seconds that the composite alarm waits for the suppressor alarm to go into the ALARM state. After this time, the composite alarm performs its actions. WaitPeriod is required only when ActionsSuppressor is specified."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_CompositeAlarm.html
+  - claim: "ActionsSuppressorExtensionPeriod is the maximum time in seconds that the composite alarm waits after suppressor alarm goes out of the ALARM state. After this time, the composite alarm performs its actions."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_CompositeAlarm.html
+  - claim: "ActionsSuppressedBy valid values are WaitPeriod, ExtensionPeriod and Alarm, and ActionsSuppressedReason captures the reason for action suppression with a maximum length of 1024."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_CompositeAlarm.html
+  - claim: "AlarmRule, the rule that this alarm uses to evaluate its alarm state, has a minimum length of 1 and a maximum length of 10240."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_CompositeAlarm.html
+  - claim: "AlarmActions, the actions to execute when this alarm transitions to the ALARM state from any other state, has a maximum number of 5 items."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_CompositeAlarm.html
+  - claim: "StateUpdatedTimestamp tracks the timestamp of any state update, even if StateValue doesn't change, while StateTransitionedTimestamp is the timestamp of the last change to the alarm's StateValue."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_CompositeAlarm.html
+  - claim: "Composite alarms can send Amazon SNS notifications when they change state, and can create investigations, Systems Manager OpsItems, or incidents when they go into ALARM state, but can't perform EC2 actions or Auto Scaling actions."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/AlarmThatSendsEmail.html
+  - claim: "Creating cross-account composite alarms is not supported."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/AlarmThatSendsEmail.html
+  - claim: "Using composite alarms can reduce alarm noise. You can create multiple metric alarms, and also create a composite alarm and set up alerts only for the composite alarm."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/AlarmThatSendsEmail.html
+problem: "Composite alarms are sold as noise reduction, and they are, but not by the mechanism most people assume. A composite does not suppress its children. It evaluates their states and adds a notification of its own, so wiring three paging alarms under one parent produces four pages rather than one. The documentation's own phrasing gives the real instruction in a subordinate clause: set up alerts only for the composite alarm. Removing the actions from the children is the step that reduces noise, and it is separate, manual, and easy to skip. Two further behaviours are worth knowing before you rely on one: the actions suppressor expires on a timer rather than holding, and a dependency cycle between composites leaves alarms that cannot be evaluated and cannot be deleted."
+builds: "A reading of CloudWatch's composite alarm documentation and API reference: what the rule expression evaluates and what it does not, where the noise reduction actually comes from, the two timers that bound the actions suppressor, the action types a composite cannot perform, and the deletion deadlock a dependency cycle creates."
+---
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+
+    <p>
+      Day 4 was about one alarm reaching a state the data did not obviously justify. This one is about the
+      usual remedy for too many of them, and what it actually does.
+    </p>
+
+    <p>
+      The pitch is accurate as far as it goes:
+      <em>&ldquo;Using composite alarms can reduce alarm noise.&rdquo;</em> What is easy to miss is the rest
+      of that sentence, which contains the entire mechanism.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>The parent adds a notification; it removes none</strong></div>
+      <div class="challenge-body">
+        <p>
+          A composite alarm is a reader of other alarms, nothing more:
+          <em>&ldquo;Composite alarms evaluate only the states of the alarms they reference. They don't
+          evaluate metrics directly.&rdquo;</em> It has its own <code>AlarmActions</code>, its own state,
+          and no authority over its children.
+        </p>
+        <p>
+          So create a composite over three alarms that already page, and the next incident pages you four
+          times. Nothing is suppressed. The children do not know they have a parent.
+        </p>
+        <p>
+          The instruction that fixes it is real but subordinate:
+          <em>&ldquo;You can create multiple metric alarms, and also create a composite alarm and set up
+          alerts only for the composite alarm.&rdquo;</em> <strong>Only for the composite</strong> — that
+          is the noise reduction, and it is a separate manual step of stripping the actions off every
+          child. The console does not prompt for it, and an alarm whose actions you removed looks
+          identical in a list to one that never had any.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>The suppressor is a timer, not a hold</strong></div>
+      <div class="challenge-body">
+        <p>
+          The actions suppressor is the feature people reach for to mute alarms during a deployment or a
+          maintenance window: <em>&ldquo;Actions will be suppressed if the suppressor alarm is in the ALARM
+          state.&rdquo;</em> Point the composite at a maintenance alarm, and while that alarm is firing the
+          composite stays quiet.
+        </p>
+        <p>
+          Except it is bounded at both ends, and both bounds end the same way.
+          <em>&ldquo;ActionsSuppressorWaitPeriod is the maximum time in seconds that the composite alarm
+          waits for the suppressor alarm to go into the ALARM state. After this time, the composite alarm
+          performs its actions.&rdquo;</em> And:
+          <em>&ldquo;ActionsSuppressorExtensionPeriod is the maximum time in seconds that the composite
+          alarm waits after suppressor alarm goes out of the ALARM state. After this time, the composite
+          alarm performs its actions.&rdquo;</em>
+        </p>
+        <p>
+          Both are maximums, and after each one the composite acts anyway. A maintenance window that runs
+          longer than the wait period does not stay suppressed — it pages, mid-maintenance, which is
+          precisely when nobody is going to treat the page as real. Both periods are mandatory when a
+          suppressor is set, so there is no way to ask for suppression without a deadline.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>Two composites can deadlock each other permanently</strong></div>
+      <div class="challenge-body">
+        <p>
+          Composites can reference composites, and the documentation is candid about where that goes:
+          <em>&ldquo;You can create a cycle of composite alarms, where one composite alarm and another
+          composite alarm depend on each other. If you find yourself in this scenario, your composite alarms
+          stop being evaluated, and you can't delete your composite alarms because they're dependent on each
+          other.&rdquo;</em>
+        </p>
+        <p>
+          Stop being evaluated <em>and</em> cannot be deleted. The alarms remain in the account, showing
+          whatever state they last held, monitoring nothing. There is no error at creation time — the cycle
+          is only closed by the second alarm, which is the one that looks innocuous.
+        </p>
+        <p>
+          The way out is documented and is worth knowing before you need it:
+          <em>&ldquo;The easiest way to break the cycle of dependecy between your composite alarms is to
+          change the function AlarmRule in one of your composite alarms to False.&rdquo;</em> Typo theirs;
+          the advice is sound. Edit the rule to <code>FALSE</code>, which breaks the reference, and the
+          alarms become deletable again.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <p>
+      The same three alarms and the same composite, before and after the step the documentation mentions
+      in passing.
+    </p>
+
+    <!-- obsarch05-composite -->
+    <img src="/blog/assets/diagrams/obsarch05-composite.svg" alt="Diagram: three child alarms under one composite alarm. On the left, as created, each child keeps its own paging action and the composite adds its own, producing four notifications. On the right, the children have no actions and only the composite pages, producing one notification." style="width:100%;max-width:1020px">
+    <!-- obsarch05-composite -->
+    <p class="obs-diagcap">Nothing differs between the two columns except whether the children still carry actions. The composite is identical in both.</p>
+
+    <h3>What the rule expression can say</h3>
+
+    <p>
+      The grammar is small: <code>ALARM()</code>, <code>OK()</code> and
+      <code>INSUFFICIENT_DATA()</code> over named alarms, combined with <code>AND</code>, <code>OR</code>,
+      <code>NOT</code> and parentheses. AWS's own example mixes states rather than just counting failures:
+    </p>
+
+    <pre><code>(ALARM("CPUUtilizationTooHigh") OR
+ ALARM("DiskReadOpsTooHigh")) AND
+ OK("NetworkOutTooHigh")</code></pre>
+
+    <p>
+      That <code>OK()</code> is the interesting part. A composite can require that something is
+      <em>healthy</em> before it fires — which is how you express "the database is slow and the network is
+      fine, so it is the database". The default the console gives you does none of that:
+      <em>&ldquo;By default, the ALARM function has been designated to each of your alarms, and each of
+      your alarms is joined by the logical operator OR.&rdquo;</em> An OR of ALARMs is the one expression
+      that reduces nothing.
+    </p>
+
+    <p>
+      Room to be more precise than that is not the constraint — <code>AlarmRule</code> allows up to
+      <strong>10,240 characters</strong>.
+    </p>
+
+    <h3>What a composite cannot do</h3>
+
+    <pre><code>SNS notification            yes
+Lambda action               yes
+Systems Manager OpsItem     yes
+Incident Manager incident   yes
+CloudWatch investigation    yes
+EC2 stop/terminate/reboot   no
+Auto Scaling action         no
+cross-account               no
+AlarmActions per state      max 5</code></pre>
+
+    <p>
+      <em>&ldquo;Composite alarms can send Amazon SNS notifications when they change state, and can create
+      investigations, Systems Manager OpsItems, or incidents when they go into ALARM state, but can't
+      perform EC2 actions or Auto Scaling actions.&rdquo;</em> If your remediation is an EC2 or Auto Scaling
+      action, it has to stay on a child — which means that child keeps an action, and your notification
+      count goes back up by one.
+    </p>
+
+    <h3>Two timestamps that are not the same</h3>
+
+    <p>
+      Worth knowing when you are reconstructing an incident:
+      <em>&ldquo;StateUpdatedTimestamp tracks the timestamp of any state update, even if StateValue doesn't
+      change&rdquo;</em>, while <code>StateTransitionedTimestamp</code> is
+      <em>&ldquo;the timestamp of the last change to the alarm's StateValue&rdquo;</em>. The first moves on
+      re-evaluation, the second only on a real transition. Reading the wrong one tells you an alarm changed
+      state when it merely got looked at.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why It Is Built This Way</h2>
+
+    <h3>A parent that silenced its children would be a worse default</h3>
+
+    <p>
+      It is tempting to want the composite to mute everything below it automatically. Consider what that
+      would break: a child alarm is frequently shared between several composites and also used on its own,
+      with an Auto Scaling policy attached that must keep firing. Automatic suppression would make adding a
+      composite a silent change to the behaviour of alarms somebody else owns. Leaving the children alone
+      is the conservative choice, and the cost is that the useful behaviour requires an explicit second
+      step nobody tells you to take.
+    </p>
+
+    <h3>The suppressor expires because an open-ended mute is how incidents get missed</h3>
+
+    <p>
+      A suppression with no deadline is a permanent mute waiting to happen — the maintenance alarm that
+      never cleared because the pipeline that clears it failed. Forcing both a wait period and an extension
+      period means suppression always ends. That is the right call, and it means the window is a promise
+      about <em>time</em>, not about the maintenance actually being over. Size it against the longest run
+      of the thing it covers, not the median.
+    </p>
+
+    <h3>The cycle is a consequence of composites referencing composites</h3>
+
+    <p>
+      Nesting is genuinely useful — per-service composites rolled into a per-region one. Cycle detection at
+      write time would require evaluating the whole graph on every update. AWS instead documents the
+      failure and the escape hatch. Knowing that <code>AlarmRule</code> can be set to <code>FALSE</code> to
+      break a reference turns an unrecoverable state into a two-minute fix.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+
+    <h3>Before you add a composite</h3>
+
+    <ul>
+      <li>
+        <strong>Decide what the children do, in the same change.</strong> Adding the parent without
+        stripping the children's actions increases your page count. If a child must keep an action because
+        it is an EC2 or Auto Scaling action, say so deliberately rather than discovering it later.
+      </li>
+      <li>
+        <strong>Write a rule that says something.</strong> The console's default, an <code>OR</code> of
+        every <code>ALARM()</code>, fires whenever any child fires — the same condition you already had.
+        Use <code>AND</code> and <code>OK()</code> to express the correlation that made you want a
+        composite.
+      </li>
+      <li>
+        <strong>Size the suppressor periods against the worst case.</strong> Both are maximums after which
+        the composite acts, so a window shorter than your longest deploy produces a page in the middle of
+        it.
+      </li>
+      <li>
+        <strong>Keep the nesting a tree.</strong> One direction only. If you ever see composites that have
+        stopped evaluating and refuse to delete, set one <code>AlarmRule</code> to <code>FALSE</code>.
+      </li>
+      <li>
+        <strong>Do not plan a cross-account rollup.</strong> It is not supported, and the design that
+        assumes it will fail at creation rather than at review.
+      </li>
+    </ul>
+
+    <h3>What this does not cover</h3>
+
+    <p>
+      <strong>Nothing here is measured.</strong> Every rule, limit and behaviour is quoted from CloudWatch's
+      current documentation and API reference, dated at the top of this page; no composite alarm was created
+      to confirm it. The four-notifications-against-one comparison in the diagram follows from the
+      documented behaviour rather than from an observed page count. <strong>Composite alarm pricing is out
+      of scope</strong>, and so is how a composite behaves when a child is in
+      <code>INSUFFICIENT_DATA</code> for an extended period — the rule expression can test for that state,
+      but the interaction with the suppressor timers is not something the documentation sets out.
+    </p>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+
+    <p>
+      A composite alarm is a reader, not a controller. It watches the states of other alarms and publishes
+      one more state of its own. Every noise reduction it delivers comes from what you removed from the
+      children, not from anything the parent does to them.
+    </p>
+
+    <p>
+      Which makes the useful question at review time very short: <strong>after this change, how many things
+      page?</strong> If the answer is not smaller than it was before, the composite has added a layer and
+      solved nothing.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Anomaly detection — what the band is actually computed from, how much history it needs before it means anything, and what happens to it after a deployment changes the shape of the metric.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official References</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Create_Composite_Alarm.html" target="_blank" rel="noopener">Create a composite alarm</a> &#8212; that composite alarms evaluate only the states of the alarms they reference and never metrics directly; the rule expression functions and the worked example mixing <code>ALARM()</code> with <code>OK()</code>; the console default of <code>ALARM()</code> joined by <code>OR</code>; and the dependency cycle that stops evaluation, blocks deletion, and is broken by setting <code>AlarmRule</code> to <code>False</code></li>
+      <li><a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_CompositeAlarm.html" target="_blank" rel="noopener">CompositeAlarm API reference</a> &#8212; that actions are suppressed while the suppressor alarm is in <code>ALARM</code>; the wait period and extension period, both maximums after which the composite performs its actions anyway; the <code>ActionsSuppressedBy</code> and <code>ActionsSuppressedReason</code> fields; the 10,240-character <code>AlarmRule</code> limit and the five-action maximum per state; and the difference between <code>StateUpdatedTimestamp</code> and <code>StateTransitionedTimestamp</code></li>
+      <li><a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/AlarmThatSendsEmail.html" target="_blank" rel="noopener">Using Amazon CloudWatch alarms</a> &#8212; that composites can notify, create investigations, OpsItems and incidents but cannot perform EC2 or Auto Scaling actions; that cross-account composite alarms are not supported; and the noise-reduction guidance to set up alerts only for the composite alarm</li>
+      <li><a href="/blog/observability-architecture-cloudwatch-alarm-evaluation/">Observability Architecture Series #4</a> &#8212; how each child reaches the state the composite is reading</li>
+    </ul>
+  </div>
+
+</div>
