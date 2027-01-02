@@ -1,0 +1,151 @@
+---
+title: "Data Series #7 — Partitioning a table switches off row-level concurrency, and nothing tells you"
+date: '2027-01-02T05:15:00'
+labels:
+- Databases & Ops
+- Data Series
+- Databricks
+- Delta Lake
+slug: dataplatform-architecture-isolation-and-write-conflicts
+verified: '2027-01-02'
+verified_claims:
+  - claim: "WriteSerializable is the default isolation level on Databricks."
+    source: https://docs.databricks.com/aws/en/optimizations/isolation/isolation-levels
+  - claim: "Serializable ensures that committed write operations and all reads are Serializable. Operations are allowed as long as there is a serial sequence that, when executed one at a time, generates the same outcome as seen in the table."
+    source: https://docs.databricks.com/aws/en/optimizations/isolation/isolation-levels
+  - claim: "WriteSerializable ensures that only write operations (not reads) are serializable. This is still stronger than Snapshot isolation."
+    source: https://docs.databricks.com/aws/en/optimizations/isolation/isolation-levels
+  - claim: "Appends that don't read the table never conflict under WriteSerializable but can conflict under Serializable."
+    source: https://docs.databricks.com/aws/en/optimizations/isolation/isolation-levels
+  - claim: "Change a table to Serializable if your workload can't accept this outcome. For example, if a DELETE must remove every matching row that exists when it commits, or if downstream processes reconstruct table contents from the commit order in the history."
+    source: https://docs.databricks.com/aws/en/optimizations/isolation/isolation-levels
+  - claim: "Serializable reduces throughput for concurrent writes."
+    source: https://docs.databricks.com/aws/en/optimizations/isolation/isolation-levels
+  - claim: "The isolation level is set with ALTER TABLE <table-name> SET TBLPROPERTIES ('delta.isolationLevel' = <level-name>), where the level name is either Serializable or WriteSerializable."
+    source: https://docs.databricks.com/aws/en/optimizations/isolation/isolation-levels
+  - claim: "Row-level concurrency reduces conflicts between concurrent write operations by detecting changes at the row level and automatically resolving conflicts that occur when concurrent writes update or delete different rows in the same data file."
+    source: https://docs.databricks.com/aws/en/optimizations/isolation/row-level-concurrency
+  - claim: "Row-level concurrency is automatically enabled on Databricks Runtime 14.3 LTS and above when the table has no partitions and deletion vectors are enabled."
+    source: https://docs.databricks.com/aws/en/optimizations/isolation/row-level-concurrency
+  - claim: "Partitioned tables don't allow row-level concurrency. Partitioned tables with deletion vectors enabled can still avoid conflicts between OPTIMIZE and write operations."
+    source: https://docs.databricks.com/aws/en/optimizations/isolation/row-level-concurrency
+  - claim: "Row-level conflict detection may increase execution time under heavy concurrent load, and is not applied for complex conditional clauses involving structs, arrays, maps, non-deterministic expressions or subqueries."
+    source: https://docs.databricks.com/aws/en/optimizations/isolation/row-level-concurrency
+  - claim: "On a partitioned table with deletion vectors enabled, MERGE can rewrite touched files instead of writing deletion vectors."
+    source: https://docs.databricks.com/aws/en/sql/language-manual/delta-merge-into
+---
+
+<div class="section">
+<h2>Business Challenge</h2>
+
+<p>Two jobs write to the same table. One loads the hourly feed, the other applies corrections. They have run beside each other for months. Last Tuesday one of them failed with a conflict, was retried by hand, and has been fine since.</p>
+
+<p>Nobody changed the jobs. What changed — months earlier, for reasons that had nothing to do with concurrency — was the table.</p>
+
+<p>Concurrent writes on Delta are governed by three settings, and <strong>teams usually choose all three for unrelated reasons</strong>: an isolation level nobody set, deletion vectors enabled for write performance, and a partitioning scheme inherited from the last platform. Those three decide whether two writers collide.</p>
+
+<p>The sharpest of them is the one with no error message attached: <strong>"Partitioned tables don't allow row-level concurrency."</strong></p>
+</div>
+
+<div class="section">
+<h2>Architecture</h2>
+
+<img src="/blog/assets/diagrams/dp007-write-conflicts.svg" alt="Diagram: three settings decide whether concurrent writers collide — the isolation level, where WriteSerializable is the default and Serializable reduces throughput for concurrent writes; deletion vectors, which row-level concurrency requires; and partitioning, where partitioned tables don't allow row-level concurrency at all. Row-level concurrency enables itself on Runtime 14.3 LTS and above when the table has no partitions and deletion vectors are enabled." style="width:100%;max-width:1040px">
+
+<p class="obs-diagcap">Three independent settings, one outcome. The third is the one that silently removes an option.</p>
+
+<h3>The isolation level you did not set</h3>
+
+<p><strong>WriteSerializable is the default.</strong> The documentation defines it as ensuring "that only write operations (not reads) are serializable. This is still stronger than Snapshot isolation."</p>
+
+<p>Serializable is the stronger setting: it "ensures that committed write operations and all reads are Serializable. Operations are allowed as long as there is a serial sequence that, when executed one at a time, generates the same outcome as seen in the table."</p>
+
+<p>The practical difference is one sentence: <strong>"Appends that don't read the table never conflict under WriteSerializable but can conflict under Serializable."</strong></p>
+
+<p>That is a deliberate trade, and the default favours throughput. A blind append — an ingest job that writes rows without reading what is already there — is waved through, even if a concurrent operation is reading the same files.</p>
+
+<p>Databricks is specific about when the default is wrong: "Change a table to Serializable if your workload can't accept this outcome. For example, if a <code>DELETE</code> must remove every matching row that exists when it commits, or if downstream processes reconstruct table contents from the commit order in the history."</p>
+
+<p>Those two examples are worth reading slowly. The first is a compliance deletion — the "remove every matching row" case, where a row arriving mid-operation and surviving is the whole failure. The second is anything replaying the commit log as a change feed. Both are common, and neither is obviously a concurrency problem until it is.</p>
+
+<p>The cost is stated plainly: <strong>"Serializable reduces throughput for concurrent writes."</strong> One statement changes it:</p>
+
+<pre><code class="language-sql">ALTER TABLE &lt;table-name&gt; SET TBLPROPERTIES ('delta.isolationLevel' = 'Serializable')</code></pre>
+
+<h3>Row-level concurrency, and what it needs</h3>
+
+<p>Row-level concurrency "reduces conflicts between concurrent write operations by detecting changes at the row level and automatically resolving conflicts that occur when concurrent writes update or delete different rows in the same data file."</p>
+
+<p>That is the mechanism that makes two correction jobs touching different customers survive each other. Without it, the unit of conflict is the <em>file</em> — and two writers touching different rows of the same file are, as far as the engine is concerned, touching the same thing.</p>
+
+<p>It turns itself on. Automatically enabled on Databricks Runtime 14.3 LTS and above, when the table has no partitions and deletion vectors are enabled. No property to set.</p>
+
+<p>And it turns itself off the same way. <strong>"Partitioned tables don't allow row-level concurrency."</strong> Not degraded, not slower — unavailable. The consolation is narrow and worth knowing: "Partitioned tables with deletion vectors enabled can still avoid conflicts between <code>OPTIMIZE</code> and write operations."</p>
+
+<h3>Where it does not apply even on an eligible table</h3>
+
+<p>Two limits stop this being a blanket guarantee. Row-level conflict detection "may increase execution time under heavy concurrent load" — the detection is not free. And it is not applied "for complex conditional clauses involving structs, arrays, maps, non-deterministic expressions or subqueries," which is a fair description of a lot of real <code>MERGE</code> predicates.</p>
+</div>
+
+<div class="section">
+<h2>Why This Matters</h2>
+
+<p>This is the third independent cost of partitioning this series has run into, and it is the least visible.</p>
+
+<p><a href="/blog/dataplatform-architecture-liquid-clustering-vs-partitioning/">The size guidance</a> already says not to partition below 100 TB. The <code>MERGE</code> reference adds that "on a partitioned table with deletion vectors enabled, <code>MERGE</code> can rewrite touched files instead of writing deletion vectors" — so partitioning can cost you the cheap write path too. And now: partitioning removes row-level concurrency outright.</p>
+
+<p>Three separate costs, from three separate pages, attaching to one decision that most teams made once, early, by habit. None of them produces an error. A partitioned table does not warn you that it is resolving conflicts at file granularity; it just conflicts more often, and the failures look like bad luck.</p>
+
+<p><strong>The wider point is about how this kind of capability is delivered.</strong> Row-level concurrency has no switch. It is a property that emerges when three conditions coincide — runtime version, no partitions, deletion vectors on — and it disappears just as quietly when one stops holding. That is good design in the common case, because nobody has to know it exists to benefit from it. It is poor diagnostics in the uncommon one, because nothing in a failed write says "this table is ineligible."</p>
+
+<p>For anyone coming from a traditional database, the mental adjustment is this: <strong>the granularity of conflict detection is not a property of the engine, it is a property of the table.</strong> Oracle does not ask whether you partitioned before deciding to lock rows rather than blocks. Here the physical layout decides the concurrency semantics, and the two decisions are made years apart by people optimising for different things.</p>
+
+<p>One honest limit on all of the above: none of it is measured here. This post is a reading of the documentation, and the interesting question it raises — how often two realistic concurrent merges actually conflict on a partitioned table versus an unpartitioned one — is a lab, not a citation. <a href="/blog/data-01-delta-merge-write-amplification/">The first two labs in this series</a> both stated explicitly that they ran every statement alone and measured no concurrency at all. That gap is still open.</p>
+</div>
+
+<div class="section">
+<h2>Design Decisions</h2>
+
+<div class="table-scroll">
+<table>
+<thead><tr><th>Decision</th><th>Choose this when</th><th>What it costs</th></tr></thead>
+<tbody>
+<tr><td><strong>Leave WriteSerializable</strong></td><td>The default, and right for most pipelines. Appends that read nothing never conflict</td><td>A <code>DELETE</code> may miss rows that arrive while it runs</td></tr>
+<tr><td><strong>Switch to Serializable</strong></td><td>A deletion must be complete as of its commit, or something downstream replays commit order</td><td>"Serializable reduces throughput for concurrent writes"</td></tr>
+<tr><td><strong>Unpartitioned, deletion vectors on, DBR 14.3 LTS+</strong></td><td>Any table with more than one writer</td><td>Nothing you were not already doing — this is where row-level concurrency applies</td></tr>
+<tr><td><strong>Partitioned</strong></td><td>Only where the size guidance genuinely calls for it</td><td>No row-level concurrency, and <code>MERGE</code> may rewrite files instead of writing deletion vectors</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>Three rules that follow</h3>
+
+<p><strong>Check eligibility before debugging a conflict.</strong> Three facts settle whether row-level concurrency was ever available: the runtime, whether the table is partitioned, and whether deletion vectors are on. If the table is partitioned, the conflict is not a tuning problem and no retry strategy fixes it.</p>
+
+<p><strong>Decide the isolation level deliberately for tables that delete.</strong> The default is a throughput choice made on your behalf. For a compliance deletion, "every matching row that exists when it commits" is the requirement, and WriteSerializable does not promise it.</p>
+
+<p><strong>Count concurrency among the costs of partitioning.</strong> The layout decision is normally argued on scan performance alone. It also sets your conflict granularity and can change which write path a <code>MERGE</code> takes — on three different documentation pages, none of which is the partitioning page.</p>
+</div>
+
+<div class="section">
+<h2>Closing Thought</h2>
+
+<p>The oldest question in database operations is what happens when two people change the same thing at once, and every engine answers it with a granularity: table, page, block, row. The answer has been getting finer for forty years, and finer has always meant more concurrency.</p>
+
+<p>What is new here is that <strong>the granularity is no longer fixed by the engine</strong>. It is an emergent property of how the table was laid out, which runtime is attached, and whether a storage feature is enabled — three choices made at different times, by different people, for reasons unrelated to each other.</p>
+
+<p>That is not worse than a fixed answer. It is more capable, and in the default configuration it is better. But it does mean the question "what is our conflict granularity?" now has to be asked per table rather than per platform — and that nobody will ask it until something fails on a Tuesday.</p>
+</div>
+
+<div class="section">
+<h2>Official Data Platform Reference</h2>
+
+<ul>
+<li><a href="https://docs.databricks.com/aws/en/optimizations/isolation/isolation-levels">Isolation levels (WriteSerializable and Serializable)</a> — the default, the definitions, when to change and what it costs</li>
+<li><a href="https://docs.databricks.com/aws/en/optimizations/isolation/row-level-concurrency">Row-level concurrency</a> — what it resolves, the three conditions that enable it, and the partitioned-table exclusion</li>
+<li><a href="https://docs.databricks.com/aws/en/optimizations/isolation">Isolation levels and write conflicts</a> — the conflict matrices, and <code>ConcurrentAppendException</code> as an example of a conflict exception</li>
+<li><a href="https://docs.databricks.com/aws/en/sql/language-manual/delta-merge-into">MERGE INTO</a> — when a partitioned table rewrites files instead of writing deletion vectors</li>
+</ul>
+
+<p>Earlier in this series: <a href="/blog/dataplatform-architecture-liquid-clustering-vs-partitioning/">#5, why the partitioning threshold is 100 TB</a>, and <a href="/blog/dataplatform-architecture-time-travel-and-vacuum/">#6, the seven-day recovery window</a>. Measured lab work on the write path, which ran every statement alone: <a href="/blog/data-01-delta-merge-write-amplification/">the MERGE that rewrote 4.9 million rows</a>.</p>
+</div>
