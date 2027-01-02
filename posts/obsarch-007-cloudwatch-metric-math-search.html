@@ -1,0 +1,319 @@
+---
+title: "Observability Architecture Series #7 — You cannot alarm on a SEARCH expression, and eight metric math functions carry a warning not to use them in alarms at all"
+date: '2027-01-02T18:00:00'
+slug: observability-architecture-cloudwatch-metric-math-search
+labels: ["Observability Architecture Series", "AWS"]
+verified: '2027-01-02'
+verified_claims:
+  - claim: "You can't create an alarm based on a SEARCH expression. This is because search expressions return multiple time series, and an alarm based on a math expression can watch only one time series."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/using-metric-math.html
+  - claim: "The SEARCH function enables you to add multiple related time series to a graph with one expression. The graph is dynamically updated to include new metrics that are added later and match the search criteria."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/using-metric-math.html
+  - claim: "We recommend that you do not use this function in CloudWatch alarms if you want the function to return a scalar. For example, AVG(m2). Whenever an alarm evaluates whether to change state, CloudWatch attempts to retrieve a higher number of data points than the number specified as Evaluation Periods. This function acts differently when extra data is requested."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/using-metric-math.html
+  - claim: "To use this function with alarms, especially alarms that have Auto Scaling actions, we recommend that you set the alarm to use M out of N datapoints, where M < N."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/using-metric-math.html
+  - claim: "When you use this function in an alarm, you can encounter an issue if your metrics are being published with a slight delay, and the most recent minute never has data. In this case, FILL replaces that missing data point with the requested value. That causes the latest data point for the metric to always be the FILL value, which can result in the alarm being stuck in either OK state or ALARM state."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/using-metric-math.html
+  - claim: "Setting alarms on expressions that use the RATE function on metrics with sparse data can behave unpredictably, because the range of data points fetched when evaluating the alarm can vary based on when the data points were last published."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/using-metric-math.html
+  - claim: "Each graph is limited to using a maximum of 500 metrics and expressions, so you can add a math expression only if the graph has 499 or fewer metrics. This applies even if not all the metrics are displayed on the graph."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/using-metric-math.html
+    derive: 500 - 1
+    expect: 499
+  - claim: "The final result of any math expression must be a single time series or an array of time series. Some functions produce a scalar number. You can use these functions within a larger function that ultimately produces a time series."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/using-metric-math.html
+  - claim: "Missing values in a time series are treated as 0. If the value of a data point causes a function to attempt to divide by zero, the data point is dropped."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/using-metric-math.html
+  - claim: "When comparison operators are used between two time series, and only one of the time series has a value for a particular time stamp, the function treats the missing value in the other time series as 0."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/using-metric-math.html
+  - claim: "Anomaly detection on metric math doesn't support expressions that contain the SEARCH function, expressions that contain the METRICS expression, expressions that contain more than 10 metrics or math expressions, expressions that use metrics with different periods, expressions that use periods longer than one hour as input, and expressions that use high-resolution metrics as input."
+    source: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/using-metric-math.html
+problem: "Metric math is how you turn raw metrics into the thing you actually care about — an error rate, a fleet total, a ratio. Two properties of it are documented and widely missed. The expression that keeps up with a changing fleet, SEARCH, is explicitly not alarmable, because an alarm can watch only one time series and a search returns many. And eight of the functions you would reach for to collapse many series into one carry an AWS recommendation not to use them in alarms, all for the same reason: the alarm evaluation range retrieves more datapoints than you configured, and these functions return something different when it does. What remains alarmable is an explicit list of metrics, which is precisely the thing that goes stale when the fleet changes."
+builds: "A reading of CloudWatch's metric math documentation: why SEARCH cannot back an alarm, which functions carry an explicit do-not-use-in-alarms recommendation and the evaluation-range behaviour behind it, how FILL can weld an alarm to one state, what missing values become inside an expression, and the limits on anomaly detection over metric math."
+---
+
+<div class="container">
+
+  <div class="section" id="challenge">
+    <h2>Business Challenge</h2>
+
+    <p>
+      Six days of this series have been about single metrics and the alarms over them. Metric math is the
+      obvious next move: stop alarming on <code>Errors</code> and start alarming on
+      <code>Errors/Invocations</code>, stop watching one instance and start watching the fleet.
+    </p>
+
+    <p>
+      Both of those are supported. The second one is not supported in the way you will first try to write
+      it, and the documentation says so in a sentence that is easy to read past.
+    </p>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">1</span><strong>The expression that keeps up with your fleet is the one you cannot alarm on</strong></div>
+      <div class="challenge-body">
+        <p>
+          <code>SEARCH</code> exists for exactly the problem of a changing estate:
+          <em>&ldquo;The SEARCH function enables you to add multiple related time series to a graph with
+          one expression. The graph is dynamically updated to include new metrics that are added later and
+          match the search criteria.&rdquo;</em> Add an instance, a queue, a function — the graph picks it
+          up with no edit.
+        </p>
+        <p>
+          And then:
+          <em>&ldquo;You can't create an alarm based on a SEARCH expression. This is because search
+          expressions return multiple time series, and an alarm based on a math expression can watch only
+          one time series.&rdquo;</em>
+        </p>
+        <p>
+          The reasoning is sound and the consequence is awkward. The self-maintaining construct is
+          dashboard-only. Anything you alarm on has to resolve to one series, which in practice means an
+          explicit list of metrics — and an explicit list is a snapshot of the fleet on the day someone
+          wrote it.
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">2</span><strong>Eight functions carry "do not use this in alarms"</strong></div>
+      <div class="challenge-body">
+        <p>
+          Collapsing many series into one is what <code>AVG</code>, <code>MAX</code>, <code>MIN</code>,
+          <code>SUM</code> and <code>STDDEV</code> are for. Each of their entries carries a version of the
+          same warning, and the explanation is identical every time:
+          <em>&ldquo;We recommend that you do not use this function in CloudWatch alarms if you want the
+          function to return a scalar. Whenever an alarm evaluates whether to change state, CloudWatch
+          attempts to retrieve a higher number of data points than the number specified as Evaluation
+          Periods. <strong>This function acts differently when extra data is requested.</strong>&rdquo;</em>
+        </p>
+        <p>
+          That is the evaluation range from
+          <a href="/blog/observability-architecture-cloudwatch-alarm-evaluation/">Day 4</a>, arriving as a
+          consequence. An alarm with three evaluation periods fetches five datapoints. <code>AVG(m1)</code>
+          over five datapoints is not <code>AVG(m1)</code> over three, so the scalar your expression
+          compares against changes depending on how many datapoints CloudWatch happened to fetch.
+        </p>
+        <p>
+          The same warning, without the scalar qualifier, appears on <code>DATAPOINT_COUNT</code>,
+          <code>REMOVE_EMPTY</code> and <code>RUNNING_SUM</code>. Eight functions in all, and the page gives
+          one mitigation: <em>&ldquo;To use this function with alarms, especially alarms that have Auto
+          Scaling actions, we recommend that you set the alarm to use M out of N datapoints, where M &lt;
+          N.&rdquo;</em>
+        </p>
+      </div>
+    </div>
+
+    <div class="challenge-card">
+      <div class="challenge-header"><span class="num">3</span><strong>FILL can weld an alarm to one state permanently</strong></div>
+      <div class="challenge-body">
+        <p>
+          <code>FILL</code> is the natural fix for a gappy metric, and it has a failure mode that is
+          specific, documented, and silent:
+          <em>&ldquo;When you use this function in an alarm, you can encounter an issue if your metrics are
+          being published with a slight delay, and the most recent minute never has data. In this case,
+          FILL replaces that missing data point with the requested value. That causes the latest data point
+          for the metric to always be the FILL value, which can result in the alarm being stuck in either
+          OK state or ALARM state.&rdquo;</em>
+        </p>
+        <p>
+          Publishing lag is normal. So an expression like <code>FILL(m1, 0)</code> on a slightly delayed
+          metric means the newest datapoint is <em>always</em> the fill value — and an alarm reading it is
+          pinned. Stuck in OK is the dangerous direction and the likelier one, since 0 is the value people
+          reach for.
+        </p>
+        <p>
+          <code>RATE</code> carries a related caution:
+          <em>&ldquo;Setting alarms on expressions that use the RATE function on metrics with sparse data
+          can behave unpredictably, because the range of data points fetched when evaluating the alarm can
+          vary based on when the data points were last published.&rdquo;</em> Same root cause, different
+          symptom.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="architecture">
+    <h2>Architecture</h2>
+
+    <p>
+      Where a search expression can and cannot go.
+    </p>
+
+    <!-- obsarch07-search -->
+    <img src="/blog/assets/diagrams/obsarch07-search.svg" alt="Diagram: a SEARCH expression returns one or more time series and updates itself as matching metrics appear. It is supported on a graph or dashboard and refused for an alarm, because an alarm can watch only one time series. Alarming instead requires an explicit metric list, which does not update itself when a new metric appears." style="width:100%;max-width:1020px">
+    <!-- obsarch07-search -->
+    <p class="obs-diagcap">The dynamic construct is the unalarmable one. The alarmable one is a list somebody has to remember to update.</p>
+
+    <h3>What missing data becomes inside an expression</h3>
+
+    <p>
+      Day 4 covered what a missing datapoint does to an alarm. Inside a math expression the rule is
+      different and much blunter:
+      <em>&ldquo;Missing values in a time series are treated as 0. If the value of a data point causes a
+      function to attempt to divide by zero, the data point is dropped.&rdquo;</em>
+    </p>
+
+    <p>
+      Both halves matter for the most common expression anyone writes. In
+      <code>errors/invocations</code>, a minute with no invocations makes the denominator 0 and the
+      datapoint disappears — so the error rate has a hole exactly where traffic stopped. And a minute with
+      no <code>errors</code> becomes a genuine 0 rather than a gap, which is usually right.
+    </p>
+
+    <p>
+      Comparisons behave the same way:
+      <em>&ldquo;When comparison operators are used between two time series, and only one of the time
+      series has a value for a particular time stamp, the function treats the missing value in the other
+      time series as 0.&rdquo;</em> A comparison against an absent series is a comparison against zero, not
+      an absent result.
+    </p>
+
+    <h3>The functions to keep out of alarms</h3>
+
+    <pre><code>AVG  MAX  MIN  SUM  STDDEV     when returning a scalar
+DATAPOINT_COUNT                 unconditionally
+REMOVE_EMPTY                    unconditionally
+RUNNING_SUM                     unconditionally
+
+reason, in every case: the alarm evaluation range fetches
+more datapoints than Evaluation Periods, and these functions
+act differently when extra data is requested
+
+mitigation AWS gives: M out of N, with M < N</code></pre>
+
+    <p>
+      Note what is <em>not</em> on that list. <code>SUM([m1, m2, m3])</code> over an array returns a time
+      series, not a scalar, and carries no warning — the caution is specifically about
+      <code>SUM(m1)</code> collapsing one series to a number. That distinction is the difference between a
+      safe fleet-total alarm and an unstable one, and it is a pair of brackets.
+    </p>
+
+    <h3>Limits worth knowing before you design around them</h3>
+
+    <p>
+      <em>&ldquo;Each graph is limited to using a maximum of 500 metrics and expressions, so you can add a
+      math expression only if the graph has 499 or fewer metrics. This applies even if not all the metrics
+      are displayed on the graph.&rdquo;</em> The last sentence is the trap — hidden metrics still count.
+    </p>
+
+    <p>
+      And anomaly detection over metric math, from
+      <a href="/blog/observability-architecture-cloudwatch-anomaly-detection/">Day 6</a>, excludes most of
+      what makes metric math interesting. It does not support expressions containing <code>SEARCH</code>,
+      expressions containing <code>METRICS</code>, more than 10 metrics or expressions, metrics with
+      different periods, periods longer than one hour, or high-resolution metrics as input.
+    </p>
+  </div>
+
+  <div class="section" id="why">
+    <h2>Why These Constraints Exist</h2>
+
+    <h3>One alarm, one series, is a definitional limit rather than a missing feature</h3>
+
+    <p>
+      An alarm has a single state. If a search matched forty instances, a breach on one of them has to
+      mean something specific — all of them, any of them, a count of them — and each of those is a
+      different alarm. AWS's answer is that you collapse the array yourself, with
+      <code>MAX(...)</code> or <code>SUM(...)</code>, and then the thing you are alarming on is
+      unambiguous. The constraint is honest. It just means the dynamism has to be reintroduced somewhere
+      else, and CloudWatch does not offer a place to put it.
+    </p>
+
+    <h3>The function warnings are the evaluation range showing through</h3>
+
+    <p>
+      Day 4 established that an alarm fetches a wider range than it evaluates, to tolerate gaps. That is a
+      good design for a threshold on a raw metric. It is a bad interaction with any function whose output
+      depends on <em>how many</em> datapoints it was given, which is exactly the set of functions that
+      reduce a series to a scalar. Neither half is wrong; the combination is, and AWS has chosen to
+      document it per-function rather than forbid it.
+    </p>
+
+    <h3>M out of N works because it stops a single recomputation deciding the state</h3>
+
+    <p>
+      The recommended mitigation is not a fix for the scalar drift — it is tolerance of it. Requiring M
+      breaching datapoints out of N means one evaluation that happened to fetch an unusual number of
+      points cannot flip the alarm on its own. Worth reading alongside Day 4's finding that M out of N has
+      its own surprise: an alarm can still fire on fewer than M datapoints when the breaching one is old
+      enough.
+    </p>
+  </div>
+
+  <div class="section" id="decisions">
+    <h2>Key Architecture Decisions</h2>
+
+    <h3>Writing an expression you intend to alarm on</h3>
+
+    <ul>
+      <li>
+        <strong>Use SEARCH for dashboards and accept it will not alarm.</strong> Do not design a
+        monitoring strategy whose coverage depends on a search expression; it covers the graph, not the
+        page.
+      </li>
+      <li>
+        <strong>Keep the array, lose the scalar.</strong> <code>MAX(METRICS())</code> and
+        <code>SUM([m1, m2])</code> return time series and carry no warning.
+        <code>MAX(m1)</code> returns a scalar and does. The bracket is load-bearing.
+      </li>
+      <li>
+        <strong>Set M out of N with M &lt; N on any alarm over an expression.</strong> AWS recommends it
+        explicitly for these functions, and especially where an Auto Scaling action is attached.
+      </li>
+      <li>
+        <strong>Do not FILL a metric that publishes late.</strong> If the newest minute is always empty,
+        the newest datapoint is always your fill value and the alarm stops moving. Shorten the period or
+        handle the gap in the alarm's missing-data treatment instead.
+      </li>
+      <li>
+        <strong>Own the staleness you are accepting.</strong> An explicit metric list is a fleet snapshot.
+        Either generate the alarm from the same automation that creates the resource, or schedule a review
+        — because nothing in CloudWatch will tell you a new instance is unmonitored.
+      </li>
+    </ul>
+
+    <h3>What this does not cover</h3>
+
+    <p>
+      <strong>Nothing here is measured.</strong> Every behaviour, warning and limit is quoted from
+      CloudWatch's current metric math documentation, dated at the top of this page; no alarm, dashboard or
+      expression was created for this post. In particular the <code>FILL</code> sticking behaviour and the
+      scalar-function drift are <strong>documented cautions rather than observed failures</strong> — AWS
+      says they can happen, and does not say how often or under what exact publishing delay.
+      <strong>Metrics Insights queries are out of scope</strong>; they are a separate alarmable construct
+      with different rules, and whether they are the real answer to the SEARCH limitation is a question
+      this post does not settle.
+    </p>
+  </div>
+
+  <div class="section" id="closing">
+    <h2>Closing Thought</h2>
+
+    <p>
+      Metric math gives you two things that do not overlap. <code>SEARCH</code> gives you coverage that
+      maintains itself and cannot page you. An explicit expression gives you something that can page you
+      and does not maintain itself.
+    </p>
+
+    <p>
+      Most monitoring estates end up with the dashboard on the first and the alarms on the second, and
+      then drift apart quietly as the fleet changes. <strong>The graph keeps telling the truth while the
+      alarms stop covering it</strong> — and because the graph looks complete, nobody goes looking.
+    </p>
+
+    <div class="next-post">
+      <strong>Next in this series</strong>
+      <p>Metrics Insights — the SQL-like query language that <em>can</em> back an alarm, what it can group by, and whether it actually solves the coverage problem this post ends on.</p>
+    </div>
+  </div>
+
+  <div class="section" id="reference">
+    <h2>Official References</h2>
+    <ul>
+      <li><a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/using-metric-math.html" target="_blank" rel="noopener">Math expressions with metrics</a> &#8212; that SEARCH dynamically updates a graph with metrics added later and that you cannot create an alarm based on a SEARCH expression; the per-function recommendation against using AVG, MAX, MIN, SUM, STDDEV, DATAPOINT_COUNT, REMOVE_EMPTY and RUNNING_SUM in alarms, and the evaluation-range reason given for it; the M out of N mitigation with M less than N; the FILL behaviour that can leave an alarm stuck in OK or ALARM when a metric publishes late; the RATE caution on sparse data; that missing values are treated as 0 and divide-by-zero datapoints are dropped; the 500-metric graph limit that counts hidden metrics; and the functions anomaly detection on metric math does not support</li>
+      <li><a href="/blog/observability-architecture-cloudwatch-alarm-evaluation/">Observability Architecture Series #4</a> &#8212; the evaluation range that makes these functions unsafe in alarms</li>
+      <li><a href="/blog/observability-architecture-cloudwatch-anomaly-detection/">Observability Architecture Series #6</a> &#8212; anomaly detection, and what it will not accept as input</li>
+    </ul>
+  </div>
+
+</div>
