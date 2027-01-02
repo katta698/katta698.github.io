@@ -262,6 +262,7 @@ function updateZoom(){
  if(!pinching) settleTimer=setTimeout(()=>{
    zoomed=(viewport?.scale ?? 1)>1.01;
    document.documentElement.classList.toggle('card-zoom',zoomed);
+   if(zoomed && CSS.supports("-webkit-touch-callout","none"))return;
    if(pausedAt!==null){
      epoch+=performance.now()-pausedAt;
      pausedAt=null;
